@@ -25,7 +25,7 @@ public partial class MainWindow
                 HelpContent.Children.Add(new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap });
             }
         }
-        HelpDialog.Visibility = Visibility.Visible;
+        AppMotion.SetModalOpen(HelpDialog, true, _uiPreferences.ReduceMotion);
         UpdateHelpContentWidth();
         HelpScroller.ScrollToTop();
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() => HelpCloseButton.Focus()));
@@ -40,7 +40,7 @@ public partial class MainWindow
     }
     private void CloseHelp_Click(object sender, RoutedEventArgs e)
     {
-        HelpDialog.Visibility = Visibility.Collapsed;
+        AppMotion.SetModalOpen(HelpDialog, false, _uiPreferences.ReduceMotion);
         HeaderMenuButton.Focus();
     }
     private void HelpDialog_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -53,12 +53,12 @@ public partial class MainWindow
         OpenDiagnostics_Click(sender, e);
     }
     private void ShowDevicePermissionsDialog() {
-        DevicePermissionsDialog.Visibility = Visibility.Visible;
+        AppMotion.SetModalOpen(DevicePermissionsDialog, true, _uiPreferences.ReduceMotion);
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() =>
             DevicePermissionsDialog.MoveFocus(new TraversalRequest(FocusNavigationDirection.First))));
     }
     private void CloseDevicePermissions_Click(object sender, RoutedEventArgs e) {
-        DevicePermissionsDialog.Visibility = Visibility.Collapsed;
+        AppMotion.SetModalOpen(DevicePermissionsDialog, false, _uiPreferences.ReduceMotion);
         if(Pages.SelectedItem==FilesPage)FileDeviceBox.Focus();else HomeNavigation.Focus();
     }
     private void DevicePermissions_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)

@@ -55,6 +55,10 @@ import java.util.Collections;
 
 /** One device entry, shared trust, remote desktop and tablet display in the same APK. */
 public final class HubActivity extends Activity {
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        HubAurora.noteInteraction(this);
+    }
     private static final int REQUEST_AUTO_VPN = 83;
     private int ACCENT, ACCENT_DARK, TEXT, MUTED, BACKGROUND, SURFACE, BORDER, FIELD;
     private int SELECTED, SUCCESS, WARNING, DANGER, ON_ACCENT, RIPPLE;
@@ -99,7 +103,8 @@ public final class HubActivity extends Activity {
     private int accountParentPage;
     private boolean fullBindingOpen;
     private Object pageBack;
-    private android.widget.PopupMenu homeMenu;
+    private android.widget.PopupWindow homeMenu;
+    private boolean returningFromFiles;
     private volatile HubLocalBinding localBinding;
     private final java.util.concurrent.atomic.AtomicBoolean cancelLocalBinding = new java.util.concurrent.atomic.AtomicBoolean();
     private Switch receiverSwitch;
@@ -120,6 +125,7 @@ public final class HubActivity extends Activity {
         volatile boolean completed;
         HubConnectBudget budget;
         HubSessionCoordinator owner;
+        EmbeddedNetwork.Status networkState;
     }
     private void refreshPalette() {
         ACCENT = HubTheme.primary(this); ACCENT_DARK = HubTheme.accent(this);
@@ -139,6 +145,36 @@ public final class HubActivity extends Activity {
     private void applyWindowSurface() {
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BACKGROUND));
         getWindow().getDecorView().setBackgroundColor(BACKGROUND);
+    }
+
+    private void switchTheme(int mode) {
+        View previous = pageRoot;
+        android.graphics.Bitmap snapshot = null;
+        if (!HubMotion.reduced(this) && previous != null && previous.getWidth() > 0 && previous.getHeight() > 0) {
+            float scale = Math.min(1f, 1280f / Math.max(previous.getWidth(), previous.getHeight()));
+            snapshot = android.graphics.Bitmap.createBitmap(Math.max(1, Math.round(previous.getWidth() * scale)),
+                    Math.max(1, Math.round(previous.getHeight() * scale)), android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(snapshot);
+            canvas.scale(scale, scale);
+            previous.draw(canvas);
+        }
+        HubTheme.setMode(this, mode);
+        refreshPalette();
+        build();
+        if (snapshot != null) {
+            FrameLayout surface = pageRoot;
+            android.graphics.drawable.BitmapDrawable cover = new android.graphics.drawable.BitmapDrawable(getResources(), snapshot);
+            cover.setGravity(Gravity.FILL);
+            surface.setForeground(cover);
+            android.animation.ValueAnimator fade = android.animation.ValueAnimator.ofInt(255, 0);
+            fade.setDuration(180L);
+            fade.setInterpolator(HubMotion.curve());
+            fade.addUpdateListener(frame -> cover.setAlpha((int)frame.getAnimatedValue()));
+            fade.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animation) { surface.setForeground(null); }
+            });
+            fade.start();
+        }
     }
     private final Runnable poll = new Runnable() { @Override public void run() { if (foreground) { refreshNetwork(); refreshComputerPresence(); main.postDelayed(this, Game.isHubConnectionStopping() ? 500 : 3000); } } };
 
@@ -177,7 +213,16 @@ public final class HubActivity extends Activity {
         }
     }
     @Override protected void onResume() {
-        super.onResume(); mediaState="";nextPresenceAt=0;renderDeviceState();refreshPreview();refreshShortcutsState(); main.postDelayed(() -> { if(foreground)refreshShortcutsState(); },600); foreground = true; main.removeCallbacks(poll); main.post(poll);
+        super.onResume();
+        if (returningFromFiles && pageSlot != null) {
+            returningFromFiles = false;
+            View selected = pageSlot.getFocusedChild();
+            if (selected == null) for (int i = 0; i < pageSlot.getChildCount(); i++) {
+                if (pageSlot.getChildAt(i).getVisibility() == View.VISIBLE) { selected = pageSlot.getChildAt(i); break; }
+            }
+            if (selected != null) HubMotion.pageIn(this, selected, false, false);
+        }
+        mediaState="";nextPresenceAt=0;renderDeviceState();refreshPreview();refreshShortcutsState(); main.postDelayed(() -> { if(foreground)refreshShortcutsState(); },600); foreground = true; main.removeCallbacks(poll); main.post(poll);
         HubReceiverService.listen(this::showPcRequest);
         if (!busy && activeCoordinator == null) {
             store.put("sessionWasLaunched", "false");
@@ -321,29 +366,17 @@ public final class HubActivity extends Activity {
         }
     }
 
-    private GradientDrawable spinnerFieldBackground() {
-        GradientDrawable field = new GradientDrawable();
-        field.setColor(FIELD);
-        field.setCornerRadius(dp(8));
-        field.setStroke(dp(1), BORDER);
-        return field;
-    }
-
     private Spinner styledSpinner(String[] values, String description) {
         Spinner view = new Spinner(this, Spinner.MODE_DROPDOWN);
         view.setAdapter(spinnerAdapter(values));
-        view.setBackground(spinnerFieldBackground());
+        view.setBackground(HubGlass.field(this));
         view.setPadding(0, 0, 0, 0);
         view.setMinimumHeight(dp(HubSpinnerAdapter.FIELD_HEIGHT_DP));
         view.setContentDescription(description);
         view.setDropDownWidth(-1);
         view.setDropDownVerticalOffset(dp(4));
         view.setDropDownHorizontalOffset(0);
-        GradientDrawable popup = new GradientDrawable();
-        popup.setColor(SURFACE);
-        popup.setCornerRadius(dp(10));
-        popup.setStroke(dp(1), BORDER);
-        view.setPopupBackgroundDrawable(popup);
+        view.setPopupBackgroundDrawable(new HubGlass(this, 10).veil());
         view.setElevation(0); view.setStateListAnimator(null);
         return view;
     }
@@ -374,8 +407,9 @@ public final class HubActivity extends Activity {
             LinearLayout.LayoutParams headingSize = new LinearLayout.LayoutParams(-1, -2); headingSize.topMargin = dp(12); headingSize.bottomMargin = dp(8); section.addView(heading, headingSize);
         }
         LinearLayout card = column(); card.setPadding(dp(16), dp(8), dp(16), dp(12));
-        GradientDrawable background = new GradientDrawable(); background.setColor(SURFACE); background.setCornerRadius(dp(16));
-        card.setBackground(background); card.setElevation(0); section.addView(card, new LinearLayout.LayoutParams(-1,-2)); return card;
+        card.setBackground(new HubGlass(this, 16));
+        HubEdge.attach(card, 16);
+        card.setElevation(0); section.addView(card, new LinearLayout.LayoutParams(-1,-2)); return card;
     }
     private LinearLayout nestedCard(String title) {
         LinearLayout card = column(); card.setPadding(0, dp(12), 0, dp(12));
@@ -435,6 +469,7 @@ public final class HubActivity extends Activity {
         cell.setClickable(true);
         cell.setFocusable(true);
         cell.setOnClickListener(action);
+        HubMotion.tapFeedback(cell);
         cell.setTag(Boolean.valueOf(primary));modeActions.add(cell);
         return cell;
     }
@@ -489,7 +524,7 @@ public final class HubActivity extends Activity {
         TextView name = label(title, 14, MUTED); LinearLayout.LayoutParams ns = new LinearLayout.LayoutParams(-1, -2); ns.topMargin = dp(12); parent.addView(name, ns);
         EditText field = new EditText(this); field.setTextColor(TEXT); field.setHintTextColor(MUTED); field.setTextSize(15); field.setHint(hint); field.setPadding(dp(12), dp(12), dp(12), dp(12));
         field.setSingleLine(!multiLine); field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | (multiLine ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : InputType.TYPE_TEXT_VARIATION_URI));
-        GradientDrawable shape = new GradientDrawable(); shape.setColor(FIELD); shape.setCornerRadius(dp(8)); shape.setStroke(dp(1), HubTheme.controlBorder(this)); field.setBackground(shape);
+        field.setBackground(HubGlass.field(this));
         field.setMinHeight(dp(multiLine ? 96 : 52));
         LinearLayout.LayoutParams fs = new LinearLayout.LayoutParams(-1, -2); fs.topMargin = dp(6); parent.addView(field, fs); return field;
     }
@@ -505,7 +540,9 @@ public final class HubActivity extends Activity {
         FrameLayout centered = new FrameLayout(this);
         scroll.addView(centered, new ScrollView.LayoutParams(-1, -2));
         HubWindowLayout layout = HubWindowLayout.of(this);
-        page.setPadding(dp(layout.pageInsetDp()), dp(layout.compact() ? 16 : 24), dp(layout.pageInsetDp()), dp(30));
+        page.setPadding(dp(layout.pageInsetDp()), dp(layout.compact() ? 16 : 24), dp(layout.pageInsetDp()),
+                dp(30 + HubNavigation.dockInset(layout)));
+        scroll.setVerticalScrollBarEnabled(false);
         int width = dp(Math.max(1, Math.min(layout.widthDp - layout.railWidthDp(), maxDp)));
         int gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         centered.addView(page, new FrameLayout.LayoutParams(width, -2, gravity));
@@ -522,32 +559,46 @@ public final class HubActivity extends Activity {
     }
     private void showPage(int pageIndex) {
         if (pageSlot == null || pageIndex < 0 || pageIndex > 6 || pageIndex == 3) return;
-        boolean animate = pageShown;
+        boolean entering = !pageShown || currentPage != pageIndex;
+        View previous = pageShown ? pageSlot.getChildAt(pageSlotIndex(currentPage)) : null;
+        boolean forward = pageIndex > currentPage;
         currentPage = pageIndex;
-        int slot = pageIndex == 6 ? 5 : pageIndex == 4 ? 3 : pageIndex == 5 ? 4 : pageIndex;
-        for (int i = 0; i < pageSlot.getChildCount(); i++) pageSlot.getChildAt(i).setVisibility(i == slot ? View.VISIBLE : View.GONE);
-        View selected = pageSlot.getChildAt(slot);
-        if (animate) {
+        View selected = pageSlot.getChildAt(pageSlotIndex(pageIndex));
+        for (int i = 0; i < pageSlot.getChildCount(); i++) {
+            View child = pageSlot.getChildAt(i);
+            if (child != selected && child != previous) HubMotion.hideImmediately(child);
+        }
+        if (entering) {
+            HubAurora.noteInteraction(this);
+            if (previous != null && previous != selected) HubMotion.pageOut(previous, forward);
+            selected.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            selected.setZ(1f);
+            if (previous != null && previous != selected) previous.setZ(0f);
             boolean subpage = pageIndex == 1 || pageIndex >= 4;
             HubMotion.pageIn(this, selected, subpage, pageIndex == 6);
-        } else {
-            selected.setAlpha(1f); selected.setTranslationX(0f); selected.setTranslationY(0f);
-            selected.setScaleX(1f); selected.setScaleY(1f);
+            if (selected instanceof ScrollView) {
+                View frame = ((ScrollView)selected).getChildAt(0);
+                if (frame instanceof FrameLayout && ((FrameLayout)frame).getChildAt(0) instanceof LinearLayout)
+                    HubMotion.cardsIn((LinearLayout)((FrameLayout)frame).getChildAt(0));
+            }
         }
         pageShown = true;
         selected.requestFocus();
-        if (navigation != null) navigation.select(pageIndex == 6 ? 0 : pageIndex == 4 ? accountParentPage : pageIndex == 5 ? 2 : pageIndex);
+        if (navigation != null) navigation.select(navigationPage(pageIndex));
         if (Build.VERSION.SDK_INT >= 33) {
             if (pageBack == null) pageBack = Api33Back.register(this, this::onBackPressed);
         }
         if(pageIndex==2)refreshShortcutsState();
     }
+    private static int pageSlotIndex(int page) { return page == 6 ? 5 : page == 4 ? 3 : page == 5 ? 4 : page; }
+    private int navigationPage(int page) { return page == 6 ? 0 : page == 4 ? accountParentPage : page == 5 ? 2 : page; }
     private void build() {
         pageShown = false;
         actions.clear();
         modeActions.clear();
-        FrameLayout page = new FrameLayout(this); pageRoot = page;
-        page.setFocusableInTouchMode(true); page.setBackgroundColor(BACKGROUND); setContentView(page); page.requestFocus();
+        FrameLayout page = HubAurora.root(this); pageRoot = page;
+        page.setFocusableInTouchMode(true); page.setBackgroundColor(BACKGROUND);
+        setContentView(page); page.requestFocus();
         pageSlot = new FrameLayout(this);
         LinearLayout home = column(), connection = column(), settings = column(), accountPage = column(), advancedPage = column(), devicePage=column();
         HubWindowLayout homeLayout = HubWindowLayout.of(this);
@@ -557,8 +608,8 @@ public final class HubActivity extends Activity {
         pageSlot.addView(pageScroll(accountPage), new FrameLayout.LayoutParams(-1, -1));
         pageSlot.addView(pageScroll(advancedPage), new FrameLayout.LayoutParams(-1, -1));
         pageSlot.addView(pageScroll(devicePage),new FrameLayout.LayoutParams(-1,-1));
-        navigation = new HubNavigation(this, pageSlot, currentPage, index -> {
-            if (index == 3) HubFilesActivity.open(this); else showPage(index);
+        navigation = new HubNavigation(this, pageSlot, navigationPage(currentPage), index -> {
+            if (index == 3) { returningFromFiles = true; HubFilesActivity.open(this); } else showPage(index);
         });
         page.addView(navigation.view, new FrameLayout.LayoutParams(-1, -1));
 
@@ -567,16 +618,33 @@ public final class HubActivity extends Activity {
         TextView title = label("全部设备", 24, TEXT); title.setTypeface(null, Typeface.BOLD); homeHeader.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         Button add = textButton(homeHeader, HubWindowLayout.of(this).compact() ? "+" : "+ 添加电脑", ACCENT_DARK, v -> showPage(1)); add.setContentDescription("添加电脑"); add.setGravity(Gravity.CENTER); add.setLayoutParams(new LinearLayout.LayoutParams(HubWindowLayout.of(this).compact() ? dp(48) : -2, dp(48)));
         Button more = textButton(homeHeader, "⋯", TEXT, v -> {
-            android.widget.PopupMenu menu = new android.widget.PopupMenu(HubStreamUi.hubContext(this), v);
-            menu.getMenu().add("连接诊断").setOnMenuItemClickListener(item -> { showConnectionDiagnostics(); return true; });
+            if (homeMenu != null) homeMenu.dismiss();
+            LinearLayout menuContent = column();
+            menuContent.setPadding(dp(10), dp(6), dp(10), dp(6));
+            FrameLayout menuBody = new FrameLayout(this);
+            menuBody.addView(new HubGlass.Backdrop(pageSlot, 16, true), new FrameLayout.LayoutParams(-1, -1));
+            menuContent.setBackground(new HubGlass(this, 16));
+            menuBody.addView(menuContent, new FrameLayout.LayoutParams(-1, -2));
+            android.widget.PopupWindow menu = new android.widget.PopupWindow(menuBody, dp(168), -2, true);
+            menu.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            menu.setOutsideTouchable(true);
+            menu.setElevation(HubMotion.reduced(this) ? 0 : dp(6));
+            menu.setAnimationStyle(HubMotion.reduced(this) ? 0 : R.style.HubDialogMotion);
+            textButton(menuContent, "连接诊断", TEXT, item -> { menu.dismiss(); showConnectionDiagnostics(); });
             homeMenu = menu;
-            menu.setOnDismissListener(closed -> { if (homeMenu == closed) homeMenu = null; });
-            menu.show();
+            menu.setOnDismissListener(() -> { if (homeMenu == menu) homeMenu = null; });
+            menu.showAsDropDown(v, 0, 0, Gravity.END);
+            HubMotion.popupIn(this, menuContent);
         });
         more.setContentDescription("更多"); more.setGravity(Gravity.CENTER); more.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        HubButtons.apply(add, false);
+        HubButtons.apply(more, false);
+        more.setPadding(0, 0, 0, 0);
         home.addView(homeHeader, new LinearLayout.LayoutParams(-1, -2)); gap(home, 8);
         LinearLayout computer = column(); computer.setPadding(dp(20),dp(20),dp(20),dp(20));
-        GradientDrawable computerBg = new GradientDrawable(); computerBg.setColor(SURFACE);computerBg.setCornerRadius(dp(20));computer.setBackground(computerBg);computer.setElevation(0);
+        computer.setBackground(new HubGlass(this, 20));computer.setElevation(0);
+        HubMotion.tapFeedback(computer);
+        HubEdge.attach(computer, 20);
         LinearLayout.LayoutParams computerSize = new LinearLayout.LayoutParams(-1,-2);computerSize.topMargin=dp(16);home.addView(computer,computerSize);
         LinearLayout identity = new LinearLayout(this); identity.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon = new ImageView(this);homePreview=icon;icon.setImageResource(R.drawable.ic_hub_computer);
@@ -620,7 +688,7 @@ public final class HubActivity extends Activity {
         LinearLayout binding = card("其他绑定方式");
         bindingSummary = label("", 15, TEXT); binding.addView(bindingSummary);
         bindingForm = column(); binding.addView(bindingForm);
-        textButton(binding, "使用完整绑定码", ACCENT_DARK, v -> { fullBindingOpen = !fullBindingOpen; bindingForm.setVisibility(fullBindingOpen ? View.VISIBLE : View.GONE); });
+        textButton(binding, "使用完整绑定码", ACCENT_DARK, v -> { fullBindingOpen = !fullBindingOpen; HubMotion.panelVisible(this, bindingForm, fullBindingOpen, null); });
         hosts = field(bindingForm, "电脑地址", "输入电脑地址", false); hosts.setId(View.generateViewId()); hosts.setContentDescription("电脑地址"); hosts.setText(bindingAddresses());
         invitation = field(bindingForm, "电脑端设备绑定码", "粘贴电脑端显示的绑定码", true); invitation.setContentDescription("电脑端设备绑定码"); invitation.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         button(bindingForm, "验证并绑定", true, v -> bindComputer());
@@ -646,15 +714,16 @@ public final class HubActivity extends Activity {
                 .setMessage("退出后可登录其他账号；电脑绑定和本地通道设置会保留。")
                 .setNegativeButton("取消", null).setPositiveButton("退出并切换", (dialog, which) -> { authorizationUrl = ""; network.logout(this::renderNetwork); }).show());
         boolean accountRequired = store.transport().transport().usesAccount();
-        remoteAccount.setVisibility(accountRequired ? View.VISIBLE : View.GONE); updateAccountActions(accountRequired, false, false);
+        HubMotion.panelVisible(this, remoteAccount, accountRequired, null); updateAccountActions(accountRequired, false, false);
         gap(account, 12); account.addView(label("账号内的电脑", 15, TEXT)); account.addView(label("离线电脑可从本机列表移除；彻底删除账号内设备需到相应账号后台。",13,MUTED)); peerList = column(); account.addView(peerList);
 
         content = settings;
         TextView settingsTitle = label("设置", 24, TEXT); settingsTitle.setTypeface(null, Typeface.BOLD); settings.addView(settingsTitle); gap(settings, 18);
         LinearLayout appearance = card("外观");
         choiceSetting(appearance,"应用主题",new String[]{getString(R.string.hub_theme_system),getString(R.string.hub_theme_light),getString(R.string.hub_theme_dark)},HubTheme.mode(this),position->{
-            if(position!=HubTheme.mode(this)){HubTheme.setMode(this,position);refreshPalette();build();}
+            if (position != HubTheme.mode(this)) switchTheme(position);
         });
+        HubOpticsPanel.add(this, appearance);
         LinearLayout connectionSettings = card("连接");
         settingLink(connectionSettings, "账号与连接", "", v -> openAccount());
 
@@ -723,7 +792,12 @@ public final class HubActivity extends Activity {
         content=devicePage;pageHeader(devicePage,store.get("deviceName","设备详情"),"返回全部设备");
         detailsState=label("",14,MUTED);detailsState.setPadding(dp(48),0,0,dp(8));devicePage.addView(detailsState);
         LinearLayout preview=card("");preview.setPadding(dp(16),dp(16),dp(16),dp(16));
-        FrameLayout previewArea=new FrameLayout(this);previewArea.setBackgroundColor(FIELD);
+        FrameLayout previewArea=new FrameLayout(this);
+        GradientDrawable previewSurface = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{FIELD, SELECTED});
+        previewSurface.setCornerRadius(dp(8));
+        previewArea.setBackground(previewSurface);
+        previewArea.setClipToOutline(true);
         preview.addView(previewArea,new LinearLayout.LayoutParams(-1,dp(220)));
         detailsPreview=new ImageView(this);detailsPreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
         detailsPreview.setContentDescription("上次连接预览，仅保存在此平板");
@@ -822,7 +896,7 @@ public final class HubActivity extends Activity {
         LinearLayout gamepad=column();gamepad.setVisibility(View.GONE);
         Button expandGamepad=textButton(gamepadCard,"展开手柄设置 ▾",ACCENT_DARK,v->{});
         expandGamepad.setOnClickListener(v->{boolean expanded=gamepad.getVisibility()!=View.VISIBLE;
-            gamepad.setVisibility(expanded?View.VISIBLE:View.GONE);expandGamepad.setText(expanded?"收起手柄设置 ▴":"展开手柄设置 ▾");});
+            HubMotion.panelVisible(this, gamepad, expanded, null);expandGamepad.setText(expanded?"收起手柄设置 ▴":"展开手柄设置 ▾");});
         gamepadCard.addView(gamepad);
         preferenceToggle(gamepad,"屏幕手柄","checkbox_show_onscreen_controls",false);
         preferenceToggle(gamepad,"连接手柄时隐藏屏幕手柄","checkbox_hide_osc_when_has_gamepad",true);
@@ -1076,7 +1150,7 @@ public final class HubActivity extends Activity {
         panel.addView(HubStreamUi.diagnosticsView(this,null)); panel.addView(result);
         AlertDialog dialog = HubStreamUi.hubDialog(this).setTitle("最近一次连接").setView(panel)
             .setPositiveButton("取消",null).setNeutralButton("检查连接",null)
-            .setNegativeButton("复制诊断",(d,w)->((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("我控制连接诊断",HubSessionDiagnostics.read(this)))).create();
+            .setNegativeButton("复制诊断",(d,w)->((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("我控制连接诊断",HubSessionDiagnostics.export(this)))).create();
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             Button check = dialog.getButton(AlertDialog.BUTTON_NEUTRAL); check.setEnabled(false);result.setText("正在检查…");result.setVisibility(View.VISIBLE);
             worker.execute(()->{
@@ -1215,7 +1289,7 @@ public final class HubActivity extends Activity {
     private void refreshBindingSummary() {
         if (bindingSummary == null) return;
         bindingSummary.setText(store.bound() ? "已绑定 · " + store.get("deviceName", "我的电脑") : "尚未绑定");
-        bindingForm.setVisibility(fullBindingOpen ? View.VISIBLE : View.GONE);
+        HubMotion.panelVisible(this, bindingForm, fullBindingOpen, null);
         if (checkComputerButton != null) checkComputerButton.setVisibility(store.bound() ? View.VISIBLE : View.GONE);
     }
     private void updateProviderApply() {
@@ -1263,13 +1337,14 @@ public final class HubActivity extends Activity {
     }
     private void buildAddressBinding() {
         LinearLayout binding = card("绑定电脑");
-        binding.addView(label("填写电脑“绑定设备”中显示的地址和短码。", 14, MUTED));
+        binding.addView(label("首次绑定需同一局域网或 USB 网络共享，填写电脑对应网络的 IPv4 和短码。", 14, MUTED));
         bindingAddressInput = field(binding, "电脑 IPv4", "例如 192.168.1.10", false);
         bindingAddressInput.setInputType(InputType.TYPE_CLASS_PHONE);
         bindingAddressInput.setSingleLine(true);
         bindingAddressInput.setContentDescription("电脑 IPv4");
         bindingCodeInput = shortCodeField(binding);
         button(binding, "绑定", true, v -> submitAddressBinding());
+        button(binding, "设置异地连接", false, v -> openAccount());
     }
     private void submitAddressBinding() {
         if (busy) return;
@@ -1353,6 +1428,8 @@ public final class HubActivity extends Activity {
                     if (!"pending".equals(state)) throw new java.io.IOException("电脑已拒绝或确认已过期，请重新生成短码。");
                 }
                 throw new java.util.concurrent.CancellationException("绑定已取消或确认超时，原绑定已保留。");
+            } catch (java.io.IOException error) {
+                throw HubLocalBinding.connectionError(error);
             } finally {
                 if(client!=null)client.cancel(); if (localBinding == client) localBinding = null;
                 main.post(() -> { if (waiting.isShowing()) waiting.dismiss(); });
@@ -1455,9 +1532,9 @@ public final class HubActivity extends Activity {
         HubSessionCoordinator owner = activeCoordinator;
         EmbeddedNetwork.Status current = awaitNetworkStatus(budget, 5000);
         if (current == null || !current.loggedIn())
-            throw new java.io.IOException("局域网无法直连。请先在“连接”页面登录连接账号并完成一次设备授权，之后失败时会自动切换。");
+            throw new java.io.IOException("请在“账号与连接”登录账号，再连接电脑。");
         FallbackWait pending = new FallbackWait();
-        pending.budget = budget; pending.owner = owner; pendingFallback = pending;
+        pending.budget = budget; pending.owner = owner; pending.networkState = current; pendingFallback = pending;
         main.post(() -> {
             if (isDestroyed() || isFinishing()) { completeFallback(pending, Collections.emptyList(), new java.io.IOException("连接界面已关闭。")); return; }
             if (fallbackExpired(pending)) return;
@@ -1485,7 +1562,7 @@ public final class HubActivity extends Activity {
     private void startFallbackTunnel(FallbackWait pending) {
         if (fallbackExpired(pending)) return;
         showProgress("正在启动异地连接，可随时取消…");
-        network.connect((state, error) -> {
+        EmbeddedNetwork.Callback ready = (state, error) -> {
             if (fallbackExpired(pending)) return;
             renderNetwork(state, error);
             if (error != null) { completeFallback(pending, Collections.emptyList(), new java.io.IOException(error)); return; }
@@ -1512,7 +1589,10 @@ public final class HubActivity extends Activity {
                 } catch (Exception failure) { completeFallback(pending, Collections.emptyList(), failure); }
             }, "Hub-Tailnet-Fallback");
             waiter.setDaemon(true); waiter.start();
-        });
+        };
+        if (pending.networkState != null && pending.networkState.vpnActive && "Running".equals(pending.networkState.state))
+            ready.complete(pending.networkState, null);
+        else network.connect(ready);
     }
 
     private EmbeddedNetwork.Status awaitNetworkStatus(HubConnectBudget budget, long maximumMs) throws Exception {
@@ -1533,7 +1613,7 @@ public final class HubActivity extends Activity {
     private List<String> windowsPeerHosts(EmbeddedNetwork.Status state) {
         if (state == null) return Collections.emptyList();
         java.util.LinkedHashSet<String> addresses = new java.util.LinkedHashSet<>();
-        for (EmbeddedNetwork.Peer peer : state.peers) if ("windows".equalsIgnoreCase(peer.operatingSystem))
+        for (EmbeddedNetwork.Peer peer : state.peers) if (peer.online && "windows".equalsIgnoreCase(peer.operatingSystem))
             for (String host : peer.addresses) if (HubRoutes.isUsableIpv4(host)) addresses.add(host);
         return new ArrayList<>(addresses);
     }
@@ -1551,16 +1631,16 @@ public final class HubActivity extends Activity {
         if (isDestroyed()) return;
         if (error != null) {
             authorizationUrl = ""; lastNetworkState = null; peerList.removeAllViews(); networkStatus.setText(error);
-            if (networkDetails != null) networkDetails.setVisibility(View.GONE);
+            if (networkDetails != null) HubMotion.panelVisible(this, networkDetails, false, null);
             boolean usesAccount = store.transport().transport().usesAccount();
-            remoteAccount.setVisibility(usesAccount ? View.VISIBLE : View.GONE);
+            HubMotion.panelVisible(this, remoteAccount, usesAccount, null);
             updateAccountActions(usesAccount, false, false); return;
         }
         if (state == null || !state.revision.equals(store.get("transportRevision", ""))) return;
         HubTransports.Settings settings;
         try { settings = store.transport(); } catch (IllegalArgumentException invalid) { authorizationUrl = ""; networkStatus.setText(invalid.getMessage()); return; }
         lastNetworkState = state; revealNetworkDetails = false;
-        remoteAccount.setVisibility(settings.transport().usesAccount() ? View.VISIBLE : View.GONE);
+        HubMotion.panelVisible(this, remoteAccount, settings.transport().usesAccount(), null);
         authorizationUrl = HubTransports.authorizationUrl(settings, state.authorizationUrl);
         networkStatus.setText(state.message + (settings.transport().usesAccount() ? state.loggedIn() ? " · 已登录" : " · 需要登录" : "" ) + (settings.transport().usesAccount() ? state.vpnActive ? " · 隧道已连接" : " · 隧道未启用" : ""));
         renderNetworkDetails(state);
@@ -1612,8 +1692,14 @@ public final class HubActivity extends Activity {
             });
         }
         if (offlineCount > 0) {
-            textButton(peerList, (showOfflinePeers ? "收起" : "查看") + "离线电脑（" + offlineCount + "） "+(showOfflinePeers?"▴":"▾"), ACCENT_DARK, v -> { showOfflinePeers = !showOfflinePeers; renderNetwork(lastNetworkState, null); });
-            offlineList.setVisibility(showOfflinePeers ? View.VISIBLE : View.GONE); peerList.addView(offlineList);
+            String offlineLabel = "查看离线电脑（" + offlineCount + "） ";
+            textButton(peerList, (showOfflinePeers ? "收起" : "查看") + offlineLabel+(showOfflinePeers?"▴":"▾"), ACCENT_DARK, v -> {
+                showOfflinePeers = !showOfflinePeers;
+                ((Button)v).setText(offlineLabel + (showOfflinePeers ? "▴" : "▾"));
+                HubMotion.panelVisible(this, offlineList, showOfflinePeers, null);
+            });
+            HubMotion.panelVisible(this, offlineList, showOfflinePeers, null);
+            peerList.addView(offlineList);
         }
         if(removedPeers>0)textButton(peerList,"恢复本机已移除的离线记录（"+removedPeers+"）",ACCENT_DARK,v->{
             if(getSharedPreferences("streamhub_controls",MODE_PRIVATE).edit().remove("hidden_account_peers").commit())renderNetwork(lastNetworkState,null);
@@ -1642,13 +1728,13 @@ public final class HubActivity extends Activity {
     }
     private void renderNetworkDetails(EmbeddedNetwork.Status state) {
         if (networkDetails == null) return;
-        if (state == null) { networkDetails.setVisibility(View.GONE); return; }
+        if (state == null) { HubMotion.panelVisible(this, networkDetails, false, null); return; }
         String account = state.account.isEmpty() ? "" : (revealNetworkDetails ? state.account : maskAccount(state.account));
         String addresses = state.addresses.isEmpty() ? "" : (revealNetworkDetails ? android.text.TextUtils.join(" / ", state.addresses) : maskAddresses(state.addresses));
         String details = account.isEmpty() && addresses.isEmpty() ? "当前通道不显示账号地址。" : (account.isEmpty() ? "地址：" + addresses : "账号：" + account + (addresses.isEmpty() ? "" : "\n地址：" + addresses));
         networkDetails.setText(details + (revealNetworkDetails ? "\n点按隐藏详情" : "\n点按查看完整信息"));
         networkDetails.setContentDescription(revealNetworkDetails ? "连接账号和地址，点按隐藏" : "连接账号和地址已遮盖，点按查看完整信息");
-        networkDetails.setVisibility(View.VISIBLE);
+        HubMotion.panelVisible(this, networkDetails, true, null);
     }
     private String maskAccount(String value) {
         int at = value.indexOf('@');

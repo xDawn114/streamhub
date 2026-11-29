@@ -25,7 +25,8 @@ final class HubWindowLayout {
         if (widthDp <= heightDp || widthDp < 600) return 0;
         return compact() ? 80 : 132;
     }
-    int bottomHeightDp() { return Math.max(compact() ? 72 : 80, 52 + (int)Math.ceil(18 * fontScale)); }
+    int bottomHeightDp() { return Math.max(66, 46 + (int)Math.ceil(18 * fontScale)); }
+    int dockWidthDp() { return Math.max(1, Math.min(336, widthDp - 24)); }
     int pageInsetDp() { return compact() ? 16 : 20; }
     int cardInsetDp() { return compact() ? 16 : 24; }
     int contentWidthDp() { return Math.max(1, Math.min(720, widthDp - railWidthDp())); }

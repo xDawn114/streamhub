@@ -16,9 +16,10 @@ using var cert=new CertificateRequest("CN=Isolated binding API",key,HashAlgorith
     .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
 var pin=Convert.ToHexString(SHA256.HashData(cert.RawData));
 var registry=new LocalBindingRegistry(pin);
+var devices=new ControlDeviceRegistry();
 var api=new ControlApiServer(new RuntimeClient((_,_)=>throw new Exception("Unexpected service call")),
     (_,_,_)=>throw new Exception("Unexpected display change"),new ControlApiIdentity([],[]),X509KeyStorageFlags.EphemeralKeySet,
-    discoveryDeviceId:"11111111-2222-3333-4444-555555555555");
+    discoveryDeviceId:"11111111-2222-3333-4444-555555555555",deviceRegistry:devices);
 void Set(string field,object value)=>typeof(ControlApiServer).GetField(field,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(api,value);
 Set("_localBinding",registry);Set("_certificate",cert);Set("_invitation","fixture-grant");
 typeof(ControlApiServer).GetProperty("IsRunning")!.SetValue(api,true);
@@ -48,6 +49,14 @@ var pending=await Request("/v1/binding/poll",method:"POST",body:new{requestId,no
 Check(pending.Body.GetProperty("result").GetProperty("state").GetString()=="pending","no binding grant before explicit owner approval");
 registry.Decide(requestId,true);
 var approved=await Request("/v1/binding/poll",method:"POST",body:new{requestId,nonce});
-Check(approved.Body.GetProperty("result").GetProperty("invitation").GetString()=="fixture-grant","approved exact request receives its binding grant");
+string invitation=approved.Body.GetProperty("result").GetProperty("invitation").GetString()!;
+string encoded=invitation.Replace('-','+').Replace('_','/');
+using var grant=JsonDocument.Parse(Convert.FromBase64String(encoded.PadRight((encoded.Length+3)/4*4,'=')));
+Check(grant.RootElement.GetProperty("pin").GetString()==pin && grant.RootElement.GetProperty("port").GetInt32()==ControlApiServer.Port,
+    "approved invitation remains bound to the computer certificate and port");
+string token=grant.RootElement.GetProperty("token").GetString()!;
+var principal=devices.Authenticate("Bearer "+token,[]);
+Check(principal?.ClientId=="tablet-fixture" && principal.Name=="中文平板","approved exact request receives its own device credential");
+Check((await Request("/v1/binding/poll",method:"POST",body:new{requestId,nonce})).Status==409,"delivered binding credential cannot be redeemed twice");
 registry.Cancel();Check((await Request()).Status==409,"cancelled code window cannot expose identity");
 Console.WriteLine($"{checks} isolated binding API checks passed.");

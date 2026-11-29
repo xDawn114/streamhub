@@ -109,14 +109,24 @@ public final class HubSessionCoordinator {
         catch (Exception failure) {
             if (allowRemoteFallback && remoteFallback != null && store.transport().transport().usesAccount() && !"usb".equals(route)) {
                 progress.update("本地路径不可达，正在自动建立异地连接…");
-                List<String> discovered = remoteFallback.enableAndGetHosts(budget);
-                budget.check();
-                LinkedHashSet<String> candidates = new LinkedHashSet<>(discovered);
-                candidates.addAll(store.candidates("remote"));
-                List<String> remote = new java.util.ArrayList<>();
-                for (String host : candidates) if (HubRoutes.isUsableIpv4(host) && ("self-hosted".equals(store.transport().provider) || "remote".equals(HubRoutes.type(host)))) remote.add(host);
-                HubControlClient selected = probeRound(remote, budget, 6000);
-                progress.update("已自动切换到安全异地连接"); return selected;
+                for (int attempt = 0; ; attempt++) {
+                    List<String> discovered = remoteFallback.enableAndGetHosts(budget);
+                    budget.check();
+                    LinkedHashSet<String> candidates = new LinkedHashSet<>(discovered);
+                    candidates.addAll(store.candidates("remote"));
+                    List<String> remote = new java.util.ArrayList<>();
+                    for (String host : candidates) if (HubRoutes.isUsableIpv4(host) && ("self-hosted".equals(store.transport().provider) || "remote".equals(HubRoutes.type(host)))) remote.add(host);
+                    try {
+                        HubControlClient selected = probeRound(remote, budget, 6000);
+                        progress.update("已自动切换到安全异地连接"); return selected;
+                    } catch (CancellationException error) { throw error; }
+                    catch (Exception error) {
+                        if (attempt > 0 || !HubTransportProbe.isTransientFailure(error)) throw error;
+                        checkCancelled(); budget.check();
+                        progress.update("正在刷新电脑地址并重试…");
+                        Thread.sleep(500);
+                    }
+                }
             }
             throw new IOException("无法连接电脑，请确认电脑在线和连接方式。" + failure.getMessage(), failure);
         }

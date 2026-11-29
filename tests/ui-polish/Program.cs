@@ -57,17 +57,24 @@ internal static class Program
    try {
     Pump();N<TabControl>("Pages").SelectedItem=N<TabItem>("FilesPage");Pump();
     Check(N<TabItem>("FilesPage").Content is Grid,"files use bounded grid, not nested page scrollers");
-    Check(!N<Button>("SendFileButton").IsEnabled&&ToolTipService.GetShowOnDisabled(N<Button>("SendFileButton")),"disabled send explains its reason");
-    Check(N<Button>("SendFileButton").ToolTip.ToString()==N<TextBlock>("FileInlineStateText").Text,"send tooltip shares the inline reason");
+    var sendButton = N<Button>("SendFileButton");
+    var fileState = N<TextBlock>("FileInlineStateText");
+    Check(!sendButton.IsEnabled && fileState.IsVisible && fileState.Text.Contains("文件传输未开启"), "disabled send shows its reason inline");
+    Check(sendButton.ToolTip is null || !ToolTipService.GetIsEnabled(sendButton), "sending does not duplicate the inline reason on hover");
     Check(N<StackPanel>("FileTasksEmptyState").IsVisible,"empty tasks occupy the task area");
     files=files with{Settings=files.Settings with{Enabled=true}};RefreshFiles();
     Check(N<Button>("FileInlineAllowButton").IsVisible&&!N<Button>("SendFileButton").IsEnabled,"pending authorization has a local verification action");
     files=files with{Devices=[files.Devices[0] with{Allowed=true}]};RefreshFiles();
-    Check(N<Button>("SendFileButton").IsEnabled&&N<Button>("FileEmptySendButton").IsVisible,"grant immediately enables toolbar and empty action");
+    Check(sendButton.IsEnabled && !fileState.IsVisible && N<StackPanel>("FileTasksEmptyState").IsVisible,
+        "grant immediately enables the toolbar action and clears the inline reason without hiding the empty state");
     files=files with{Devices=[files.Devices[0] with{UsesDevicePermissions=true}]};RefreshFiles();
     Invoke("GrantFiles_Click",new Button{Tag="allow"});Pump();
     Check(calls.Any(r=>r.Command=="control-device-scope"&&r.RequestId=="first-123456"&&r.DeviceScope==(int)ControlScope.All)&&!calls.Any(r=>r.Command=="files-grant"),"bound file action uses the existing central permission without another grant");
-    filesAvailable=false;RefreshFiles();Check(!N<Button>("SendFileButton").IsEnabled&&N<Button>("SendFileButton").ToolTip.ToString()==N<TextBlock>("FileInlineStateText").Text,"failed file status invalidates a previous grant snapshot");filesAvailable=true;RefreshFiles();
+    filesAvailable = false;
+    RefreshFiles();
+    Check(!sendButton.IsEnabled && fileState.IsVisible && fileState.Text == "文件状态暂不可用", "failed file status invalidates a previous grant snapshot");
+    filesAvailable = true;
+    RefreshFiles();
     files=files with{Items=[new("receiving","client-one","upload","正在接收的很长文件名 中文 emoji.txt",1024,"",512),new("complete","client-one","download","完成.zip",0,"",State:"completed"),new("cancelled","client-one","upload","取消.bin",long.MaxValue,"",long.MaxValue,State:"cancelled")]};RefreshFiles();
     var list=N<ListBox>("FileTaskList");Check(list.Items.Count==3&&!N<StackPanel>("FileTasksEmptyState").IsVisible,"three task states replace empty overlay");
     var first=list.Items[0];Check((int)P(first,"Percent")==50&&(string)P(first,"Direction")=="电脑接收"&&(string)P(first,"Size")=="1 KiB"&&(bool)P(first,"CanCancel"),"task fields show receiving progress, size and direction");
@@ -84,14 +91,13 @@ internal static class Program
      var directory=N<TextBlock>("FileDirectoryText");var open=N<Button>("FileOpenDirectoryButton");var gap=directory.TranslatePoint(new Point(directory.ActualWidth,0),open).X;
      Save((FrameworkElement)w.Content,Path.Combine(root,$"files-{theme}-{width}-{dpi}.png"),dpi);
      Check(gap>=-9&&gap<=0,$"receive directory and open action form one tight group (gap={gap}, directory={directory.ActualWidth}, open={open.ActualWidth})");
+     Check(directory.Text==root&&directory.TextWrapping==TextWrapping.Wrap&&directory.TextTrimming==TextTrimming.None,"receive directory preserves the full path and wraps instead of clipping");
      Check(list.ActualHeight>250&&Descendants(list).OfType<ScrollViewer>().First().ViewportHeight>0,"task list stretches and scrolls internally");
      foreach(var button in new[]{N<Button>("FileOpenDirectoryButton"),send}){var pos=button.TranslatePoint(new Point(),(UIElement)N<TabItem>("FilesPage").Content);Check(pos.X>=0&&pos.X+button.ActualWidth<=((FrameworkElement)N<TabItem>("FilesPage").Content).ActualWidth+1,"toolbar actions inside minimum viewport");}
      Save((FrameworkElement)w.Content,Path.Combine(root,$"files-{theme}-{width}-{dpi}.png"),dpi);
     }
     w.Width=940;w.Height=660;N<TabControl>("Pages").SelectedItem=N<TabItem>("HomePage");RefreshStatus();
     Check(!(bool)P(Row("first-123456"),"Online")&&!(bool)P(Row("second-234567"),"Online"),"recent contact alone does not imply online");
-    Check(((string[])P(Row("second-234567"),"Chips")).SequenceEqual(new[]{"主屏"})&&((string[])P(Row("third-345678"),"Chips")).SequenceEqual(new[]{"无功能权限"}),"single and no-scope chips accurate");
-    var chips=(string[])P(Row("first-123456"),"Chips");Check(chips.Contains("主屏")&&chips.Contains("副屏")&&chips.Contains("文件"),"feature chips show permission names without duplicate approval state");
     w.UpdateLayout();Pump();
     var name=Descendants(N<ItemsControl>("BoundDevicesList")).OfType<TextBlock>().First(t=>t.Text==devices.Devices[0].Name);
     var type=Descendants((DependencyObject)name.Parent).OfType<TextBlock>().Single(t=>t.Text=="平板");
@@ -104,19 +110,41 @@ internal static class Program
     Check((bool)P(Row("first-123456"),"Online"),"fresh receiver is online");
     receivers=new([],null);RefreshReceivers();status=status with{Remote=engine with{Streaming=true},Controller=new("second-234567","手机","fixture",true)};RefreshStatus();
     Check((bool)P(Row("second-234567"),"Online")&&!(bool)P(Row("first-123456"),"Online"),"active authenticated session marks only its own device");
-    var detail=Descendants(N<ItemsControl>("BoundDevicesList")).OfType<Button>().First(b=>b.Tag as string=="first-123456"&&b.Content as string=="\uE946");Invoke("OpenBoundDeviceDetails_Click",detail);
-    Check(N<TextBlock>("BoundDeviceDetailText").Text.Contains("ID first-123456"),"identity lives in device details");N<Popup>("BoundDeviceDetailsPopover").IsOpen=false;
     var menuButton=Descendants(N<ItemsControl>("BoundDevicesList")).OfType<Button>().First(b=>b.Tag as string=="first-123456"&&b.ContextMenu is not null);
     Invoke("OpenDeviceMenu_Click",menuButton);Pump();var menu=menuButton.ContextMenu!;
-    var rename=(MenuItem)menu.Items[0];Check(rename.Tag as string=="first-123456","device context menu binds to its placement target identity");
+     MenuItem MenuAction(string label) => menu.Items.OfType<MenuItem>().Single(item => (string)item.Header == label);
+     MenuAction("设备详情").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));Pump();
+     Check(N<TextBlock>("BoundDeviceDetailText").Text.Contains("ID first-123456"),"identity lives in device details");N<Popup>("BoundDeviceDetailsPopover").IsOpen=false;
+     var rename=MenuAction("备注名称");Check(rename.Tag as string=="first-123456","device context menu binds to its placement target identity");
     menu.IsOpen=false;rename.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));Check(N<Grid>("AliasDialog").IsVisible,"rename accepts menu item credential id");Invoke("CloseDeviceAlias_Click");
-    var permissions=(MenuItem)menu.Items[1];permissions.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));Check((string)N<ComboBox>("ControlDeviceBox").SelectedValue=="first-123456","permissions menu selects the correct identity");Invoke("CloseDevicePermissions_Click");
+     MenuAction("设备权限").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));Pump();
+     var permissionDevices = N<ComboBox>("ControlDeviceBox");
+     Check((string)permissionDevices.SelectedValue=="first-123456","permissions menu selects the correct identity");
+     void CheckScopes(string id, bool remote, bool tablet, bool filesAllowed) {
+      permissionDevices.SelectedValue = id;
+      Pump();
+      Check(N<CheckBox>("ControlRemoteCheck").IsChecked == remote && N<CheckBox>("ControlTabletCheck").IsChecked == tablet &&
+       N<CheckBox>("ControlFilesCheck").IsChecked == filesAllowed, "permission checkboxes reflect scopes for " + id);
+     }
+     CheckScopes("first-123456", true, true, true);
+     CheckScopes("second-234567", true, false, false);
+     CheckScopes("third-345678", false, false, false);
+     Invoke("CloseDevicePermissions_Click");Pump();
     w.UpdateLayout();Pump();Save((FrameworkElement)w.Content,Path.Combine(root,"devices-minimum.png"),144);
-    Invoke("OpenTabletPopover_Click");Pump();Save((FrameworkElement)N<Popup>("TabletPopover").Child,Path.Combine(root,"receivers.png"),144);N<Popup>("TabletPopover").IsOpen=false;
     Invoke("OpenHelp_Click");Pump();var close=N<Button>("HelpCloseButton");
     Check(close.Width==32&&close.Height==32&&AutomationProperties.GetName(close)=="关闭使用手册","manual icon has a small target and readable name");
-    close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();Check(!N<Grid>("HelpDialog").IsVisible,"manual close icon operates");
-    Invoke("OpenHelp_Click");N<Grid>("HelpDialog").RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});Pump();Check(!N<Grid>("HelpDialog").IsVisible,"manual closes on Escape");
+    var help = N<Grid>("HelpDialog");
+    void CheckHelpExit(string action) {
+     Check(!help.IsHitTestVisible, action + " releases pointer input immediately");
+     var deadline = System.Diagnostics.Stopwatch.StartNew();
+     while (help.IsVisible && deadline.ElapsedMilliseconds < 1000) Pump();
+     Check(!help.IsVisible, action + " finishes the closing animation");
+    }
+    close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    CheckHelpExit("Manual close button");
+    Invoke("OpenHelp_Click");
+    help.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+    CheckHelpExit("Manual Escape");
     // Test routed input on the fixture only; no SendInput, ADB or installed runtime.
     w.Activate();var home=N<RadioButton>("HomeNavigation");home.Focus();Pump();
     Check(home.IsKeyboardFocused,"fixture can focus the actual navigation control");
@@ -136,10 +164,13 @@ internal static class Program
     FocusRing(N<Button>("HeaderMenuButton"),"Frame");FocusRing(N<RadioButton>("SettingsNavigation"),"Frame");
     N<TabControl>("Pages").SelectedItem=N<TabItem>("SettingsPage");Pump();
     foreach(TabItem tab in N<TabControl>("SettingsCategories").Items)FocusRing(tab,"Frame");
-    N<TabControl>("SettingsCategories").SelectedIndex=0;Pump();FocusRing(N<ComboBox>("ThemeChoice"),"InputFrame");
+    N<TabControl>("SettingsCategories").SelectedItem=N<TabItem>("AppearanceSettingsCategory");Pump();FocusRing(N<ComboBox>("ThemeChoice"),"InputFrame");
     // Enter raises the manual close command; Escape and focus return remain intact.
     Invoke("OpenHelp_Click");Pump();N<Button>("HelpCloseButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();Check(N<Button>("HeaderMenuButton").IsKeyboardFocused,"manual close returns keyboard focus to the header");
-    Check(!calls.Any(r=>r.Command is "files-permissions" or "control-device-scope" or "network-provider"),"view rendering did not mutate device permissions or network");
+    var permissionWrites = calls.Where(r => r.Command is "files-permissions" or "control-device-scope" or "network-provider").ToArray();
+    Check(permissionWrites.Length == 1 && permissionWrites[0].Command == "control-device-scope" &&
+     permissionWrites[0].RequestId == "first-123456" && permissionWrites[0].DeviceScope == (int)ControlScope.All,
+     "only the explicit grant changes permissions and view rendering does not write settings");
     File.WriteAllText(Path.Combine(root,"result.json"),JsonSerializer.Serialize(new{passed=true,count=checks.Count,checks,installedServiceCalls=0,operatingSystemInputSent=false,dpiMethod="RenderTargetBitmap 120/144 DPI; OS scaling unchanged"},new JsonSerializerOptions{WriteIndented=true}));
    }catch(Exception error){Environment.ExitCode=1;File.WriteAllText(Path.Combine(root,"result.json"),JsonSerializer.Serialize(new{passed=false,error=error.ToString(),checks}));}
    finally{w.DisposeWindow();w.Close();app.Shutdown();}

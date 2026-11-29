@@ -18,10 +18,14 @@ import java.util.concurrent.*;
 
 /** Native document pickers, visible progress, no all-files storage permission. */
 public final class HubFilesActivity extends Activity {
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        HubAurora.noteInteraction(this);
+    }
     /** Top-level destinations switch in place, including this separate Activity. */
     public static void open(Activity source) {
         source.startActivity(new Intent(source,HubFilesActivity.class), HubNavigation.transition(source));
-        HubNavigation.holdSurface(source);
+        HubNavigation.overrideTransition(source);
     }
     private static final int OPEN_FILE=861, OPEN_FOLDER=862, CHANGE_FOLDER=864;
     private enum RemoteRead { REFRESH, DIRECTORY, TASKS }
@@ -42,8 +46,10 @@ public final class HubFilesActivity extends Activity {
     private Button computerTab,tasksTab;
     private boolean showingTasks;
     private LinearLayout rootsList,computerPane,transferPane;
-    private Button downloadSelected, selectAllButton, requestAuthorization;
+    private Button downloadSelected, selectAllButton, cancelSelection, requestAuthorization;
     private LinearLayout selectionBar, browserContent, authorizationPane;
+    private HubTabStrip fileTabs;
+    private boolean animateDirectory;
     private TextView authorizationMessage;
     private ScrollView contentScroll;
     private LinearLayout body, transferEmpty;
@@ -81,7 +87,7 @@ public final class HubFilesActivity extends Activity {
         refreshPalette();
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
         getWindow().getDecorView().setBackgroundColor(background);
-        FrameLayout centered=new FrameLayout(this); centered.setBackgroundColor(background);
+        FrameLayout centered=new FrameLayout(this);
         HubWindowLayout layout=HubWindowLayout.of(this);
         LinearLayout content=new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setPadding(dp(layout.pageInsetDp()),dp(layout.compact()?16:24),dp(layout.pageInsetDp()),dp(12));
         int fileWidth=Math.max(1,layout.contentWidthDp());
@@ -89,8 +95,9 @@ public final class HubFilesActivity extends Activity {
         HubNavigation navigation=new HubNavigation(this,centered,3,index->{
             if(index==3)return;
             startActivity(new Intent(this,HubActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("HubPage",index), HubNavigation.transition(this));
-            HubNavigation.holdSurface(this);
-        }); setContentView(navigation.view);
+            HubNavigation.overrideTransition(this);
+        }); setContentView(HubAurora.wrap(this, navigation.view));
+        centered.post(() -> { if (!isFinishing() && centered.isAttachedToWindow()) HubMotion.pageIn(this, centered, false, false); });
         LinearLayout toolbar=new LinearLayout(this); toolbar.setGravity(Gravity.CENTER_VERTICAL);
         TextView title=text("文件",24); title.setPadding(0,0,0,0); title.setTypeface(null,Typeface.BOLD); title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleSize=new LinearLayout.LayoutParams(0,-2,1); titleSize.leftMargin=0; toolbar.addView(title,titleSize);
@@ -117,12 +124,15 @@ public final class HubFilesActivity extends Activity {
         state.setMinHeight(dp(32)); state.setGravity(Gravity.CENTER_VERTICAL);
         statusBar.addView(state,new LinearLayout.LayoutParams(0,-2,1));
         content.addView(statusBar,new LinearLayout.LayoutParams(-1,-2));
-        LinearLayout tabs=new LinearLayout(this);
+        HubTabStrip tabs = fileTabs = new HubTabStrip(this, accent);
         computerTab=button(tabs,"电脑文件",()->showFilePane(false));
         tasksTab=button(tabs,"传输任务",()->showFilePane(true));
         for(int i=0;i<tabs.getChildCount();i++){Button tab=(Button)tabs.getChildAt(i);tab.setTextSize(14);tab.setMinHeight(dp(48));tab.setPadding(dp(8),dp(4),dp(8),dp(4));LinearLayout.LayoutParams tabSize=new LinearLayout.LayoutParams(0,-2,1);if(i>0)tabSize.leftMargin=dp(8);tab.setLayoutParams(tabSize);}
         content.addView(tabs,new LinearLayout.LayoutParams(-1,-2));
-        contentScroll=new ScrollView(this);contentScroll.setFillViewport(true);contentScroll.setClipToPadding(false);content.addView(contentScroll,new LinearLayout.LayoutParams(-1,0,1));
+        contentScroll=new ScrollView(this);contentScroll.setFillViewport(true);contentScroll.setClipToPadding(false);
+        contentScroll.setVerticalScrollBarEnabled(false);
+        contentScroll.setPadding(0,0,0,dp(HubNavigation.dockInset(layout)));
+        content.addView(contentScroll,new LinearLayout.LayoutParams(-1,0,1));
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);contentScroll.addView(body);
         computerPane=new LinearLayout(this);computerPane.setOrientation(LinearLayout.VERTICAL);body.addView(computerPane,new LinearLayout.LayoutParams(-1,-2));
         authorizationPane=emptyPane("连接电脑后可浏览文件。");
@@ -133,22 +143,31 @@ public final class HubFilesActivity extends Activity {
         browserContent=new LinearLayout(this);browserContent.setOrientation(LinearLayout.VERTICAL);computerPane.addView(browserContent,new LinearLayout.LayoutParams(-1,-2));
         rootsList=new LinearLayout(this);rootsList.setOrientation(LinearLayout.VERTICAL);browserContent.addView(rootsList);
         browseLocation=text("",14);browserContent.addView(browseLocation);
-        browseList=new LinearLayout(this);browseList.setOrientation(LinearLayout.VERTICAL);browserContent.addView(browseList);
+        browseList=new LinearLayout(this);browseList.setOrientation(LinearLayout.VERTICAL);browseList.setBackground(new HubGlass(this, 8));browserContent.addView(browseList);
         transferPane=new LinearLayout(this);transferPane.setOrientation(LinearLayout.VERTICAL);transferPane.setVisibility(View.GONE);body.addView(transferPane);
         transferEmpty=emptyPane("暂无传输任务");
         body.addView(transferEmpty,new LinearLayout.LayoutParams(-1,-2));
-        selectionBar=new LinearLayout(this);selectionBar.setGravity(Gravity.CENTER_VERTICAL);selectionBar.setPadding(0,dp(8),0,0);selectionBar.setVisibility(View.GONE);
+        selectionBar=new LinearLayout(this);selectionBar.setGravity(Gravity.CENTER_VERTICAL);selectionBar.setPadding(dp(8),dp(6),dp(8),dp(6));selectionBar.setVisibility(View.GONE);
+        selectionBar.setBackground(new HubGlass(this, 12).veil());
+        HubEdge.attach(browseList, 8);
+        HubEdge.attach(selectionBar, 12);
         selectAllButton=button(selectionBar,"全选",()->selectVisibleFiles(true));compactButton(selectAllButton);
-        Button cancelSelection=button(selectionBar,"取消",()->selectVisibleFiles(false));compactButton(cancelSelection);
+        cancelSelection=button(selectionBar,"取消",()->selectVisibleFiles(false));compactButton(cancelSelection);
         Space selectionGap=new Space(this);selectionBar.addView(selectionGap,new LinearLayout.LayoutParams(0,1,1));
         HintFrame downloadHint=new HintFrame();selectionBar.addView(downloadHint,new LinearLayout.LayoutParams(-2,-2));
         LinearLayout downloadSlot=new LinearLayout(this);downloadHint.addView(downloadSlot);
         downloadSelected=button(downloadSlot,"下载（0）",true,this::chooseBrowseDestination);compactButton(downloadSelected);downloadSelected.setTag(downloadHint);
-        downloadSelected.setContentDescription("下载所选文件");content.addView(selectionBar,new LinearLayout.LayoutParams(-1,-2));
-        selectionBar.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->reserveSelectionSpace());
+        downloadSelected.setContentDescription("下载所选文件");
+        LinearLayout.LayoutParams actionBar = new LinearLayout.LayoutParams(-1,-2);
+        actionBar.bottomMargin = dp(HubNavigation.dockInset(layout));
+        content.addView(selectionBar,actionBar);
+        selectionBar.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (b - t != ob - ot) v.post(this::reserveSelectionSpace);
+        });
         contentScroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             int height=Math.max(0,b-t-contentScroll.getPaddingTop()-contentScroll.getPaddingBottom());
-            authorizationPane.setMinimumHeight(height);transferEmpty.setMinimumHeight(height);
+            if(authorizationPane.getMinimumHeight()!=height)authorizationPane.setMinimumHeight(height);
+            if(transferEmpty.getMinimumHeight()!=height)transferEmpty.setMinimumHeight(height);
         });
         pauseButton=button(transferPane,"暂停当前传输",()->{ HubFileService.pause(); state.setText("正在暂停，已确认进度会保留。"); });
         remoteHeading=heading("电脑发来的文件");transferPane.addView(remoteHeading); remoteList=new LinearLayout(this); remoteList.setOrientation(LinearLayout.VERTICAL); transferPane.addView(remoteList);
@@ -157,7 +176,7 @@ public final class HubFilesActivity extends Activity {
 
         compactButton(pauseButton);compactButton(clearButton);showFilePane(showingTasks);renderControls();
     }
-    @Override public void finish() { super.finish(); HubNavigation.holdSurface(this); }
+    @Override public void finish() { super.finish(); HubNavigation.overrideTransition(this); }
     private int dp(int value) { return Math.round(value*getResources().getDisplayMetrics().density); }
     private void refreshPalette() {
         background=HubTheme.background(this); surface=HubTheme.surface(this); field=HubTheme.field(this); border=HubTheme.border(this);
@@ -344,6 +363,7 @@ public final class HubFilesActivity extends Activity {
     private void navigateBrowse(String path,int offset) {
         if(checking)return;
         selectedFiles.clear();renderSelectionBar();browsePath=path; browseOffset=offset; renderedBrowse="";
+        animateDirectory = true;
         loadRemote(RemoteRead.DIRECTORY);
     }
     private String sortLabel(){return "modified".equals(browseSort)?"最近修改":"size".equals(browseSort)?"文件从大到小":"name-desc".equals(browseSort)?"名称 Z–A":"名称 A–Z";}
@@ -358,7 +378,7 @@ public final class HubFilesActivity extends Activity {
         browseError=listing==null?error:"";
         String signature=browseRootId+":"+deleteAllowed+":"+(listing==null?error:listing.toString());
         if(signature.equals(renderedBrowse)){renderSelectionBar();return;} renderedBrowse=signature;browseList.removeAllViews();selectableFiles.clear();fileChecks.clear();
-        if(listing==null) { selectedFiles.clear();renderSelectionBar();browseLocation.setText("");browseList.addView(emptyPane(error)); if(!browsePath.isEmpty() || browseOffset>0) button(browseList,"返回共享根目录",()->navigateBrowse("",0)); return; }
+        if(listing==null) { animateDirectory = false; selectedFiles.clear();renderSelectionBar();browseLocation.setText("");browseList.addView(emptyPane(error)); if(!browsePath.isEmpty() || browseOffset>0) button(browseList,"返回共享根目录",()->navigateBrowse("",0)); return; }
         String path=listing.optString("path"); browseLocation.setText(listing.optString("rootName","共享文件夹")+(path.isEmpty()?"":" / "+path));
         String rootId = browseRootId, scope = fileScope();
         if(!path.isEmpty()) button(browseList,"‹ 上一级",()->navigateBrowse(path.contains("/")?path.substring(0,path.lastIndexOf('/')):"",0));
@@ -366,20 +386,23 @@ public final class HubFilesActivity extends Activity {
         if(entries==null || entries.length()==0) browseList.addView(emptyPane("此文件夹为空"));
         if(entries!=null) for(int i=0;i<entries.length();i++) {
             JSONObject entry=entries.optJSONObject(i); if(entry==null)continue;
+            if (i > 0) {
+                View divider = new View(this); divider.setBackgroundColor(border);
+                browseList.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+            }
             boolean directory=entry.optBoolean("directory");
             if(directory) {
                 LinearLayout folderRow=new LinearLayout(this);folderRow.setGravity(Gravity.CENTER_VERTICAL);folderRow.setPadding(dp(12),dp(4),dp(8),dp(4));folderRow.setMinimumHeight(dp(56));
-                GradientDrawable folderBackground=new GradientDrawable();folderBackground.setColor(field);folderBackground.setCornerRadius(dp(6));
-                folderRow.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(ripple),folderBackground,null));
+                folderRow.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(ripple), null, new android.graphics.drawable.ColorDrawable(0xFFFFFFFF)));
                 ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.ic_hub_folder);icon.setImageTintList(android.content.res.ColorStateList.valueOf(accent));icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);folderRow.addView(icon,new LinearLayout.LayoutParams(dp(24),dp(24)));
                 TextView folderName=text(entry.optString("name"),15);folderName.setMaxLines(2);folderName.setEllipsize(android.text.TextUtils.TruncateAt.END);LinearLayout.LayoutParams nameSize=new LinearLayout.LayoutParams(0,-2,1);nameSize.leftMargin=dp(12);folderRow.addView(folderName,nameSize);
                 TextView arrow=text("›",20);arrow.setTextColor(muted);folderRow.addView(arrow,new LinearLayout.LayoutParams(dp(24),-2));
                 folderRow.setContentDescription("文件夹："+entry.optString("name"));folderRow.setFocusable(true);folderRow.setOnClickListener(v->navigateBrowse(entry.optString("path"),0));
                 folderRow.setAccessibilityDelegate(new View.AccessibilityDelegate(){@Override public void onInitializeAccessibilityNodeInfo(View host,android.view.accessibility.AccessibilityNodeInfo info){super.onInitializeAccessibilityNodeInfo(host,info);info.setClassName(Button.class.getName());}});
-                LinearLayout.LayoutParams folderSize=new LinearLayout.LayoutParams(-1,-2);folderSize.topMargin=dp(4);browseList.addView(folderRow,folderSize);
+                LinearLayout.LayoutParams folderSize=new LinearLayout.LayoutParams(-1,-2);browseList.addView(folderRow,folderSize);
             } else {
                 LinearLayout fileRow=new LinearLayout(this);fileRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                fileRow.setMinimumHeight(dp(56));LinearLayout.LayoutParams rowSpace=new LinearLayout.LayoutParams(-1,-2);rowSpace.topMargin=dp(4);browseList.addView(fileRow,rowSpace);
+                fileRow.setMinimumHeight(dp(56));LinearLayout.LayoutParams rowSpace=new LinearLayout.LayoutParams(-1,-2);browseList.addView(fileRow,rowSpace);
                 if(HubFileTasks.isSizeAllowed(entry.optLong("size")))selectableFiles.put(entry.optString("path"),entry);
                 CheckBox check=new CheckBox(this);check.setTag(entry.optString("path"));fileChecks.add(check);check.setTextColor(textColor);check.setMinWidth(dp(48));check.setMinHeight(dp(48));
                 check.setButtonTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accent,muted}));
@@ -402,22 +425,33 @@ public final class HubFilesActivity extends Activity {
         if(browseOffset>0)button(browseList,"上一页",()->navigateBrowse(path,Math.max(0,browseOffset-100)));
         if(!listing.isNull("nextOffset"))button(browseList,"下一页",()->navigateBrowse(path,listing.optInt("nextOffset")));
         selectedFiles.keySet().retainAll(selectableFiles.keySet());renderSelectionBar();
+        if (animateDirectory && !showingTasks) HubMotion.contentIn(browseList, 0, 6, 0);
+        animateDirectory = false;
     }
     private void showFilePane(boolean transfers) {
         boolean changed = transfers != showingTasks;
+        boolean animate = changed && body.isLaidOut() && !HubMotion.reduced(this);
+        if (animate) {
+            android.transition.Fade exit = new android.transition.Fade(android.transition.Fade.OUT);
+            exit.setDuration(HubMotion.FAST_MS).setInterpolator(HubMotion.curve());
+            exit.addTarget(computerPane).addTarget(transferPane).addTarget(transferEmpty);
+            android.transition.TransitionManager.beginDelayedTransition(body, exit);
+        }
         showingTasks=transfers;computerPane.setVisibility(transfers?View.GONE:View.VISIBLE);
         computerTab.setSelected(!transfers);tasksTab.setSelected(transfers);
         styleTab(computerTab,!transfers);styleTab(tasksTab,transfers);renderControls();
+        fileTabs.select(transfers ? tasksTab : computerTab);
+        if (animate) {
+            View incoming = !transfers ? computerPane : transferPane.isShown() ? transferPane : transferEmpty;
+            HubMotion.contentIn(incoming, transfers ? 10 : -10, 0, 0);
+        }
         if (changed && foreground && store.bound()) loadRemote(transfers ? RemoteRead.TASKS : RemoteRead.DIRECTORY);
     }
     private void styleTab(Button tab, boolean selected) {
         tab.setTextColor(selected?accent:muted);
         tab.setTypeface(null,selected?Typeface.BOLD:Typeface.NORMAL);
-        GradientDrawable base=new GradientDrawable();base.setColor(android.graphics.Color.TRANSPARENT);
-        GradientDrawable line=new GradientDrawable();line.setColor(selected?accent:border);
-        android.graphics.drawable.LayerDrawable layers=new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{base,line});
-        layers.setLayerGravity(1,android.view.Gravity.BOTTOM);layers.setLayerHeight(1,dp(selected?2:1));
-        tab.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(ripple),layers,null));
+        tab.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(ripple), null,
+                new android.graphics.drawable.ColorDrawable(0xFFFFFFFF)));
     }
     private void renderRoots(JSONArray roots) {
         knownRoots=roots==null?new JSONArray():roots;
@@ -430,19 +464,25 @@ public final class HubFilesActivity extends Activity {
             HubStreamUi.hubDialog(this).setTitle("电脑目录").setSingleChoiceItems(labels,selected,(d,w)->{d.dismiss();selectedFiles.clear();renderSelectionBar();browseRootId=knownRoots.optJSONObject(w).optString("id");navigateBrowse("",0);}).setNegativeButton("取消",null).show();
         });
         rootChoice.setTextSize(14);rootChoice.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);rootChoice.setMinHeight(dp(48));rootChoice.setPadding(dp(12),dp(4),dp(12),dp(4));
+        rootChoice.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(ripple),
+                new HubGlass(this, 8), null));
         rootChoice.setContentDescription("选择电脑目录，当前："+name);
     }
     private void renderSelectionBar() {
         if(selectionBar==null)return;
-        selectionBar.setVisibility(!showingTasks&&fileTransferAllowed&&!selectedFiles.isEmpty()?View.VISIBLE:View.GONE);
+        boolean showSelection = !showingTasks && fileTransferAllowed && !selectedFiles.isEmpty();
+        HubMotion.panelVisible(this, selectionBar, showSelection,
+                () -> { if (selectionBar != null) reserveSelectionSpace(); });
         downloadSelected.setText("下载（"+selectedFiles.size()+"）");
-        actionAvailability(downloadSelected,fileTransferAllowed&&!checking&&!selectedFiles.isEmpty(),checking?"正在读取电脑文件，请稍候":"下载所选文件");
-        selectAllButton.setEnabled(!checking&&!selectableFiles.isEmpty());
+        actionAvailability(downloadSelected, showSelection && !checking, checking ? "正在读取电脑文件，请稍候" : "下载所选文件");
+        selectAllButton.setEnabled(showSelection && !checking && !selectableFiles.isEmpty());
+        cancelSelection.setEnabled(showSelection);
         reserveSelectionSpace();
     }
     private void reserveSelectionSpace() {
         if(contentScroll==null||selectionBar==null)return;
-        int bottom=selectionBar.getVisibility()==View.VISIBLE?Math.max(dp(56),selectionBar.getHeight())+dp(12):dp(12);
+        int bottom=selectionBar.getVisibility()==View.VISIBLE ? Math.max(dp(56), selectionBar.getHeight()) + dp(12)
+                : dp(12 + HubNavigation.dockInset(HubWindowLayout.of(this)));
         if(contentScroll.getPaddingBottom()!=bottom)contentScroll.setPadding(0,0,0,bottom);
     }
     private void selectVisibleFiles(boolean all) {

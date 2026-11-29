@@ -5,7 +5,8 @@ param(
     [string]$SdkRoot = 'C:\Android\Sdk',
     [string]$JavaHome = 'C:\Program Files\Microsoft\jdk-21.0.13.21-hotspot',
     [string]$SigningRoot = 'C:\StreamHubDev\signing\android',
-    [string]$SourceRoot = (Split-Path $PSScriptRoot -Parent)
+    [string]$SourceRoot = (Split-Path $PSScriptRoot -Parent),
+    [switch]$OfflineBuildTree
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,14 +39,17 @@ foreach ($file in @((Join-Path $JavaHome 'bin\java.exe'),(Join-Path $JavaHome 'b
     if (-not (Test-Path -LiteralPath $file)) { throw "缺少构建工具：$file" }
 }
 
-# Each build uses a clean ASCII snapshot; never delete/mirror the live workspace.
+# Use an explicit offline build tree only when pinned native outputs must be reused.
+# Normal builds still use a clean ASCII snapshot.
 $work = Join-Path $AndroidBuildRoot (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
-$buildSource = Join-Path $work 'src'
+$buildSource = if ($OfflineBuildTree) { $androidSource } else { Join-Path $work 'src' }
 foreach ($folder in @($work,$buildSource,$ReleaseRoot)) { New-Item -ItemType Directory -Force -Path $folder | Out-Null }
-& robocopy $androidSource $buildSource /E /XD .git .gradle .cxx build network-core /XF local.properties /NFL /NDL /NJH /NJS /NP
-if ($LASTEXITCODE -ge 8) { throw '安卓源码快照失败。' }
-$sdkPropertyPath = $SdkRoot.Replace('\','/').Replace(':','\:')
-('sdk.dir=' + $sdkPropertyPath) | Set-Content -LiteralPath (Join-Path $buildSource 'local.properties') -Encoding ascii
+if (-not $OfflineBuildTree) {
+    & robocopy $androidSource $buildSource /E /XD .git .gradle .cxx build network-core /XF local.properties /NFL /NDL /NJH /NJS /NP
+    if ($LASTEXITCODE -ge 8) { throw '安卓源码快照失败。' }
+    $sdkPropertyPath = $SdkRoot.Replace('\','/').Replace(':','\:')
+    ('sdk.dir=' + $sdkPropertyPath) | Set-Content -LiteralPath (Join-Path $buildSource 'local.properties') -Encoding ascii
+}
 
 # The signing identity is persistent and external to source/build/output trees.
 # A DPAPI protected password is readable only by the Windows user who created it.
@@ -57,11 +61,12 @@ if (-not (Test-Path -LiteralPath $keyStore) -or -not (Test-Path -LiteralPath $se
 try {
     Push-Location $buildSource
     try {
+        $buildArgs = if ($OfflineBuildTree) { @('--offline', '--max-workers=2') } else { @('--no-daemon') }
         # Use the validated JDK directly; a machine's cmd.exe/batch association
         # must not decide which Java installation signs a release build.
         & (Join-Path $JavaHome 'bin\java.exe') '-Xmx64m' '-Xms64m' '-Dorg.gradle.appname=gradlew' `
             -classpath (Join-Path $buildSource 'gradle\wrapper\gradle-wrapper.jar') `
-            org.gradle.wrapper.GradleWrapperMain :app:assembleNonRoot_gameRelease --no-daemon --console=plain
+            org.gradle.wrapper.GradleWrapperMain :app:assembleNonRoot_gameRelease @buildArgs --console=plain
         if ($LASTEXITCODE -ne 0) { throw '安卓 Release 构建失败。' }
     } finally { Pop-Location }
     $unsigned = Join-Path $buildSource 'app\build\outputs\apk\nonRoot_game\release\app-nonRoot_game-release-unsigned.apk'

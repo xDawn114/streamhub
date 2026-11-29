@@ -1,4 +1,10 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <SolidColorBrush x:Key="AuroraPalette" Color="Transparent" />
+ <SolidColorBrush x:Key="GlassFill" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+ <SolidColorBrush x:Key="GlassHover" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+ <SolidColorBrush x:Key="GlassSidebar" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+ <SolidColorBrush x:Key="ModalScrim" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+ <SolidColorBrush x:Key="GlassEdge" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
  <SolidColorBrush x:Key="Muted" Color="{DynamicResource {x:Static SystemColors.GrayTextColorKey}}" />
  <SolidColorBrush x:Key="ScrollThumb" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
  <SolidColorBrush x:Key="Accent" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />

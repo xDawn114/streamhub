@@ -22,6 +22,19 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28,manifest=Config.NONE,application=android.app.Application.class)
 public class HubDesktopInputTest {
+    @Test public void taskbarFallbackUsesOnlyFreshMeasuredScreenEdge()throws Exception {
+        HubDesktopInput.Snapshot state=HubDesktopInput.Snapshot.parse(new JSONObject("{\"known\":true,\"taskbars\":[{\"left\":0,\"top\":0.95,\"right\":1,\"bottom\":1}]}"),1000);
+        assertTrue(state.taskbar(0.5f,0.98f,1200));
+        assertFalse(state.taskbar(0.5f,0.94f,1200));
+        assertFalse(state.taskbar(0.5f,0.98f,4501));
+        assertEquals(0,state.captions.length);
+    }
+    @Test public void malformedTaskbarCannotConvertWholeDesktopToMouse()throws Exception {
+        HubDesktopInput.Snapshot state=HubDesktopInput.Snapshot.parse(new JSONObject("{\"known\":true,\"taskbars\":[{\"left\":0,\"top\":0,\"right\":1,\"bottom\":1},{\"left\":0.2,\"top\":0.2,\"right\":0.6,\"bottom\":0.25}]}"),1000);
+        assertFalse(state.taskbar(0.4f,0.22f,1200));
+        HubDesktopInput.Snapshot locked=HubDesktopInput.Snapshot.parse(new JSONObject("{\"known\":true,\"locked\":true,\"taskbars\":[{\"left\":0,\"top\":0.95,\"right\":1,\"bottom\":1}]}"),1000);
+        assertFalse(locked.taskbar(0.5f,0.98f,1200));
+    }
     @Test public void lockedSnapshotStopsApplyingAfterExpiryAndNeverReturnsCaptionFallback()throws Exception {
         HubDesktopInput.Snapshot state=HubDesktopInput.Snapshot.parse(new JSONObject("{\"known\":true,\"locked\":true,\"captionButtons\":[{\"left\":0.8,\"top\":0,\"right\":1,\"bottom\":0.05}]}"),1000);
         assertTrue(state.locked(1001));assertFalse(state.captionButton(0.9f,0.02f,1001));

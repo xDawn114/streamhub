@@ -10,6 +10,7 @@ import android.widget.TextView;
 import org.robolectric.RuntimeEnvironment;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import android.provider.Settings;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -50,6 +51,7 @@ public class HubFilesUiTest {
         root.draw(new android.graphics.Canvas(image));try(java.io.OutputStream out=new java.io.FileOutputStream(new java.io.File(directory,name))){image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);}image.recycle();
     }
     @Test public void enteringAndLeavingFoldersOnlyReadTheDirectoryAndDiscardAnOldBindingResult() throws Exception {
+        Settings.Global.putFloat(RuntimeEnvironment.getApplication().getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
         Bundle saved=new Bundle();saved.putBoolean("showingTasks",true);
         try(var controller=Robolectric.buildActivity(HubFilesActivity.class).create(saved)){
             HubFilesActivity activity=controller.get();
@@ -107,15 +109,29 @@ public class HubFilesUiTest {
         java.util.List<CheckBox> checks=(java.util.List<CheckBox>)field(activity,"fileChecks");checks.get(0).performClick();
         assertEquals(View.VISIBLE,((View)field(activity,"selectionBar")).getVisibility());assertTrue(find(root,"下载（1）").isEnabled());
         find(root,"全选").performClick();assertNotNull(find(root,"下载（2）"));assertFalse(checks.get(2).isChecked());
-        find(root,"传输任务").performClick();assertEquals(View.GONE,((View)field(activity,"selectionBar")).getVisibility());assertTrue(((View)field(activity,"sendButton")).isShown());assertFalse(((View)field(activity,"sendButton")).isEnabled());
+        find(root,"传输任务").performClick();
+        assertFalse(((View)field(activity,"downloadSelected")).isEnabled());
+        find(root,"电脑文件").performClick();
+        assertEquals(View.VISIBLE,((View)field(activity,"selectionBar")).getVisibility());
+        assertTrue(((View)field(activity,"downloadSelected")).isEnabled());
+        // The fixture checks state and input; hardware verification owns the render clock.
+        android.provider.Settings.Global.putFloat(activity.getContentResolver(),
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+        find(root,"传输任务").performClick();
+        assertEquals(View.GONE,((View)field(activity,"selectionBar")).getVisibility());
+        assertTrue(((View)field(activity,"sendButton")).isShown());assertFalse(((View)field(activity,"sendButton")).isEnabled());
         find(root,"电脑文件").performClick();assertEquals(View.VISIBLE,((View)field(activity,"selectionBar")).getVisibility());
         // A changed listing cannot leave an invisible, stale file selected.
         listing(activity,new JSONArray().put(file("sample.txt",125)));assertNotNull(find(root,"下载（1）"));
-        find(root,"取消").performClick();assertEquals(View.GONE,((View)field(activity,"selectionBar")).getVisibility());
+        find(root,"取消").performClick();
+        assertEquals(View.GONE,((View)field(activity,"selectionBar")).getVisibility());
         assertFalse(((java.util.List<CheckBox>)field(activity,"fileChecks")).get(0).isChecked());
         ((View)field(activity,"sortButton")).performClick();assertNotNull(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+        android.provider.Settings.Global.putFloat(activity.getContentResolver(),
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
         controller.pause().stop().destroy();
     }
+
     @Test public void fileToolbarAndSelectionFitPhoneAndTabletInBothThemes() throws Exception {
         for(int[] size:new int[][]{{320,640},{1280,800}})for(int theme:new int[]{HubTheme.LIGHT,HubTheme.DARK})for(float scale:new float[]{1f,1.5f}){
             RuntimeEnvironment.setQualifiers("w"+size[0]+"dp-h"+size[1]+"dp-"+(size[0]>size[1]?"land":"port")+"-mdpi");
@@ -182,6 +198,7 @@ public class HubFilesUiTest {
         }
     }
     @Test public void firstDownloadExplainsDestinationBeforeOpeningSystemPicker() throws Exception {
+        Settings.Global.putFloat(RuntimeEnvironment.getApplication().getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
         try(ActivityController<HubFilesActivity> controller=Robolectric.buildActivity(HubFilesActivity.class).setup()){
             HubFilesActivity activity=controller.get();set(activity,"fileTransferAllowed",true);invoke(activity,"renderControls");listing(activity,new JSONArray().put(file("sample.txt",38)));
             ((java.util.List<CheckBox>)field(activity,"fileChecks")).get(0).performClick();((View)field(activity,"downloadSelected")).performClick();

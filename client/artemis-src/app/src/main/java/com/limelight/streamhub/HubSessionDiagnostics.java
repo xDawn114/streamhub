@@ -147,6 +147,37 @@ public final class HubSessionDiagnostics {
     }
     public static String read(Context context) { return new HubStore(context).get("sessionDiagnostics", "尚无连接记录"); }
 
+    public static String export(Context context) {
+        try {
+            return new JSONObject(read(context)).put("recentFailures",
+                    new JSONArray(new HubStore(context).get("sessionFailures", "[]"))).toString();
+        } catch (Exception ignored) { return read(context); }
+    }
+
+    /** Keep a small numeric failure history across successful reconnects. */
+    public static synchronized boolean terminated(Context context, String id, int code, long elapsed,
+            long heartbeatAgeMs, int heartbeatFailures) {
+        try {
+            HubStore store = new HubStore(context);
+            JSONObject session = new JSONObject(read(context));
+            if (id.isEmpty() || !id.equals(session.optString("traceId")) || session.has("termination")) return false;
+            JSONObject failure = new JSONObject().put("traceId", id).put("at", System.currentTimeMillis())
+                    .put("code", code).put("elapsedMs", Math.max(0, elapsed))
+                    .put("heartbeatAgeMs", Math.max(-1, heartbeatAgeMs))
+                    .put("heartbeatFailures", Math.max(0, heartbeatFailures))
+                    .put("route", safeRoute(session.optString("route")));
+            JSONArray samples = session.optJSONArray("samples");
+            if (samples != null && samples.length() > 0) failure.put("lastSample", samples.getJSONObject(samples.length() - 1));
+            session.put("termination", failure);
+            store.put("sessionDiagnostics", session.toString());
+            JSONArray old = new JSONArray(store.get("sessionFailures", "[]")), recent = new JSONArray();
+            for (int i = Math.max(0, old.length() - 4); i < old.length(); i++) recent.put(old.getJSONObject(i));
+            recent.put(failure);
+            store.put("sessionFailures", recent.toString());
+            return true;
+        } catch (Exception ignored) { return false; }
+    }
+
     /** Concise text for the device card; missing measurements remain explicitly unknown. */
     public static String summary(Context context) { return format(context, false); }
 

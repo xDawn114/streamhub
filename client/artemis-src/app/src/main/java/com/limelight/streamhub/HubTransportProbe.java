@@ -39,7 +39,7 @@ public final class HubTransportProbe {
             catch (Exception error) {
                 failure.addSuppressed(error);
                 String route = routeType.apply(groups.get(i).get(0));
-                details.add(("usb".equals(route) ? "局域网/USB" : "remote".equals(route) ? "异地网络" : "局域网/USB") + "：" + explanation(error));
+                details.add(("usb".equals(route) ? "USB 网络" : "remote".equals(route) ? "异地网络" : "局域网 / Wi-Fi") + "：" + explanation(error, route));
             }
         }
         IOException result = new IOException(details.isEmpty() ? "地址检测超时，请确认电脑在线后重试。" : String.join("\n", details));
@@ -48,6 +48,21 @@ public final class HubTransportProbe {
     }
     // Classify bounded evidence, never append raw addresses, upstream bodies or tokens.
     static String explanation(Throwable error) {
+        return explanation(error, "lan");
+    }
+    static String explanation(Throwable error, String route) {
+        FailureKind kind = failureKind(error);
+        if (kind == FailureKind.IDENTITY) return "电脑身份校验未通过，请在电脑端核对绑定，不能跳过证书校验。";
+        if (kind == FailureKind.DENIED) return "电脑已响应，但此设备未获授权或已被撤销，请检查电脑的设备权限。";
+        if (kind == FailureKind.TRANSPORT) return "remote".equals(route)
+                ? "电脑暂未响应；请在电脑“设置 → 网络”开启异地连接，并确认两端处于同一账号网络。"
+                : "usb".equals(route) ? "电脑暂未响应；请保持 USB 网络共享开启，并检查电脑的 USB IPv4。"
+                : "电脑暂未响应；请连接同一局域网，并检查电脑地址和网络访问设置。";
+        return "未能完成验证，请查看连接诊断；尚不能判断网络或授权原因。";
+    }
+    static boolean isTransientFailure(Throwable error) { return failureKind(error) == FailureKind.TRANSPORT; }
+    private enum FailureKind { IDENTITY, DENIED, TRANSPORT, UNKNOWN }
+    private static FailureKind failureKind(Throwable error) {
         ArrayDeque<Throwable> pending = new ArrayDeque<>();
         Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         pending.add(error);
@@ -58,14 +73,11 @@ public final class HubTransportProbe {
             tls |= cause instanceof javax.net.ssl.SSLException || cause instanceof java.security.cert.CertificateException;
             denied |= cause instanceof HubFileRetryPolicy.HttpFailure &&
                     (((HubFileRetryPolicy.HttpFailure) cause).status == 401 || ((HubFileRetryPolicy.HttpFailure) cause).status == 403);
-            timeout |= cause instanceof java.net.SocketTimeoutException;
-            offline |= cause instanceof java.net.ConnectException || cause instanceof java.net.NoRouteToHostException || cause instanceof java.net.UnknownHostException;
+            timeout |= cause instanceof java.io.InterruptedIOException;
+            offline |= cause instanceof java.net.SocketException || cause instanceof java.net.UnknownHostException || cause instanceof java.io.EOFException;
             if (cause.getCause() != null) pending.addLast(cause.getCause());
             for (Throwable suppressed : cause.getSuppressed()) pending.addLast(suppressed);
         }
-        if (tls) return "电脑身份校验未通过，请在电脑端核对绑定，不能跳过证书校验。";
-        if (denied) return "电脑已响应，但此设备未获授权或已被撤销，请检查电脑的设备权限。";
-        if (timeout || offline) return "电脑暂未响应；请检查电脑在线状态、网络类型、防火墙和无线隔离。";
-        return "未能完成验证，请查看连接诊断；尚不能判断网络或授权原因。";
+        return tls ? FailureKind.IDENTITY : denied ? FailureKind.DENIED : timeout || offline ? FailureKind.TRANSPORT : FailureKind.UNKNOWN;
     }
 }

@@ -1,0 +1,6 @@
+<resources>
+    <style name="HubDialogMotion">
+        <item name="android:windowEnterAnimation">@anim/hub_navigation_hold</item>
+        <item name="android:windowExitAnimation">@anim/hub_dialog_exit</item>
+    </style>
+</resources>

@@ -25,6 +25,8 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -59,6 +61,7 @@ public final class RtInputToolbar {
         default void toggleFullscreen(){}
         default boolean remoteDesktop(){return false;}
         default Rect videoBounds() { return null; }
+        default android.view.SurfaceView frostSource() { return null; }
         default void showMouseMode() { }
         default boolean trackpadMode(){return false;}
         default void setTrackpadMode(boolean value){}
@@ -87,6 +90,8 @@ public final class RtInputToolbar {
     private final Activity activity;
     private final FrameLayout parent;
     private final Callbacks callbacks;
+    private final java.util.function.Supplier<android.view.SurfaceView> frostSource;
+    private final HubGlass panelGlass, viewportGlass;
     private final LinearLayout panel, pages, fixed, footer, tabRow;
     private final android.widget.HorizontalScrollView quickActions;
     private final Button audioQuick, watchQuick, desktopQuick, windowsQuick;
@@ -96,8 +101,10 @@ public final class RtInputToolbar {
     private final HubControlGlyph entryGlyph = new HubControlGlyph("controls", TEXT);
     private final Runnable fadeEntry = this::fadeEntry;
     private final FrameLayout handleArea;
+    private final View dragMark;
     private final ScrollView body;
-    private final Button entry, quickDisconnect, statsButton, keyboardEntry, compactClose;
+    private final Button entry, statsButton, keyboardEntry;
+    private final ImageButton quickDisconnect;
     private final android.widget.Switch viewportSwitch;
     private final LinearLayout viewportControls,importedShortcuts;
     private String importedValue;
@@ -128,6 +135,8 @@ public final class RtInputToolbar {
         this.activity = activity;
         this.parent = parent;
         this.callbacks = callbacks;
+        frostSource = callbacks::frostSource;
+        HubStreamFrost.register(activity, frostSource);
         positionPrefs = activity.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE);
         floatingX=positionPrefs.getFloat("panel_x",Float.NaN);floatingY=positionPrefs.getFloat("panel_y",Float.NaN);
         if (positionPrefs.contains("toolbar_x") && positionPrefs.contains("toolbar_y")) {
@@ -138,7 +147,8 @@ public final class RtInputToolbar {
 
         panel = column();
         HubStreamUi.keepColors(panel);
-        panel.setBackground(shape(SURFACE, BORDER, 20));
+        panelGlass = new HubGlass(activity, 20, true);
+        panel.setBackground(panelGlass);
         panel.setElevation(dp(18));
         panel.setPadding(dp(16), dp(14), dp(16), dp(16));
         panel.setVisibility(View.GONE);
@@ -146,18 +156,25 @@ public final class RtInputToolbar {
         parent.addView(panel, new FrameLayout.LayoutParams(dp(420), dp(500), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
         handleArea = new FrameLayout(activity);
-        View handle = new View(activity);
-        handle.setBackground(shape(BORDER, BORDER, 2));
-        handleArea.addView(handle, new FrameLayout.LayoutParams(dp(36), dp(4), Gravity.CENTER));
-        handleArea.setContentDescription("拖动控制面板");
-        handleArea.setOnTouchListener(this::handleDrag);
-        panel.addView(handleArea, new LinearLayout.LayoutParams(-1, dp(20)));
+        dragMark = new View(activity);
+        dragMark.setBackground(shape(BORDER, BORDER, 2));
+        handleArea.addView(dragMark, new FrameLayout.LayoutParams(dp(30), dp(4), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        sessionTitle = text("远程电脑", 15, TEXT);
+        sessionTitle.setTypeface(null, Typeface.BOLD);
+        sessionTitle.setSingleLine(true);
+        sessionTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sessionTitle.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        FrameLayout.LayoutParams titleSize = new FrameLayout.LayoutParams(-1, -1, Gravity.START);
+        titleSize.setMarginEnd(dp(56));
+        handleArea.addView(sessionTitle, titleSize);
+        ImageButton close = iconAction("collapse", 18, TEXT, "收起控制面板", this::collapse);
+        handleArea.addView(close, new FrameLayout.LayoutParams(dp(48), -1, Gravity.END));
+        panel.addView(handleArea, new LinearLayout.LayoutParams(-1, dp(48)));
 
         quickActions = new android.widget.HorizontalScrollView(activity);
         quickActions.setFillViewport(true);
         LinearLayout quickRow = new LinearLayout(activity);
         quickActions.addView(quickRow);
-        quickAction(quickRow,"退出","exit",this::confirmDisconnect).setTextColor(DANGER);
         diagnosticsQuick = quickAction(quickRow, "诊断", diagnosticGlyph, () -> { collapse(); callbacks.showDiagnostics(); });
         diagnosticsQuick.setTooltipText("查看串流诊断");
         quickAction(quickRow,"旋转","rotate",() -> {collapse();callbacks.rotateScreen();});
@@ -170,8 +187,8 @@ public final class RtInputToolbar {
         quickAction(quickRow,"全屏","fullscreen",() -> {callbacks.toggleFullscreen();refreshLayout();});
         panel.addView(quickActions,new LinearLayout.LayoutParams(-1,-2));
 
-        tabRow = new LinearLayout(activity);
-        tabRow.setPadding(0, dp(CONTROL_GAP), 0, dp(CONTROL_GAP));
+        tabRow = new HubTabStrip(activity, ACCENT);
+        tabRow.setPadding(0, dp(4), 0, dp(6));
         String[] labels = {"快捷键", "输入", "画面"};
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
@@ -180,9 +197,6 @@ public final class RtInputToolbar {
             tab.setContentDescription(labels[i] + "，电脑控制选项");
             addRowControl(tabRow, tab, 0, -2, 1);
         }
-        Button close = action("收起", this::collapse, false);
-        close.setContentDescription("收起控制面板");
-        addRowControl(tabRow, close, dp(56), -2, 0);
         panel.addView(tabRow);
 
         body = new ScrollView(activity);
@@ -204,12 +218,10 @@ public final class RtInputToolbar {
         trackpadTouch=action("鼠标指针",()->{callbacks.setTrackpadMode(true);refreshQuickState();},false);
         modes.addView(directTouch);modes.addView(trackpadTouch);
         sectionHeading(input, "文字与键盘");
-        addWide(input, action("中文文本", this::showTextDialog, true));
-        addHint(input, "先在电脑上点选输入位置，再输入或粘贴文字。", 8);
-        AdaptiveGrid keyboards = grid(input, 128, 2, 12);
-        keyboards.addView(action("软键盘", () -> { collapse(); callbacks.showKeyboard(); }, false));
-        keyboards.addView(action("完整键盘", () -> { collapse(); callbacks.showFullKeyboard(); }, false));
-        addWide(input, action("收起屏幕键盘", () -> { callbacks.hideKeyboard(); collapse(); }, false), 8);
+        LinearLayout keyboards = new LinearLayout(activity);
+        addRowControl(keyboards, action("中文输入", this::showTextDialog, false), 0, -2, 1);
+        addRowControl(keyboards, action("完整键盘", () -> { collapse(); callbacks.showFullKeyboard(); }, false), 0, -2, 1);
+        addWide(input, keyboards);
         sectionHeading(input, "常用按键");
         AdaptiveGrid plainKeys = grid(input, 64, 4, 0);
         plainKey(plainKeys, "Tab", KeyboardTranslator.VK_TAB);
@@ -290,14 +302,10 @@ public final class RtInputToolbar {
         addWide(shortcuts, action("清除修饰键", this::clearModifiers, false), 8);
 
         LinearLayout settings = sections[2];
-        sessionTitle = text("远程电脑", 18, TEXT);
-        sessionTitle.setTypeface(null, Typeface.BOLD);
-        settings.addView(sessionTitle);
-        sessionDetail = text("连接信息由当前会话提供。", 14, MUTED);
-        addWide(settings, sessionDetail, 6);
+        sessionDetail = text("", 13, MUTED);
+        addWide(settings, sessionDetail);
         sectionHeading(settings, "当前画面");
-        AdaptiveGrid display = grid(settings, 128, 2, 0);
-        display.addView(action("旋转屏幕", () -> { collapse(); callbacks.rotateScreen(); }, false));
+        LinearLayout display = controlGroup(settings);
         viewportSwitch = new HubSwitch(activity,true);
         viewportSwitch.setText("调整视图（暂停触控）");
         viewportSwitch.setTextColor(TEXT); viewportSwitch.setTextSize(14); viewportSwitch.setMinHeight(dp(48));
@@ -307,52 +315,42 @@ public final class RtInputToolbar {
                 setViewportState(callbacks.zoomEnabled(), callbacks.zoomScale());
             }
         });
-        addWide(settings, viewportSwitch, 8);
-        addHint(settings, "开启后单指拖动、双指缩放，触屏不操作电脑。点“完成”保留放大位置并恢复点击。", 6);
+        viewportSwitch.setPadding(dp(12), 0, dp(12), 0);
+        viewportSwitch.setContentDescription("调整视图，开启后暂停电脑触控");
+        addWide(display, viewportSwitch);
         resetView = action("还原画面 · 100%", () -> { callbacks.resetZoom(); setViewportState(callbacks.zoomEnabled(), callbacks.zoomScale()); }, false);
-        addWide(settings, resetView, 8);
-        addWide(settings, action("当前分辨率", () -> { collapse(); callbacks.showResolutionSettings(); }, false), 8);
-        if (callbacks.privacyAvailable()) addWide(settings, action("本机隐私屏", () -> { collapse(); callbacks.showPrivacySettings(); }, false), 8);
+        addControlRow(display, resetView, false);
+        addControlRow(display, action("当前分辨率", () -> { collapse(); callbacks.showResolutionSettings(); }, false), true);
+        if (callbacks.privacyAvailable()) addControlRow(display, action("本机隐私屏", () -> { collapse(); callbacks.showPrivacySettings(); }, false), true);
         sectionHeading(settings, "性能与声音");
+        LinearLayout performance = controlGroup(settings);
         statsButton = action("显示性能信息", callbacks::toggleStats, false);
-        addWide(settings, statsButton);
-        addWide(settings, action("查看串流诊断", () -> { collapse(); callbacks.showDiagnostics(); }, false), 8);
-        addWide(settings, action("音频输出", () -> { collapse(); callbacks.showAudioSettings(); }, false), 8);
-        addWide(settings, action("串流提示", callbacks::showWarningSettings, false), 8);
-        if (callbacks.privacyAvailable()) addWide(settings, action("锁屏与退出", callbacks::showLockSettings, false), 8);
+        addControlRow(performance, statsButton, false);
+        addControlRow(performance, action("音频输出", () -> { collapse(); callbacks.showAudioSettings(); }, false), true);
+        addControlRow(performance, action("串流提示", callbacks::showWarningSettings, false), true);
+        if (callbacks.privacyAvailable()) addControlRow(performance, action("锁屏与退出", callbacks::showLockSettings, false), true);
         Button panelLayout=action("面板展开方式 · "+HubPanelLayout.label(activity),()->{},false);
         panelLayout.setOnClickListener(v->HubPanelLayout.show(activity,true,()->{
             panelLayout.setText("面板展开方式 · "+HubPanelLayout.label(activity));refreshLayout();
-        }));addWide(settings,panelLayout,8);
-        addHint(settings,"侧边模式适合横屏；黑边不足时停靠底部；自由浮动可拖动顶部手柄。",6);
+        }));addControlRow(performance,panelLayout,true);
         sectionHeading(settings, "下次连接");
-        addWide(settings, action("画质与编码设置", () -> { collapse(); callbacks.showDisplaySettings(); }, false));
-        addHint(settings, "可在串流中选择画质预设，下次连接生效。", 6);
+        addControlRow(controlGroup(settings), action("画质与编码设置", () -> { collapse(); callbacks.showDisplaySettings(); }, false), true);
 
-        footer = new LinearLayout(activity); footer.setOrientation(LinearLayout.VERTICAL);
+        footer = new LinearLayout(activity); footer.setOrientation(LinearLayout.HORIZONTAL);
         fixed = new LinearLayout(activity);
         keyboardEntry=action("键盘", () -> { collapse(); if (keyboardVisible) callbacks.hideKeyboard(); else callbacks.showKeyboard(); }, false);
-        Button clipboardEntry=action("剪贴板", this::showClipboardActions, false);
         windowsQuick=action("窗口",()->callbacks.sendKeys(new short[]{KeyboardTranslator.VK_LWIN,KeyboardTranslator.VK_TAB}),false);
         desktopQuick=action("桌面",()->callbacks.sendKeys(new short[]{KeyboardTranslator.VK_LWIN,KeyboardTranslator.VK_D}),false);
-        for (Button action : new Button[]{windowsQuick, desktopQuick, keyboardEntry, clipboardEntry}) {
+        for (Button action : new Button[]{windowsQuick, desktopQuick, keyboardEntry}) {
             addRowControl(fixed, action, 0, -2, 1);
         }
-        LinearLayout.LayoutParams fixedSize=new LinearLayout.LayoutParams(-1,-2);fixedSize.topMargin=dp(CONTROL_GAP);footer.addView(fixed,fixedSize);
-        // The persistent exit action is separate from the scrolling pages.
-        quickDisconnect = action("断开连接", this::confirmDisconnect, false);
-        quickDisconnect.setTextColor(DANGER);
-        quickDisconnect.setContentDescription("断开当前电脑连接并返回设备页");
-        quickDisconnect.setBackground(buttonBackground(0xFF482D38, 0xFF885365));
-        LinearLayout.LayoutParams disconnectSize = new LinearLayout.LayoutParams(-1, -2);
-        disconnectSize.topMargin = dp(12);
+        footer.addView(fixed, new LinearLayout.LayoutParams(0,-2,1));
+        quickDisconnect = iconAction("exit", 20, DANGER, "断开当前电脑连接并返回设备页", this::confirmDisconnect);
+        quickDisconnect.setTooltipText("断开连接");
+        quickDisconnect.setBackground(buttonBackground(0xff392936, 0xff745462));
+        LinearLayout.LayoutParams disconnectSize = new LinearLayout.LayoutParams(dp(48), dp(48));
+        disconnectSize.setMarginStart(dp(CONTROL_GAP));
         footer.addView(quickDisconnect, disconnectSize);
-        compactClose = action("收起", this::collapse, false);
-        compactClose.setContentDescription("收起控制面板");
-        compactClose.setVisibility(View.GONE);
-        LinearLayout.LayoutParams compactCloseSize = new LinearLayout.LayoutParams(0, -2, 1);
-        compactCloseSize.topMargin = dp(8); compactCloseSize.leftMargin = dp(8);
-        footer.addView(compactClose, compactCloseSize);
         panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
         entry = action("", this::show, false);
@@ -363,14 +361,15 @@ public final class RtInputToolbar {
         entry.setTypeface(null, Typeface.BOLD);
         entry.setContentDescription("展开电脑控制：输入、快捷键和画面设置");
         entry.setElevation(dp(20));
-        entry.setBackground(new RippleDrawable(ColorStateList.valueOf(0x332F59D6),shape(0xB31A212C,0x669DAFC7,24),null));
+        entry.setBackground(new RippleDrawable(ColorStateList.valueOf(0x332F59D6),new HubGlass(activity, 24, true),null));
         entry.setOnTouchListener(this::handleDrag);
         parent.addView(entry, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
         viewportControls = column();
         HubStreamUi.keepColors(viewportControls);
         viewportControls.setPadding(dp(12), dp(8), dp(12), dp(12));
-        viewportControls.setBackground(shape(SURFACE, BORDER, 16));
+        viewportGlass = new HubGlass(activity, 16, true);
+        viewportControls.setBackground(viewportGlass);
         viewportControls.setElevation(dp(20)); viewportControls.setClickable(true);
         viewportControls.setVisibility(View.GONE);
         LinearLayout viewportHeader = column();
@@ -411,8 +410,13 @@ public final class RtInputToolbar {
         parent.post(this::refreshLayout); wakeEntry();
     }
 
-    private void fadeEntry(){ if(!disposed && entry.getVisibility()==View.VISIBLE)entry.setAlpha(0.45f); }
-    private void wakeEntry(){entry.setAlpha(0.95f);entry.removeCallbacks(fadeEntry);entry.postDelayed(fadeEntry,4000);}
+    private void entryAlpha(float value) {
+        entry.animate().cancel();
+        if (HubMotion.reduced(activity)) entry.setAlpha(value);
+        else entry.animate().alpha(value).setDuration(HubMotion.STANDARD_MS).setInterpolator(HubMotion.curve()).start();
+    }
+    private void fadeEntry(){ if(!disposed && entry.getVisibility()==View.VISIBLE)entryAlpha(0.88f); }
+    private void wakeEntry(){entryAlpha(1f);entry.removeCallbacks(fadeEntry);entry.postDelayed(fadeEntry,4000);}
     private Button quickAction(LinearLayout row,String label,String glyph,Runnable callback) {
         return quickAction(row, label, new HubControlGlyph(glyph, "exit".equals(glyph) ? DANGER : TEXT), callback);
     }
@@ -443,9 +447,9 @@ public final class RtInputToolbar {
     private void refreshQuickState(){
         boolean audible=callbacks.audioAvailable()&&!callbacks.audioMuted(),viewOnly=callbacks.viewOnly();
         audioQuick.setSelected(audible);audioQuick.setText(audible?"声音开":"声音关");
-        audioQuick.setBackground(buttonBackground(audible?HubStreamUi.PRIMARY:CARD,audible?HubStreamUi.PRIMARY:CARD));
+        audioQuick.setBackground(buttonBackground(audible ? SELECTED : CARD, audible ? 0xff596e92 : CARD));
         watchQuick.setSelected(viewOnly);watchQuick.setText(viewOnly?"观看中":"仅观看");
-        watchQuick.setBackground(buttonBackground(viewOnly?HubStreamUi.PRIMARY:CARD,viewOnly?HubStreamUi.PRIMARY:CARD));
+        watchQuick.setBackground(buttonBackground(viewOnly ? SELECTED : CARD, viewOnly ? 0xff596e92 : CARD));
         boolean trackpad=callbacks.trackpadMode();directTouch.setSelected(!trackpad);trackpadTouch.setSelected(trackpad);
         directTouch.setBackground(buttonBackground(!trackpad?SELECTED:CARD,!trackpad?ACCENT:BORDER));
         trackpadTouch.setBackground(buttonBackground(trackpad?SELECTED:CARD,trackpad?ACCENT:BORDER));
@@ -476,6 +480,31 @@ public final class RtInputToolbar {
         params.bottomMargin = dp(10);
         section.addView(heading, params);
     }
+    private LinearLayout controlGroup(LinearLayout section) {
+        LinearLayout group = column();
+        group.setBackground(shape(CARD, BORDER, 12));
+        group.setPadding(dp(2), dp(2), dp(2), dp(2));
+        addWide(section, group);
+        return group;
+    }
+    private void addControlRow(LinearLayout group, Button row, boolean opensDialog) {
+        if (group.getChildCount() > 0) {
+            View divider = new View(activity);
+            divider.setBackgroundColor(BORDER);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(1));
+            size.setMarginStart(dp(12)); size.setMarginEnd(dp(12));
+            group.addView(divider, size);
+        }
+        row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.setBackground(buttonBackground(CARD, CARD));
+        if (opensDialog) {
+            HubControlGlyph chevron = new HubControlGlyph("chevron", MUTED);
+            chevron.setBounds(0, 0, dp(16), dp(16));
+            row.setCompoundDrawablesRelative(null, null, chevron, null);
+        }
+        addWide(group, row);
+    }
     private void addHint(LinearLayout section, String value, int top) { addWide(section, text(value, 12, MUTED), top); }
     private void addWide(LinearLayout section, View view) { addWide(section, view, 0); }
     private void addWide(LinearLayout section, View view, int top) {
@@ -503,6 +532,21 @@ public final class RtInputToolbar {
         button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},new int[]{MUTED,primary?0xFFFFFFFF:TEXT}));
         button.setBackground(buttonBackground(primary ? HubStreamUi.PRIMARY : CARD, primary ? HubStreamUi.PRIMARY : BORDER));
         button.setOnClickListener(view -> action.run());
+        HubEdge.attach(button, 10);
+        HubMotion.tapFeedback(button);
+        return button;
+    }
+    private ImageButton iconAction(String glyph, int size, int color, String description, Runnable action) {
+        ImageButton button = new ImageButton(activity);
+        button.setBackground(buttonBackground(CARD, BORDER));
+        button.setPadding(0, 0, 0, 0);
+        button.setStateListAnimator(null);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setImageDrawable(new HubControlGlyph(glyph, color, dp(size)));
+        button.setContentDescription(description);
+        button.setOnClickListener(view -> action.run());
+        HubEdge.attach(button, 10);
+        HubMotion.tapFeedback(button);
         return button;
     }
     private void plainKey(AdaptiveGrid grid, String label, int code) {
@@ -540,17 +584,33 @@ public final class RtInputToolbar {
         grid.addView(button,positionPrefs.getBoolean("pinned_"+label,false)?0:grid.getChildCount());
     }
     private void selectTab(int index) {
-        scrollPositions[selectedTab]=body.getScrollY(); selectedTab=index;
+        int previous = selectedTab;
+        scrollPositions[previous]=body.getScrollY(); selectedTab=index;
         clearModifiers();
-        refreshQuickState();
         for (int i = 0; i < sections.length; i++) {
-            sections[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
-            tabs[i].setSelected(i == index);
-            tabs[i].setTextColor(i == index ? ACCENT : MUTED);
-            tabs[i].setBackground(buttonBackground(i == index ? SELECTED : CARD, i == index ? ACCENT : BORDER));
+            if (i == index || i == previous || !tabInitialized) {
+                tabs[i].setSelected(i == index);
+                tabs[i].setTextColor(i == index ? ACCENT : MUTED);
+                tabs[i].setBackground(buttonBackground(i == index ? SELECTED : CARD, i == index ? SELECTED : CARD));
+            }
         }
-        body.post(() -> body.scrollTo(0,scrollPositions[index]));
+        tabInitialized = true;
+        ((HubTabStrip)tabRow).select(tabs[index]);
+        boolean animate = previous != index && panel.isShown() && !HubMotion.reduced(activity);
+        for (LinearLayout page : sections) page.animate().cancel();
+        Runnable show = () -> {
+            for (int i = 0; i < sections.length; i++) {
+                sections[i].setAlpha(1f);
+                sections[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+            }
+            if (animate) HubMotion.contentIn(sections[index], index > previous ? 8 : -8, 0, 0);
+            body.post(() -> { if (selectedTab == index) body.scrollTo(0,scrollPositions[index]); });
+        };
+        if (animate && sections[previous].getVisibility() == View.VISIBLE)
+            sections[previous].animate().alpha(0f).setDuration(65).withEndAction(show).start();
+        else show.run();
     }
+    private boolean tabInitialized;
     private void clearModifiers() { for (ToggleButton modifier : modifiers) if (modifier != null) modifier.setChecked(false); }
 
     private void showGestureGuide() {
@@ -560,7 +620,6 @@ public final class RtInputToolbar {
                 .setPositiveButton("知道了", null)
                 .create();
         dialog.show();
-        if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(shape(SURFACE, BORDER, 16));
         TextView message = dialog.findViewById(android.R.id.message);
         if (message != null) { message.setTextColor(TEXT); message.setTextSize(15); }
         Button ok = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -626,13 +685,16 @@ public final class RtInputToolbar {
         if (disposed || pictureInPicture) return;
         setViewportState(callbacks.zoomEnabled(), callbacks.zoomScale());
         if (adjustingViewport) return;
+        boolean opening = panel.getVisibility() != View.VISIBLE;
         refreshLayout();
         HubMotion.showPanel(activity, panel); refreshQuickState(); refreshImportedShortcuts();
         entry.setVisibility(View.GONE);
         quickDisconnect.setVisibility(View.VISIBLE);
         refreshLayout();
+        if (opening) HubStreamFrost.sample(activity, panel, null, panelGlass);
     }
     private void collapse() {
+        panelGlass.clearSample();
         HubMotion.hidePanel(activity, panel, () -> {
             entry.setVisibility(pictureInPicture || disposed || adjustingViewport ? View.GONE : View.VISIBLE);
             quickDisconnect.setVisibility(View.GONE);
@@ -681,10 +743,23 @@ public final class RtInputToolbar {
         viewportLarger.setEnabled(viewportScale < 3.995f);
         viewportReset.setEnabled(viewportScale > 1.005f);
         resetView.setEnabled(viewportScale > 1.005f);
-        viewportControls.setVisibility(adjusting && !pictureInPicture && !disposed ? View.VISIBLE : View.GONE);
-        if (adjusting) { HubMotion.hideImmediately(panel); quickDisconnect.setVisibility(View.GONE); }
+        syncViewportVisibility();
+        if (adjusting) { panelGlass.clearSample(); HubMotion.hideImmediately(panel); quickDisconnect.setVisibility(View.GONE); }
         entry.setVisibility(!adjusting && !pictureInPicture && !disposed && panel.getVisibility() != View.VISIBLE ? View.VISIBLE : View.GONE);
         if (modeChanged) refreshLayout();
+    }
+
+    private void syncViewportVisibility() {
+        if (adjustingViewport && !pictureInPicture && !disposed) {
+            if (viewportControls.getVisibility() != View.VISIBLE) {
+                HubMotion.showPanel(activity, viewportControls);
+                HubStreamFrost.sample(activity, viewportControls, null, viewportGlass);
+            }
+        } else {
+            viewportGlass.clearSample();
+            // Once remote input resumes, the zoom controls must no longer intercept it.
+            HubMotion.hideImmediately(viewportControls);
+        }
     }
 
     public void refreshLayout() {
@@ -722,26 +797,23 @@ public final class RtInputToolbar {
         Rect video=callbacks.videoBounds();
         HubOverlayPlacement.Box picture=video==null||video.isEmpty()?null:new HubOverlayPlacement.Box(video.left,video.top,video.width(),video.height());
         String expansion=HubPanelLayout.mode(activity);
-        int menuHeight=dp(minimalWindow?104:620);
+        int menuHeight=dp(minimalWindow?108:552);
         HubOverlayPlacement.Box menu=HubPanelLayout.SIDE.equals(expansion)
             ?HubOverlayPlacement.sidePanel(anchor,dp(440),menuHeight,safe,dp(8)):
             HubPanelLayout.FLOAT.equals(expansion)
             ?HubOverlayPlacement.anchor(Math.round(Float.isNaN(floatingX)?safe.x+(safe.width-Math.min(dp(440),safe.width))/2f:floatingX),
                 Math.round(Float.isNaN(floatingY)?safe.y+(safe.height-Math.min(menuHeight,safe.height))/2f:floatingY),dp(440),menuHeight,safe)
-            :HubOverlayPlacement.blackBars(dp(440),menuHeight,safe,picture,dp(280),callbacks.remoteDesktop());
-        // A landscape IME can leave less room than the two fixed action rows.
-        // Keep complete touch targets and the exit reachable; hide the keyboard
-        // to restore tabs and scrolling controls instead of clipping them.
+            :HubOverlayPlacement.blackBars(dp(440),menuHeight,safe,picture,dp(280),anchor);
+        // Keep the two essential rows reachable above a landscape keyboard.
         tabRow.setVisibility(minimalWindow ? View.GONE : View.VISIBLE);
         quickActions.setVisibility(minimalWindow ? View.GONE : View.VISIBLE);
-        quickDisconnect.setVisibility(panel.getVisibility()==View.VISIBLE && minimalWindow ? View.VISIBLE : View.GONE);
+        quickDisconnect.setVisibility(panel.getVisibility()==View.VISIBLE ? View.VISIBLE : View.GONE);
         desktopQuick.setVisibility(minimalWindow?View.GONE:View.VISIBLE);
         windowsQuick.setVisibility(minimalWindow?View.GONE:View.VISIBLE);
         LinearLayout.LayoutParams keyboardSize=(LinearLayout.LayoutParams)keyboardEntry.getLayoutParams();
         int keyboardStart=dp(minimalWindow ? 0 : CONTROL_GAP);
         if(keyboardSize.getMarginStart()!=keyboardStart){keyboardSize.setMarginStart(keyboardStart);keyboardEntry.setLayoutParams(keyboardSize);}
         body.setVisibility(minimalWindow ? View.GONE : View.VISIBLE);
-        compactClose.setVisibility(minimalWindow ? View.VISIBLE : View.GONE);
         // Keep a useful scrolling viewport on phones in landscape or above a docked IME.
         boolean shortWindow = menu.height < dp(480);
         LinearLayout quickRow=(LinearLayout)quickActions.getChildAt(0);
@@ -750,21 +822,14 @@ public final class RtInputToolbar {
             int height=dp(shortWindow?52:64);
             if(size.height!=height){size.height=height;quick.setLayoutParams(size);quick.setPadding(dp(4),dp(shortWindow?4:8),dp(4),dp(shortWindow?4:8));}
         }
-        int footerDirection = shortWindow ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
-        if (footer.getOrientation() != footerDirection) {
-            footer.setOrientation(footerDirection);
-            LinearLayout.LayoutParams fixedSize = new LinearLayout.LayoutParams(shortWindow ? 0 : -1, -2, shortWindow ? 2 : 0);
-            fixedSize.topMargin = dp(8); fixed.setLayoutParams(fixedSize);
-            LinearLayout.LayoutParams exitSize = new LinearLayout.LayoutParams(shortWindow ? 0 : -1, -2, shortWindow ? 1 : 0);
-            exitSize.topMargin = dp(shortWindow ? 8 : 12); exitSize.leftMargin = dp(shortWindow ? 8 : 0);
-            quickDisconnect.setLayoutParams(exitSize);
-        }
         boolean floating=HubPanelLayout.FLOAT.equals(HubPanelLayout.mode(activity));
-        handleArea.setVisibility(minimalWindow || (shortWindow&&!floating) ? View.GONE : View.VISIBLE);
+        dragMark.setVisibility(floating ? View.VISIBLE : View.GONE);
         handleArea.setContentDescription(floating?"拖动自由浮动面板":"控制面板");
         handleArea.setOnTouchListener(floating?this::handleDrag:null);
-        int verticalPadding = dp(shortWindow ? 8 : 16);
-        if (panel.getPaddingBottom() != verticalPadding) panel.setPadding(dp(16), dp(shortWindow ? 8 : 14), dp(16), verticalPadding);
+        int verticalPadding = dp(minimalWindow ? 4 : shortWindow ? 8 : 16);
+        int topPadding = dp(minimalWindow ? 4 : 8);
+        if (panel.getPaddingBottom() != verticalPadding || panel.getPaddingTop() != topPadding)
+            panel.setPadding(dp(12), topPadding, dp(12), verticalPadding);
         // Keep the user's preferred position. A temporary IME/rotation clamp
         // must not permanently move the floating control button.
         place(entry,anchor);
@@ -780,7 +845,7 @@ public final class RtInputToolbar {
         pictureInPicture = active;
         if (active) collapse();
         else if (panel.getVisibility() != View.VISIBLE && !adjustingViewport) entry.setVisibility(View.VISIBLE);
-        viewportControls.setVisibility(!active && adjustingViewport && !disposed ? View.VISIBLE : View.GONE);
+        syncViewportVisibility();
         if (!active && panel.getVisibility() == View.VISIBLE) quickDisconnect.setVisibility(View.VISIBLE);
     }
 
@@ -896,7 +961,6 @@ public final class RtInputToolbar {
         dialog.show();
         // The platform alert theme can render muted gray text over a gray
         // surface on some tablet skins. Apply an explicit high-contrast theme.
-        if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(shape(SURFACE, BORDER, 16));
         int titleId = activity.getResources().getIdentifier("alertTitle", "id", "android");
         TextView title = titleId == 0 ? null : dialog.findViewById(titleId);
         TextView message = dialog.findViewById(android.R.id.message);
@@ -910,6 +974,8 @@ public final class RtInputToolbar {
     public void dispose() {
         entry.removeCallbacks(fadeEntry);
         disposed = true;
+        HubStreamFrost.unregister(activity);
+        panelGlass.clearSample(); viewportGlass.clearSample();
         viewportControls.setVisibility(View.GONE);
         if (parent.getViewTreeObserver().isAlive()) parent.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
         if (textDialog != null) textDialog.dismiss();

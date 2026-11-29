@@ -78,7 +78,9 @@ internal static class Program
    var wrongFonts=texts.Where(t=>t.FontFamily.Source!=expected&&t.FontFamily.Source is not ("Segoe MDL2 Assets" or "Consolas")).Select(t=>$"{t.Text} [{t.FontFamily.Source}]").ToArray();
    Check(texts.Length>0&&wrongFonts.Length==0,$"{label}: shared font/glyph/code (visible={texts.Length}; {string.Join("; ",wrongFonts)})");
    Check(headings.All(t=>Color(t.Foreground)==Color((Brush)w.FindResource("TextPrimary"))),$"{label}: headings retain the primary text color");
-   Check(texts.All(t=>palette.Contains(Color(t.Foreground))),$"{label}: text colors belong to the current theme palette: {string.Join("; ",texts.Where(t=>!palette.Contains(Color(t.Foreground))).Select(t=>$"{t.Text}={Color(t.Foreground)}"))}");
+   string disabledText = Color((Brush)w.FindResource("DisabledText"));
+   var wrongColors = texts.Where(t => !palette.Contains(Color(t.Foreground)) && (t.IsEnabled || Color(t.Foreground) != disabledText)).ToArray();
+   Check(wrongColors.Length == 0,$"{label}: text colors belong to the current theme palette: {string.Join("; ",wrongColors.Select(t=>$"{t.Text}={Color(t.Foreground)}"))}");
    typography.Add(new{label,textCount=texts.Length,headings=headings.Select(t=>new{text=t.Text,color=Color(t.Foreground)}).ToArray(),fonts=texts.Select(t=>t.FontFamily.Source).Distinct().ToArray(),colors=texts.Select(t=>Color(t.Foreground)).Distinct().ToArray()});
   }
   object P(object r,string n)=>r.GetType().GetProperty(n)!.GetValue(r)!;
@@ -173,21 +175,21 @@ internal static class Program
     Check(!N<Button>("SendFileButton").IsEnabled&&N<TextBlock>("FileTasksEmptyText").Visibility==Visibility.Visible&&N<ListBox>("FileTaskList").Visibility==Visibility.Collapsed,"disabled transfers show empty state and disable sending");
     Check(N<Button>("FileInlineAllowButton").Visibility==Visibility.Collapsed,"file page keeps permissions in device dialog");
     Invoke("OpenFileAccessSettings_Click");Pump();
-    Check(N<Grid>("DevicePermissionsDialog").IsVisible&&N<Expander>("FileAccessDetails").IsExpanded,"file permissions link opens device dialog");
+    Check(N<Grid>("DevicePermissionsDialog").IsVisible&&N<StackPanel>("FileAccessDetails").IsVisible,"file permissions link opens device dialog");
     var permissionScroller=Descendants(N<Grid>("DevicePermissionsDialog")).OfType<ScrollViewer>().First();
     foreach(int theme in new[]{1,2}){
      N<ComboBox>("ThemeChoice").SelectedIndex=theme;
      foreach(var size in new[]{(940,660),(1080,760),(1380,900)}){
       w.Width=size.Item1;w.Height=size.Item2;
-      foreach(bool expanded in new[]{false,true,false}){
-       N<Expander>("FileAccessDetails").IsExpanded=expanded;Pump();double? initialX=null;
+      {
+       Pump();double? initialX=null;
        foreach(double fraction in new[]{0d,.5,1d}){
         permissionScroller.ScrollToVerticalOffset(permissionScroller.ScrollableHeight*fraction);Pump();
-        AuditScrollClearance(permissionScroller,$"permissions/{theme}/{size}/{expanded}/{fraction}");
+        AuditScrollClearance(permissionScroller,$"permissions/{theme}/{size}/{fraction}");
         double x=N<CheckBox>("ControlRemoteCheck").TranslatePoint(new Point(),permissionScroller).X;
         initialX??=x;Check(Math.Abs(initialX.Value-x)<.5,"permission switches do not move horizontally while scrolling");
        }
-       if(size==(940,660))Save((FrameworkElement)w.Content,Path.Combine(root,$"permissions-{theme}-{expanded}.png"));
+       if(size==(940,660))Save((FrameworkElement)w.Content,Path.Combine(root,$"permissions-{theme}.png"));
       }
      }
     }
@@ -260,7 +262,11 @@ internal static class Program
     Check(N<Grid>("BindingDialog").Visibility==Visibility.Visible&&N<TextBlock>("BindingCodeText").Text=="123456"&&N<TextBlock>("BindingCountdownText").Text.Contains("有效期剩余"),"binding modal preserves six-digit code and countdown");
     typeof(MainWindow).GetField("_addresses",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(w,new[]{"192.168.1.8","100.89.1.2","172.20.10.3"});
     Async("RefreshLocalBindingAsync");
-    Check(N<TextBlock>("BindingAddressText").Text=="192.168.1.8"+Environment.NewLine+"172.20.10.3","binding shows addresses accepted by the tablet manual form, excluding tunnel addresses");
+    var bindingAddresses = N<TextBlock>("BindingAddressText").Text.Split(Environment.NewLine)
+        .Select(line => line.Split('：', 2)).ToArray();
+    Check(bindingAddresses.Length == 2 && bindingAddresses.All(parts => parts.Length == 2 && !string.IsNullOrWhiteSpace(parts[0])) &&
+        bindingAddresses.Select(parts => parts[1]).ToHashSet().SetEquals(new[] { "192.168.1.8", "172.20.10.3" }),
+        "binding shows a network label and each eligible IPv4, excluding the tunnel address");
     Save((FrameworkElement)w.Content,Path.Combine(root,"binding-address.png"));
     binding=binding with{Request=new("fixture-binding","fixture-client","PA2573","246 802","pending",now.AddMinutes(1))};Refresh();
     Check(N<StackPanel>("BindingComparisonPanel").Visibility==Visibility.Visible&&N<TextBlock>("BindingComparisonText").Text=="246 802","comparison remains visible before approval");

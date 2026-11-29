@@ -59,6 +59,7 @@ import com.limelight.streamhub.HubLiveControls;
 import com.limelight.streamhub.HubDesktopInput;
 import com.limelight.streamhub.HubDisplayCapabilities;
 import com.limelight.streamhub.HubDisplayModePolicy;
+import com.limelight.streamhub.HubAurora;
 import com.limelight.ui.ExternalControllerView;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.StreamView;
@@ -989,6 +990,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 hubDesktopInput = new HubDesktopInput(this, getIntent().getStringExtra(EXTRA_HOST), getIntent().getStringExtra("HubLeaseId"));
             hubWarnings = new HubStreamWarnings(this);
             streamHubInputToolbar = new RtInputToolbar(this, (FrameLayout) rootView, new RtInputToolbar.Callbacks() {
+                @Override public android.view.SurfaceView frostSource() {
+                    if (!connected || !isHubManagedSession() || isFinishing() || hubPreviewDeviceId.isEmpty()) return null;
+                    var trust = new com.limelight.streamhub.HubStore(Game.this);
+                    return trust.bound() && hubPreviewDeviceId.equals(trust.get("deviceId", "")) ? streamView : null;
+                }
                 @Override public void showKeyboard() { toggleKeyboard(); }
                 @Override public void showFullKeyboard() { toggleFullKeyboard(); }
                 @Override public void hideKeyboard() { hideAllStreamKeyboards(); }
@@ -2220,7 +2226,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        HubAurora.setVideoVisible(this, true);
+    }
+
+    @Override
     protected void onStop() {
+        HubAurora.setVideoVisible(this, false);
         super.onStop();
         if (hubRotationMonitor != null) hubRotationMonitor.close();
         if (getIntent().getBooleanExtra("HubManaged", false) && !hubRotationReconnect) quitOnStop = true;
@@ -3782,8 +3795,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                             boolean login=hubDesktopInput!=null && hubDesktopInput.locked();
                             float[] point=getStreamViewRelativeNormalizedXY(view,event,event.getActionIndex());
                             boolean caption=hubDesktopInput!=null && hubDesktopInput.captionButton(point[0],point[1]);
+                            boolean taskbar=hubDesktopInput!=null && hubDesktopInput.taskbar(point[0],point[1]);
                             hubGestureNative=!prefConfig.touchscreenTrackpad && (login ||
-                                    prefConfig.enableMultiTouchScreen && !caption &&
+                                    prefConfig.enableMultiTouchScreen && !caption && !taskbar &&
                                     !getSharedPreferences("streamhub_controls",MODE_PRIVATE).getBoolean("touch_compatibility",true));
                             if(hubDesktopInput!=null)hubDesktopInput.traceGesture(login,caption,hubGestureNative);
                         }
@@ -4276,7 +4290,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public boolean stageFailed(final String stage, final int portFlags, final int errorCode) {
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
+        final int portTestResult = portFlags == 0 ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
+                MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
 
         if (errorCode == 0 && portFlags != 0 && (portTestResult == MoonBridge.ML_TEST_RESULT_INCONCLUSIVE || portTestResult == 0)) {
             spinner.setMessage(getResources().getString(R.string.unlocking_or_starting));
@@ -4351,6 +4366,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void connectionTerminated(final int errorCode) {
+        if (hubSessionLease != null && !hubRotationReconnect && !connectionStopRequested &&
+                errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
+            hubSessionLease.terminated(hubStartupTrace, errorCode);
+        }
         // Start native cleanup before the optional network diagnostic, which can block.
         if (isHubManagedSession() && !hubRotationReconnect) runOnUiThread(() -> {
             if (!hubRotationReconnect && !connectionStopRequested) stopConnection();
@@ -4358,7 +4377,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
+        final int portTestResult = portFlags == 0 ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
+                MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
 
         runOnUiThread(new Runnable() {
             @Override
@@ -5139,7 +5159,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 // Touch mouse disabled
                 touchContextMap[i] = null;
             } else if (!prefConfig.touchscreenTrackpad) {
-                touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView, mode == 5);
+                touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView, mode == 5, isHubManagedSession());
             } else if (mode == 3) {
                 touchContextMap[i] = new RelativeTouchContext(conn, i, REFERENCE_HORIZ_RES, REFERENCE_VERT_RES, streamView, prefConfig);
             } else {

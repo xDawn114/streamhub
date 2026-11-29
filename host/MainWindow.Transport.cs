@@ -14,7 +14,8 @@ public partial class MainWindow
     private void ClearLoginUrl()
     {
         LoginUrlBox.Clear();
-        LoginUrlBox.Visibility = CopyLoginButton.Visibility = LoginBrowserHint.Visibility = Visibility.Collapsed;
+        AppMotion.SetRevealed(LoginUrlBox, false);
+        CopyLoginButton.Visibility = LoginBrowserHint.Visibility = Visibility.Collapsed;
     }
     private void RenderTransport(TransportSettings? settings)
     {
@@ -40,8 +41,8 @@ public partial class MainWindow
     {
         if (ProviderServerPanel is null || ProviderManualPanel is null) return;
         var id = (ProviderBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        ProviderServerPanel.Visibility = id == "self-hosted" ? Visibility.Visible : Visibility.Collapsed;
-        ProviderManualPanel.Visibility = id == "manual" ? Visibility.Visible : Visibility.Collapsed;
+        AppMotion.SetRevealed(ProviderServerPanel, id == "self-hosted");
+        AppMotion.SetRevealed(ProviderManualPanel, id == "manual");
     }
     private async void ProviderSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -60,7 +61,7 @@ public partial class MainWindow
             TransportAddressLabel.Text = requested == "self-hosted" ? "服务区 HTTPS 地址" : "本机对外可达 IPv4 地址";
             TransportAddressBox.Text = address;
             TransportDialogError.Text = "";
-            TransportDialog.Visibility = Visibility.Visible;
+            AppMotion.SetModalOpen(TransportDialog, true, _uiPreferences.ReduceMotion);
             TransportAddressBox.Focus();
         }
         else await ConfirmTransportAsync(new TransportSettings(requested, "", "").Validate());
@@ -95,7 +96,7 @@ public partial class MainWindow
         catch (ArgumentException error) { ProviderMessage.Text = error.Message; return; }
         await ConfirmTransportAsync(settings);
     }
-    private void CloseTransportDialog_Click(object sender, RoutedEventArgs e) { TransportDialog.Visibility = Visibility.Collapsed; _requestedProvider = null; ProviderBox.Focus(); }
+    private void CloseTransportDialog_Click(object sender, RoutedEventArgs e) { AppMotion.SetModalOpen(TransportDialog, false, _uiPreferences.ReduceMotion); _requestedProvider = null; ProviderBox.Focus(); }
     private void TransportDialog_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == System.Windows.Input.Key.Escape) { CloseTransportDialog_Click(sender,e); e.Handled = true; }

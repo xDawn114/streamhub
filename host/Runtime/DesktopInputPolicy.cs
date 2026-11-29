@@ -2,7 +2,7 @@ namespace StreamHub.Host.Runtime;
 
 public sealed record DesktopHitRegion(double Left, double Top, double Right, double Bottom);
 public sealed record DesktopInputState(bool Known = false, bool Locked = false, bool PasswordFocused = false,
-    DesktopHitRegion[]? CaptionButtons = null);
+    DesktopHitRegion[]? CaptionButtons = null, DesktopHitRegion[]? Taskbars = null);
 public sealed record LoginInputResult(string State, bool Filled = false, bool Submitted = false);
 
 public static class DesktopInputPolicy

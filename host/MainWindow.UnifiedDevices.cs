@@ -57,7 +57,7 @@ public partial class MainWindow
         if (assistanceReserved && !assistance) state = _status!.Assistance!.State switch {
             "offered" => "临时协助 · 等待请求", "pending" => "临时协助 · 待确认",
             "starting" => "临时协助 · 准备画面", _ => "临时协助 · 正在清理" };
-        ReadinessReasonButton.Visibility = _readiness.TimedOut && !assistanceReserved ? Visibility.Visible : Visibility.Collapsed;
+        AppMotion.SetRevealed(ReadinessReasonButton, _readiness.TimedOut && !assistanceReserved);
         AcceptanceLabel.Text = _readiness.TimedOut && !assistanceReserved ? "远控未就绪" : state;
         AcceptanceDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
             live || ending ? "WarningText" : _status?.Remote.Healthy == true && !_status.ConnectionsPaused ? "SuccessText" : "Muted");
@@ -65,27 +65,27 @@ public partial class MainWindow
         HomeSummaryText.Text = state + " · " +
             (live ? (assistance ? _status!.Assistance!.Name : _status!.Controller?.Name ?? "已连接设备") + " 正在连接" : "当前无设备连接");
         if (_status is null) HomeSummaryText.Text = "后台服务未连接，暂时无法确认被控状态";
-        HomePrivacyText.Visibility = _status?.PrivacyScreenActive == true ? Visibility.Visible : Visibility.Collapsed;
+        AppMotion.SetRevealed(HomePrivacyText, _status?.PrivacyScreenActive == true);
         HomePrivacyText.Text = "隐私屏正在生效 · Ctrl+Alt+F12 可恢复本机画面";
         DeviceStateLabel.Text = _status is null ? "状态未知" : state;
         PauseConnectionsButton.Content = _status?.ConnectionsPaused == true ? "恢复接受连接"
             : live || ending ? "断开并暂停连接" : "暂停接受连接";
         PauseConnectionsButton.IsEnabled = _status is not null && !_busy;
-        DisconnectActiveButton.Visibility = live || ending ? Visibility.Visible : Visibility.Collapsed;
+        AppMotion.SetRevealed(DisconnectActiveButton, live || ending);
         bool networkReady = _status?.Network.Running == true && _network?.LoggedIn == true && _network.State == "Running";
         bool networkFailed = _status?.Network.Desired == true && !_status.Network.Running;
         string networkState = _status is null ? "状态未知" : networkFailed ? "异常" : networkReady ? "已连接"
             : _status.Network.Running ? "等待登录或连接" : "未启用";
         AccountConnectionText.Text = "局域网：" + (_status is null ? "未知" : _addresses.Length > 0 ? "本机地址可用" : "暂无可用地址")
             + "\n内置异地连接：" + networkState;
-        AccountConnectionDetailText.Text = _status is null ? "请确认后台服务正在运行。"
+        string detail = _status is null ? "请确认后台服务正在运行。"
             : networkFailed ? _status.Network.Message
             : !_status.Network.Running ? ""
             : !string.IsNullOrWhiteSpace(_network?.Error) ? _network.Error
             : _network?.Health.Length > 0 ? string.Join("；", _network.Health)
             : "";
-        AccountConnectionDetailText.Visibility = string.IsNullOrWhiteSpace(AccountConnectionDetailText.Text)
-            ? Visibility.Collapsed : Visibility.Visible;
+        if (!string.IsNullOrWhiteSpace(detail)) AccountConnectionDetailText.Text = detail;
+        AppMotion.SetRevealed(AccountConnectionDetailText, !string.IsNullOrWhiteSpace(detail));
         AccountPrimaryButton.IsEnabled = !_busy;
     }
 
@@ -110,8 +110,10 @@ public partial class MainWindow
     {
         if (BoundDevicesList is null) return;
         var devices = _controlDeviceList?.Devices ?? [];
+        var boundNames = devices.Where(d => !d.Revoked).Select(DeviceDisplayName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var rows = devices.OrderBy(d => d.Revoked).ThenByDescending(d => d.LastSeen ?? d.CreatedAt)
-            .Select(d => MakeDeviceCard(d.Id, d.ClientId, DeviceDisplayName(d), DeviceTypeText(d),
+            .Select(d => MakeDeviceCard(d.Id, d.ClientId, d.Revoked && boundNames.Contains(DeviceDisplayName(d))
+                ? DeviceDisplayName(d) + "（旧绑定）" : DeviceDisplayName(d), DeviceTypeText(d),
                 d.DeviceType == "tablet" ? "\uE70A" : "\uE8EA", d, DeviceIsOnline(d), LastContact(d))).ToList();
         // Compatible receivers used to live only in the title bar. Never reintroduce
         // a revoked credential as a compatible device or list one receiver twice.
@@ -127,9 +129,9 @@ public partial class MainWindow
         SetDeviceItems(BoundDevicesList, rows.Where(d => !d.Revoked).ToArray());
         SetDeviceItems(HistoricalDevicesList, rows.Where(d => d.Revoked).ToArray());
         BoundDevicesEmptyText.Text = _controlDeviceList is null ? "设备列表暂不可用，请稍后刷新" : "还没有设备，点右侧“+ 绑定设备”添加";
-        BoundDevicesEmptyText.Visibility = rows.Any(d => !d.Revoked) ? Visibility.Collapsed : Visibility.Visible;
+        AppMotion.SetRevealed(BoundDevicesEmptyText, !rows.Any(d => !d.Revoked));
         DeviceHistoryExpander.Header = $"历史设备（{rows.Count(d => d.Revoked)}）";
-        DeviceHistoryExpander.Visibility = rows.Any(d => d.Revoked) ? Visibility.Visible : Visibility.Collapsed;
+        AppMotion.SetRevealed(DeviceHistoryExpander, rows.Any(d => d.Revoked));
     }
 
     private static void SetDeviceItems(ItemsControl list, DeviceCard[] rows)
@@ -301,7 +303,7 @@ public partial class MainWindow
     private async Task OpenBindingAsync()
     {
         CloseTransientPopovers();
-        BindingDialog.Visibility = Visibility.Visible;
+        AppMotion.SetModalOpen(BindingDialog, true, _uiPreferences.ReduceMotion);
         if (!_bindingCountdownStarted)
         {
             _bindingCountdownStarted = true;
@@ -328,7 +330,7 @@ public partial class MainWindow
         {
             var response = await _runtime.SendAsync(new("binding-cancel"), _closing.Token);
             if (!response.Success) { ShowFeedback(response.Message, error: true); return; }
-            BindingDialog.Visibility = Visibility.Collapsed;
+            AppMotion.SetModalOpen(BindingDialog, false, _uiPreferences.ReduceMotion);
             _bindingCountdown.Stop();
             _bindingSnapshot = null; _bindingRequest = null;
             await ReadControlDevicesAsync();
@@ -345,7 +347,7 @@ public partial class MainWindow
         var device = _controlDeviceList?.Devices.FirstOrDefault(d => d.Id == id);
         if (device is null) return;
         _aliasDeviceId = id; AliasDeviceText.Text = device.Name + " · ID " + id[^6..];
-        DeviceAliasBox.Text = device.Alias ?? ""; AliasDialog.Visibility = Visibility.Visible;
+        DeviceAliasBox.Text = device.Alias ?? ""; AppMotion.SetModalOpen(AliasDialog, true, _uiPreferences.ReduceMotion);
         DeviceAliasBox.Focus(); DeviceAliasBox.SelectAll();
     }
     private async void SaveDeviceAlias_Click(object sender, RoutedEventArgs e)
@@ -354,12 +356,12 @@ public partial class MainWindow
         await RunAction(async () => {
             var result = await _runtime.SendAsync(new("control-device-rename", RequestId: _aliasDeviceId, Name: DeviceAliasBox.Text), _closing.Token);
             ShowFeedback(result.Message, error: !result.Success);
-            if (result.Success) { AliasDialog.Visibility = Visibility.Collapsed; await ReadControlDevicesAsync(); }
+            if (result.Success) { AppMotion.SetModalOpen(AliasDialog, false, _uiPreferences.ReduceMotion); await ReadControlDevicesAsync(); }
         });
     }
-    private void CloseDeviceAlias_Click(object sender, RoutedEventArgs e) => AliasDialog.Visibility = Visibility.Collapsed;
+    private void CloseDeviceAlias_Click(object sender, RoutedEventArgs e) => AppMotion.SetModalOpen(AliasDialog, false, _uiPreferences.ReduceMotion);
     private void AliasDialog_KeyDown(object sender, KeyEventArgs e)
-    { if (e.Key == Key.Escape) { e.Handled = true; AliasDialog.Visibility = Visibility.Collapsed; } }
+    { if (e.Key == Key.Escape) { e.Handled = true; AppMotion.SetModalOpen(AliasDialog, false, _uiPreferences.ReduceMotion); } }
 
     private void GrantListedFileDevice_Click(object sender, RoutedEventArgs e)
     {
@@ -376,16 +378,14 @@ public partial class MainWindow
         SendFileButton.IsEnabled = enabled && selected?.Allowed == true;
         string reason = _fileSnapshot is null ? "文件状态暂不可用" : !enabled ? "文件传输未开启，请在设备权限中开启"
             : selected is null ? "请选择传输设备" : selected.Allowed ? "" : selected.UsesDevicePermissions ? "此设备的文件权限未开启" : "所选设备待允许，请核对文件授权";
-        FileInlineStateText.Text = reason;
-        FileInlineStateText.Visibility = reason.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        FileInlineEnableButton.Visibility = !enabled ? Visibility.Visible : Visibility.Collapsed;
-        FileInlineAllowButton.Visibility = enabled && selected is { Allowed: false } ? Visibility.Visible : Visibility.Collapsed;
-        FileInlineAllowButton.Content = "信任此设备";
+        if (reason.Length > 0) FileInlineStateText.Text = reason;
+        AppMotion.SetRevealed(FileInlineStateText, reason.Length > 0);
+        AppMotion.SetRevealed(FileInlineEnableButton, !enabled);
+        AppMotion.SetRevealed(FileInlineAllowButton, enabled && selected is { Allowed: false });
         bool tasks = _fileSnapshot?.Items.Length > 0;
-        FileTasksEmptyText.Text = "暂无传输任务";
-        FileTasksEmptyText.Visibility = tasks ? Visibility.Collapsed : Visibility.Visible;
-        FileTasksEmptyState.Visibility = tasks ? Visibility.Collapsed : Visibility.Visible;
-        FileTaskList.Visibility = FileTaskActions.Visibility = tasks ? Visibility.Visible : Visibility.Collapsed;
+        AppMotion.SetRevealed(FileTasksEmptyState, !tasks);
+        AppMotion.SetRevealed(FileTaskList, tasks);
+        AppMotion.SetRevealed(FileTaskActions, tasks);
     }
 
     private void OpenDeviceMenu_Click(object sender, RoutedEventArgs e)

@@ -90,7 +90,7 @@ internal static class DesktopInputProbe
             GetUserObjectInformation(desktop, 2, name, name.Capacity * 2, out _);
             bool secure = string.Equals(name.ToString(), "winlogon", StringComparison.OrdinalIgnoreCase);
             if (!locked)
-                return new(new(true, false, false, CaptionRegions()), new("unlocked"));
+                return new(new(true, false, false, CaptionRegions(), TaskbarRegions()), new("unlocked"));
             bool focused = secure && PasswordFocused(ownerSid);
             var state = new DesktopInputState(true, true, focused, []);
             if (operation.Action != "fill") return new(state, new("status"));
@@ -205,6 +205,17 @@ internal static class DesktopInputProbe
             if (regions.Count >= 32 || budget.ElapsedMilliseconds >= 600) break;
         }
         return regions.Take(32).ToArray();
+    }
+
+    private static DesktopHitRegion[] TaskbarRegions()
+    {
+        int width = GetSystemMetrics(0), height = GetSystemMetrics(1);
+        var window = FindWindow("Shell_TrayWnd", null);
+        if (width <= 0 || height <= 0 || window == IntPtr.Zero || !IsWindowVisible(window) ||
+            !GetWindowRect(window, out var bounds)) return [];
+        var regions = new List<DesktopHitRegion>();
+        AddRegion(bounds, width, height, regions);
+        return regions.ToArray();
     }
 
     private static bool IsCaptionCandidate(IntPtr window, int screenWidth, int screenHeight)
@@ -340,6 +351,7 @@ internal static class DesktopInputProbe
     [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", CharSet = CharSet.Unicode)] private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int bytes, out int needed);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr FindWindow(string className, string? windowName);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr data);

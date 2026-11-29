@@ -54,11 +54,11 @@ public final class HubOverlayPlacement {
     }
 
     public static Box blackBars(int width,int height,Box safe,Box video,int minimumHeight) {
-        return blackBars(width,height,safe,video,minimumHeight,false);
+        return blackBars(width,height,safe,video,minimumHeight,null);
     }
 
-    /** Prefer the upper edge for remote desktop fallback so Windows taskbar input stays clear. */
-    public static Box blackBars(int width,int height,Box safe,Box video,int minimumHeight,boolean preferTopFallback) {
+    /** Use the letterbox first, or dock on the entry's side in landscape. */
+    public static Box blackBars(int width,int height,Box safe,Box video,int minimumHeight,Box entry) {
         // A real letterbox is useful only when it also leaves room for the scrolling body.
         minimumHeight=Math.min(safe.height,Math.max(minimumHeight,Math.round(safe.height*.45f)));
         height=Math.min(safe.height,Math.max(height,minimumHeight));
@@ -72,8 +72,11 @@ public final class HubOverlayPlacement {
                 return anchor(bar.x,bar.y,bar.width,Math.min(height,bar.height),bar);
             }
         }
-        if (preferTopFallback) return anchor(safe.x+(safe.width-(safe.width<safe.height?safe.width:width))/2,
-                safe.y,safe.width<safe.height?safe.width:width,height,safe);
+        if (entry != null && safe.width >= safe.height) {
+            width = Math.min(width, safe.width / 2);
+            boolean onLeft = entry.x + entry.width / 2 < safe.x + safe.width / 2;
+            return anchor(onLeft ? safe.x : safe.x + safe.width - width, entry.y, width, height, safe);
+        }
         return bottomSheet(safe.width<safe.height?safe.width:width,height,safe,null,minimumHeight);
     }
 }

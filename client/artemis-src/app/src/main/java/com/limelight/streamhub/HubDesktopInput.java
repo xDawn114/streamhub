@@ -49,7 +49,7 @@ public final class HubDesktopInput implements AutoCloseable {
             snapshot=Snapshot.parse(desktop,SystemClock.elapsedRealtime());
             observation("known="+snapshot.known+" locked="+snapshot.isLocked+" regions="+snapshot.captions.length);
             if(!hostManagedPolicy && snapshot.locked(SystemClock.elapsedRealtime()) && desktop!=null && desktop.optBoolean("passwordFocused"))fillPassword();
-        }catch(Exception error){snapshot=Snapshot.UNKNOWN;observation("query-failed="+error.getClass().getSimpleName());}
+        }catch(Exception error){observation("query-failed="+error.getClass().getSimpleName());}
     }
     private void observation(String value) {
         if(observations<32 && !value.equals(lastObservation)) {
@@ -67,6 +67,7 @@ public final class HubDesktopInput implements AutoCloseable {
     }
     public boolean locked(){return current() && snapshot.locked(SystemClock.elapsedRealtime());}
     public boolean captionButton(float x,float y){return current() && snapshot.captionButton(x,y,SystemClock.elapsedRealtime());}
+    public boolean taskbar(float x,float y){return current() && snapshot.taskbar(x,y,SystemClock.elapsedRealtime());}
     /** Native-touch release gives LogonUI a moment to focus the selected password control. */
     public void touchedLoginField() {
         if(hostManagedPolicy || !locked() || !fillQueued.compareAndSet(false,true))return;
@@ -98,9 +99,9 @@ public final class HubDesktopInput implements AutoCloseable {
     @Override public void close(){closed=true;snapshot=Snapshot.UNKNOWN;worker.shutdownNow();HubControlClient control=client;if(control!=null)control.cancel();}
 
     static final class Snapshot {
-        static final Snapshot UNKNOWN=new Snapshot(false,false,new float[0][],0);
-        final boolean known,isLocked;final float[][] captions;final long observed;
-        Snapshot(boolean known,boolean locked,float[][] captions,long observed){this.known=known;isLocked=locked;this.captions=captions;this.observed=observed;}
+        static final Snapshot UNKNOWN=new Snapshot(false,false,new float[0][],new float[0][],0);
+        final boolean known,isLocked;final float[][] captions,taskbars;final long observed;
+        Snapshot(boolean known,boolean locked,float[][] captions,float[][] taskbars,long observed){this.known=known;isLocked=locked;this.captions=captions;this.taskbars=taskbars;this.observed=observed;}
         static Snapshot parse(JSONObject data,long now) {
             if(data==null || !data.optBoolean("known"))return UNKNOWN;
             JSONArray rects=data.optJSONArray("captionButtons");java.util.ArrayList<float[]> valid=new java.util.ArrayList<>();
@@ -112,10 +113,20 @@ public final class HubDesktopInput implements AutoCloseable {
                 float l=(float)rect.optDouble("left",-1),t=(float)rect.optDouble("top",-1),r=(float)rect.optDouble("right",-1),b=(float)rect.optDouble("bottom",-1);
                 if(l>=0 && t>=0 && r<=1 && b<=1 && r>l && b>t && r-l<0.5f && b-t<0.2f)valid.add(new float[]{l,t,r,b});
             }
-            return new Snapshot(true,data.optBoolean("locked"),valid.toArray(new float[0][]),now);
+            java.util.ArrayList<float[]> bars=new java.util.ArrayList<>();
+            JSONArray taskbars=data.optJSONArray("taskbars");
+            for(int i=0;taskbars!=null && i<Math.min(4,taskbars.length());i++) {
+                JSONObject rect=taskbars.optJSONObject(i);if(rect==null)continue;
+                float l=(float)rect.optDouble("left",-1),t=(float)rect.optDouble("top",-1),r=(float)rect.optDouble("right",-1),b=(float)rect.optDouble("bottom",-1);
+                if(l>=0 && t>=0 && r<=1 && b<=1 && r>l && b>t &&
+                        ((l==0 || r==1) && r-l<0.2f || (t==0 || b==1) && b-t<0.2f))
+                    bars.add(new float[]{l,t,r,b});
+            }
+            return new Snapshot(true,data.optBoolean("locked"),valid.toArray(new float[0][]),bars.toArray(new float[0][]),now);
         }
         boolean fresh(long now){return known && now>=observed && now-observed<=3500;}
         boolean locked(long now){return fresh(now) && isLocked;}
         boolean captionButton(float x,float y,long now){if(!fresh(now) || isLocked)return false;for(float[] r:captions)if(x>=r[0] && x<r[2] && y>=r[1] && y<r[3])return true;return false;}
+        boolean taskbar(float x,float y,long now){if(!fresh(now) || isLocked)return false;for(float[] r:taskbars)if(x>=r[0] && x<r[2] && y>=r[1] && y<r[3])return true;return false;}
     }
 }

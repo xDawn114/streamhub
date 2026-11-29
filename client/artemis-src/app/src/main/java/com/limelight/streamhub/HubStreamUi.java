@@ -9,6 +9,9 @@ import android.view.Gravity;
 import android.view.ContextThemeWrapper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import java.util.function.Consumer;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -31,33 +34,119 @@ public final class HubStreamUi {
                 ? R.style.HubControlDialog : R.style.HubControlDialogLight);
     }
     public static AlertDialog.Builder dialog(Context source) {
-        return builder(source, context(source), R.style.HubControlDialog);
+        return builder(source, context(source), R.style.HubControlDialog, true);
     }
     public static AlertDialog.Builder hubDialog(Context source) {
         return builder(source, hubContext(source), HubTheme.isDark(source)
-                ? R.style.HubControlDialog : R.style.HubControlDialogLight);
+                ? R.style.HubControlDialog : R.style.HubControlDialogLight, false);
     }
-    private static AlertDialog.Builder builder(Context source, Context themed, int theme) {
+    private static AlertDialog.Builder builder(Context source, Context themed, int theme, boolean streaming) {
         return new AlertDialog.Builder(themed, theme) {
             @Override public AlertDialog create() {
                 AlertDialog dialog = super.create();
                 // Works for both builder.show() and create()/setOnShowListener()/show().
                 // A caller's validation listener must not bypass shared sizing and colors.
-                dialog.getWindow().getDecorView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                Window dialogWindow = dialog.getWindow();
+                HubGlass glass = new HubGlass(source, 16, streaming).veil();
+                dialogWindow.setBackgroundDrawable(glass);
+                boolean reduced = HubMotion.reduced(source);
+                dialogWindow.setWindowAnimations(reduced ? 0 : R.style.HubDialogMotion);
+                dialogWindow.getDecorView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    private Consumer<Boolean> blur;
                     @Override public void onViewAttachedToWindow(View view) {
                         keepColors(view);
+                        Window window = dialog.getWindow();
+                        if (Build.VERSION.SDK_INT >= 31 && !reduced && !streaming) blur = WindowBlur.attach(window, source);
+                        view.post(() -> {
+                            styleChoices(dialog, source, streaming);
+                            if (streaming && dialog.isShowing()) {
+                                alignMessage(dialog);
+                                HubStreamFrost.sample(source, view, window, glass);
+                            }
+                        });
                         android.util.DisplayMetrics metrics = source.getResources().getDisplayMetrics();
                         int width = Math.round(HubWindowLayout.of(source).widthDp * metrics.density);
                         dialog.getWindow().setLayout(Math.max(1, Math.min(Math.round(520 * metrics.density),
                                 width - Math.round(32 * metrics.density))), -2);
                         HubMotion.popupIn(source, dialog.getWindow().getDecorView());
                     }
-                    @Override public void onViewDetachedFromWindow(View view) { }
+                    @Override public void onViewDetachedFromWindow(View view) {
+                        glass.clearSample();
+                        if (Build.VERSION.SDK_INT >= 31 && blur != null) {
+                            WindowBlur.detach(dialog.getWindow(), blur);
+                            blur = null;
+                        }
+                    }
                 });
                 return dialog;
             }
         };
     }
+
+    private static void alignMessage(AlertDialog dialog) {
+        TextView message = dialog.findViewById(android.R.id.message);
+        int id = dialog.getContext().getResources().getIdentifier("alertTitle", "id", "android");
+        View title = id == 0 ? null : dialog.findViewById(id);
+        if (message == null || title == null) return;
+        message.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override public void onGlobalLayout() {
+                message.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                int[] titleAt = new int[2], bodyAt = new int[2];
+                title.getLocationInWindow(titleAt); message.getLocationInWindow(bodyAt);
+                int inset = Math.max(0, titleAt[0] + title.getPaddingLeft() - bodyAt[0]);
+                message.setPadding(inset, message.getPaddingTop(), inset, message.getPaddingBottom());
+            }
+        });
+        message.requestLayout();
+    }
+    private static void styleChoices(AlertDialog dialog, Context source, boolean streaming) {
+        android.widget.ListView list = dialog.getListView();
+        if (list == null || list.getChoiceMode() != android.widget.ListView.CHOICE_MODE_SINGLE) return;
+        int selected = streaming ? SELECTED : HubTheme.selected(source);
+        list.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+            @Override public void onChildViewRemoved(View parent, View child) { }
+            @Override public void onChildViewAdded(View parent, View child) { choiceRow(child, selected, source); }
+        });
+        for (int i = 0; i < list.getChildCount(); i++) choiceRow(list.getChildAt(i), selected, source);
+    }
+
+    private static void choiceRow(View child, int color, Context source) {
+        GradientDrawable capsule = new GradientDrawable();
+        capsule.setColor(color); capsule.setCornerRadius(HubMotion.dp(source, 12));
+        android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_checked}, capsule);
+        states.addState(new int[]{android.R.attr.state_activated}, capsule);
+        states.addState(new int[]{}, new android.graphics.drawable.ColorDrawable(0));
+        child.setMinimumHeight(HubMotion.dp(source, 48));
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(android.graphics.Color.WHITE); mask.setCornerRadius(HubMotion.dp(source, 12));
+        child.setBackground(new android.graphics.drawable.InsetDrawable(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(HubTheme.ripple(source)), states, mask),
+                HubMotion.dp(source, 10), HubMotion.dp(source, 2), HubMotion.dp(source, 10), HubMotion.dp(source, 2)));
+    }
+
+    private static final class WindowBlur {
+        static Consumer<Boolean> attach(Window window, Context source) {
+            WindowManager manager = window.getWindowManager();
+            Consumer<Boolean> listener = enabled -> {
+                HubOptics optics = HubTheme.optics(source);
+                boolean blur = enabled && optics.enabled && !HubMotion.reduced(source) && !HubAurora.powerSaver(source);
+                window.setBackgroundBlurRadius(blur ? (optics.heavy ? 40 : 22) : 0);
+                WindowManager.LayoutParams attributes = window.getAttributes();
+                attributes.setBlurBehindRadius(blur ? (optics.heavy ? 32 : 16) : 0);
+                if (blur) attributes.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+                else attributes.flags &= ~WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+                attributes.dimAmount = blur ? 0.18f : 0.24f;
+                window.setAttributes(attributes);
+            };
+            manager.addCrossWindowBlurEnabledListener(listener);
+            return listener;
+        }
+        static void detach(Window window, Consumer<Boolean> listener) {
+            window.getWindowManager().removeCrossWindowBlurEnabledListener(listener);
+        }
+    }
+
     public static void keepColors(View view) {
         if (Build.VERSION.SDK_INT >= 29) view.setForceDarkAllowed(false);
     }

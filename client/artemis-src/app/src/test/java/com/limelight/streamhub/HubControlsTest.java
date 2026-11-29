@@ -96,13 +96,17 @@ public class HubControlsTest {
     }
     @Test public void disconnectCanCancelAndConfirmsExactlyOnce() {
         Fixture f = new Fixture();
-        button(f.root, "断开连接").performClick();
+        ArrayList<View> matches = new ArrayList<>();
+        f.root.findViewsWithText(matches, "断开当前电脑连接并返回设备页", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        assertEquals(1, matches.size());
+        View exit = matches.get(0);
+        exit.performClick();
         AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
         assertNotNull(dialog);
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
         shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(0, f.disconnects);
-        button(f.root, "断开连接").performClick();
+        exit.performClick();
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(1, f.disconnects);

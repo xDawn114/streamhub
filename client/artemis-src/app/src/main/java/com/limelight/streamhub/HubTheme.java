@@ -16,6 +16,24 @@ public final class HubTheme {
 
     private HubTheme() { }
 
+    static SharedPreferences preferences(Context context) { return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
+
+    private static String cachedOptics;
+    private static HubOptics cachedAppearance = HubOptics.DEFAULT;
+
+    static HubOptics optics(Context context) {
+        String raw = preferences(context).getString(HubOptics.KEY, null);
+        if (!java.util.Objects.equals(raw, cachedOptics)) {
+            cachedOptics = raw;
+            cachedAppearance = HubOptics.read(context);
+        }
+        return cachedAppearance;
+    }
+
+    static boolean decorativeMotion(Context context) {
+        return optics(context).enabled && !HubMotion.reduced(context) && !HubAurora.powerSaver(context) && !HubAurora.videoVisible();
+    }
+
     public static int mode(Context context) {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_MODE, SYSTEM);
     }

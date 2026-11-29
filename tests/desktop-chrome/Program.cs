@@ -73,30 +73,40 @@ internal static class Program
                 ScrollActivity.SetReduceMotion(window, true);
                 var theme = (ComboBox)window.FindName("ThemeChoice");
                 var settings = (TabItem)window.FindName("SettingsPage");
+                var categories = (TabControl)window.FindName("SettingsCategories");
+                var network = (TabItem)window.FindName("NetworkSettingsCategory");
                 Check(WindowChrome.GetWindowChrome(window)?.CaptionHeight == 48 && window.WindowStyle == WindowStyle.None,
                     "integrated draggable title bar missing");
                 foreach (var size in new[] { (940d, 660d), (1080d, 760d) })
                 {
                     window.Width = size.Item1; window.Height = size.Item2; window.UpdateLayout();
                     var title = (FrameworkElement)window.FindName("TitleBar");
-                    var version = (FrameworkElement)window.FindName("BrandVersion");
+                    var icon = (FrameworkElement)window.FindName("SoftwareIcon");
+                    var brand = (StackPanel)icon.Parent;
+                    Check(brand.Children.OfType<TextBlock>().SingleOrDefault()?.Text == "我控制",
+                        "title bar should show the product name once");
                     var captions = (FrameworkElement)window.FindName("CaptionButtons");
-                    Check(version.TranslatePoint(new Point(version.ActualWidth, 0), title).X + 12 < captions.TranslatePoint(new Point(), title).X,
+                    var headerActions = (FrameworkElement)((FrameworkElement)window.FindName("AcceptanceButton")).Parent;
+                    Check(brand.TranslatePoint(new Point(brand.ActualWidth, 0), title).X <= headerActions.TranslatePoint(new Point(), title).X &&
+                        headerActions.TranslatePoint(new Point(headerActions.ActualWidth, 0), title).X <= captions.TranslatePoint(new Point(), title).X,
                         "brand overlaps window buttons at minimum window size");
-                    Check(title.ActualHeight == 48, "title bar changed height");
+                    var chrome = (Border)title.Parent;
+                    Check(Math.Abs(chrome.ActualHeight - 48) < .5 &&
+                        Math.Abs(title.ActualHeight + chrome.BorderThickness.Bottom - chrome.ActualHeight) < .5,
+                        "title bar and bottom divider do not fit the caption height");
                     var close = (Button)window.FindName("CloseWindowButton");
                     var surface = (FrameworkElement)window.FindName("WindowSurface");
                     Check(Math.Abs(close.ActualHeight - title.ActualHeight) < .5 && Math.Abs(close.TranslatePoint(new Point(), title).Y) < .5,
                         "close highlight does not fill title bar vertically");
                     Check(Math.Abs(close.TranslatePoint(new Point(close.ActualWidth, 0), title).X - title.ActualWidth) < .5,
                         "close highlight leaves a gap at the right edge");
-                    Check(surface.Clip is RectangleGeometry { RadiusX: 10, RadiusY: 10 } clip && Math.Abs(clip.Rect.Width - surface.ActualWidth) < .5,
+                    Check(surface.Clip is RectangleGeometry { RadiusX: 8, RadiusY: 8 } clip && Math.Abs(clip.Rect.Width - surface.ActualWidth) < .5,
                         "restored client surface is not clipped to the rounded window bounds");
                 }
                 window.Width = 1080; window.Height = 760;
-                pages.SelectedItem = settings; window.UpdateLayout();
-                var viewer = (ScrollViewer)settings.Content;
-                Check(viewer.ScrollableHeight > 0, "settings must overflow for scrollbar verification");
+                pages.SelectedItem = settings; categories.SelectedItem = network; window.UpdateLayout();
+                var viewer = (ScrollViewer)network.Content;
+                Check(viewer.ScrollableHeight > 0, "network settings must overflow for scrollbar verification");
                 var bar = (ScrollBar)viewer.Template.FindName("PART_VerticalScrollBar", viewer);
                 Check(bar.ActualWidth >= 14 && bar.ActualWidth <= 18, "thin scrollbar lost its larger hit area");
                 double viewportWidth = viewer.ViewportWidth;
@@ -119,34 +129,42 @@ internal static class Program
                 foreach (int selection in new[] { 1, 2 })
                 {
                     theme.SelectedIndex = selection; pages.SelectedIndex = 0;
-                    ((TextBlock)window.FindName("AddressText")).Text = "本机地址 192.0.2.10";
                     window.UpdateLayout(); await Task.Delay(160);
                     Capture("home-" + (selection == 1 ? "light" : "dark") + ".png");
                     pages.SelectedItem = settings; viewer.ScrollToTop(); window.UpdateLayout(); await Task.Delay(160);
                     Capture("settings-" + (selection == 1 ? "light" : "dark") + ".png");
+                    categories.SelectedItem = window.FindName("SecuritySettingsCategory");
                     var login = (Expander)window.FindName("LoginSettingsSection");
                     login.IsExpanded = true; window.UpdateLayout();
                     var loginPanel = (ContentControl)window.FindName("HostPolicySettings");
                     loginPanel.BringIntoView(); await Task.Delay(80);
                     Check(loginPanel.Content is FrameworkElement { ActualHeight: > 100 }, "computer login settings panel is empty");
                     Capture("login-" + (selection == 1 ? "light" : "dark") + ".png");
-                    var files = (Expander)window.FindName("FileAccessDetails");
-                    files.IsExpanded = true; window.UpdateLayout();
+                    window.GetType().GetMethod("OpenFileAccessSettings_Click", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                        .Invoke(window, [window, new RoutedEventArgs()]);
+                    var files = (StackPanel)window.FindName("FileAccessDetails");
+                    window.UpdateLayout(); await Task.Delay(100);
+                    Check(files.IsVisible, "file permissions did not open in the device dialog");
+                    window.UpdateLayout();
                     var sendDevice = (ComboBox)window.FindName("FileDeviceBox");
                     var settingsDevice = (ComboBox)window.FindName("SettingsFileDeviceBox");
-                    sendDevice.ItemsSource = new[] { new { ClientId = "preview-a", Label = "示例平板" }, new { ClientId = "preview-b", Label = "示例手机" } };
+                    var devices = new[] { new { ClientId = "preview-a", Label = "示例平板" }, new { ClientId = "preview-b", Label = "示例手机" } };
+                    sendDevice.ItemsSource = settingsDevice.ItemsSource = devices;
                     sendDevice.SelectedValue = "preview-a"; window.UpdateLayout();
                     Check(settingsDevice.SelectedValue as string == "preview-a", "file permissions selector lost the sending device");
                     settingsDevice.SelectedValue = "preview-b"; window.UpdateLayout();
                     Check(sendDevice.SelectedValue as string == "preview-b", "file permissions selection does not update the sending device");
                     settingsDevice.BringIntoView(); await Task.Delay(80);
                     Capture("files-" + (selection == 1 ? "light" : "dark") + ".png");
+                    window.GetType().GetMethod("CloseDevicePermissions_Click", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                        .Invoke(window, [window, new RoutedEventArgs()]);
+                    categories.SelectedItem = network;
                     ((FrameworkElement)window.FindName("NetworkAccessStateText")).BringIntoView(); await Task.Delay(80);
                     Capture("network-" + (selection == 1 ? "light" : "dark") + ".png");
-                    login.IsExpanded = false; files.IsExpanded = false;
+                    login.IsExpanded = false;
                 }
                 File.WriteAllText(Path.Combine(root, "chrome-checks.json"), JsonSerializer.Serialize(new
-                { passed = true, titleHeight = 48, cornerRadius = 10, closeCoversCaption = true, sizes = new[] {"940x660", "1080x760"}, scrollbar = "idle hides; stationary edge hover survives idle and widens; stable viewport", expandedSettings = true, fileSelectionTwoWay = true, serviceCalls = 0 }));
+                { passed = true, titleHeight = 48, cornerRadius = 8, closeCoversCaption = true, sizes = new[] {"940x660", "1080x760"}, scrollbar = "idle hides; stationary edge hover survives idle and widens; stable viewport", expandedSettings = true, fileSelectionTwoWay = true, serviceCalls = 0 }));
                 if (interactive) { theme.SelectedIndex = 1; pages.SelectedIndex = 0; }
             }
             catch (Exception error)

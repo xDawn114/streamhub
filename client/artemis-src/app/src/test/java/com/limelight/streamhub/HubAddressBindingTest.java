@@ -25,6 +25,18 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=34,manifest=Config.NONE,application=Application.class)
 public class HubAddressBindingTest {
+    @Test public void bindingTransportErrorsOfferNetworkRecoveryWithoutChangingIdentityErrors() {
+        IOException timeout = new java.net.SocketTimeoutException("connect failed after 3000ms");
+        IOException translated = HubLocalBinding.connectionError(timeout);
+        assertTrue(translated.getMessage().contains("USB 网络共享"));
+        assertFalse(translated.getMessage().contains("3000ms"));
+        assertSame(timeout, translated.getCause());
+        IOException denied = new IOException("短码无效，请重新生成。");
+        assertSame(denied, HubLocalBinding.connectionError(denied));
+        SSLHandshakeException identity = new SSLHandshakeException("certificate failure");
+        identity.initCause(timeout);
+        assertSame(identity, HubLocalBinding.connectionError(identity));
+    }
     private static final String ID="11111111-2222-3333-4444-555555555555";
     private static final class Identity {
         final X509Certificate certificate;

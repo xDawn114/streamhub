@@ -10,6 +10,7 @@
     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="Background" Value="{DynamicResource InsetSurface}"/></Trigger>
     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="Background" Value="{DynamicResource Selection}"/></Trigger>
     <MultiTrigger><MultiTrigger.Conditions><Condition Property="Tag" Value="close"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions><Setter TargetName="Frame" Property="Background" Value="#C42B1C"/><Setter Property="Foreground" Value="White"/></MultiTrigger>
+    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Value="close"/><Condition Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Normal"/></MultiDataTrigger.Conditions><Setter TargetName="Frame" Property="CornerRadius" Value="0,8,0,0"/></MultiDataTrigger>
     <MultiTrigger><MultiTrigger.Conditions><Condition Property="IsKeyboardFocused" Value="True"/><Condition Property="local:FocusInput.KeyboardMode" Value="True"/></MultiTrigger.Conditions><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Accent}"/><Setter TargetName="Frame" Property="BorderThickness" Value="2"/></MultiTrigger>
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
@@ -24,20 +25,20 @@
  <Style x:Key="OverlayThumb" TargetType="Thumb">
   <Setter Property="MinHeight" Value="28"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
-   <Grid Background="Transparent"><Border x:Name="Ink" Width="3" Margin="2" CornerRadius="4" HorizontalAlignment="Center" Background="{DynamicResource ScrollThumb}"/></Grid>
+   <Grid Background="Transparent"><Border x:Name="Ink" Width="3" Margin="2" CornerRadius="4" HorizontalAlignment="Center" Background="{DynamicResource ScrollThumb}" local:MotionState.InkThickness="3"/></Grid>
    <ControlTemplate.Triggers>
     <DataTrigger Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Horizontal"><Setter TargetName="Ink" Property="Width" Value="Auto"/><Setter TargetName="Ink" Property="Height" Value="3"/><Setter TargetName="Ink" Property="HorizontalAlignment" Value="Stretch"/><Setter TargetName="Ink" Property="VerticalAlignment" Value="Center"/></DataTrigger>
-    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Vertical"/><Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="Ink" Property="Width" Value="7"/></MultiDataTrigger>
-    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Horizontal"/><Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="Ink" Property="Height" Value="7"/></MultiDataTrigger>
-    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Vertical"/><Condition Binding="{Binding Path=(local:ScrollActivity.PointerNear), RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="Ink" Property="Width" Value="7"/></MultiDataTrigger>
-    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Horizontal"/><Condition Binding="{Binding Path=(local:ScrollActivity.PointerNear), RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="Ink" Property="Height" Value="7"/></MultiDataTrigger>
+    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Vertical"/><Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="Ink" Property="Width" Value="7"/><Setter TargetName="Ink" Property="local:MotionState.InkThickness" Value="7"/></MultiDataTrigger>
+    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Horizontal"/><Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="Ink" Property="Height" Value="7"/><Setter TargetName="Ink" Property="local:MotionState.InkThickness" Value="7"/></MultiDataTrigger>
+    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Vertical"/><Condition Binding="{Binding Path=(local:ScrollActivity.PointerNear), RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="Ink" Property="Width" Value="7"/><Setter TargetName="Ink" Property="local:MotionState.InkThickness" Value="7"/></MultiDataTrigger>
+    <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Horizontal"/><Condition Binding="{Binding Path=(local:ScrollActivity.PointerNear), RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="Ink" Property="Height" Value="7"/><Setter TargetName="Ink" Property="local:MotionState.InkThickness" Value="7"/></MultiDataTrigger>
     <Trigger Property="IsDragging" Value="True"><Setter TargetName="Ink" Property="Background" Value="{DynamicResource Muted}"/></Trigger>
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
   <Style.Triggers><DataTrigger Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Horizontal"><Setter Property="MinHeight" Value="0"/><Setter Property="MinWidth" Value="28"/></DataTrigger></Style.Triggers>
  </Style>
  <Style TargetType="ScrollBar">
-  <Setter Property="Opacity" Value="0"/>
+  <Setter Property="local:MotionState.Amount" Value="0"/>
   <Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="0"/>
   <Setter Property="Background" Value="Transparent"/><Setter Property="Width" Value="16"/><Setter Property="Focusable" Value="False"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
@@ -52,14 +53,16 @@
   </ControlTemplate></Setter.Value></Setter>
   <Style.Triggers>
    <Trigger Property="Orientation" Value="Horizontal"><Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="16"/></Trigger>
-   <Trigger Property="local:ScrollActivity.Active" Value="True"><Setter Property="Opacity" Value="1"/></Trigger>
-   <Trigger Property="local:ScrollActivity.PointerNear" Value="True"><Setter Property="Opacity" Value="1"/></Trigger>
-   <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value="1"/></Trigger>
-   <Trigger Property="IsMouseCaptureWithin" Value="True"><Setter Property="Opacity" Value="1"/></Trigger>
+   <Trigger Property="local:ScrollActivity.Active" Value="True"><Setter Property="local:MotionState.Amount" Value="1"/></Trigger>
+   <Trigger Property="local:ScrollActivity.PointerNear" Value="True"><Setter Property="local:MotionState.Amount" Value="1"/></Trigger>
+   <Trigger Property="IsMouseOver" Value="True"><Setter Property="local:MotionState.Amount" Value="1"/></Trigger>
+   <Trigger Property="IsMouseCaptureWithin" Value="True"><Setter Property="local:MotionState.Amount" Value="1"/></Trigger>
   </Style.Triggers>
  </Style>
  <Style x:Key="OverlayScrollViewer" TargetType="ScrollViewer">
   <Setter Property="FontWeight" Value="Normal"/><Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+  <Setter Property="PanningMode" Value="VerticalOnly"/>
+  <Setter Property="Background" Value="Transparent"/>
   <Setter Property="local:ScrollActivity.Enabled" Value="True"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollViewer">
    <Grid Background="{TemplateBinding Background}" ClipToBounds="True">

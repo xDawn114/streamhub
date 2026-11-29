@@ -26,6 +26,24 @@ public class HubTransportExplanationTest {
         assertTrue(HubTransportProbe.explanation(new ConnectException()).contains("暂未响应"));
         assertTrue(HubTransportProbe.explanation(new IOException()).contains("尚不能判断"));
     }
+    @Test public void remoteFailurePointsToAccountNetworkWhileKeepingTrustErrors() {
+        String message = HubTransportProbe.explanation(new ConnectException(), "remote");
+        assertTrue(message.contains("开启异地连接"));
+        assertFalse(message.contains("无线隔离"));
+        assertTrue(HubTransportProbe.explanation(new SSLHandshakeException("fixture"), "remote").contains("身份校验"));
+        assertTrue(HubTransportProbe.explanation(new SocketTimeoutException(), "usb").contains("USB 网络共享"));
+    }
+    @Test public void onlyTransportFailuresAllowAutomaticDiscoveryRetry() {
+        assertTrue(HubTransportProbe.isTransientFailure(new SocketTimeoutException()));
+        IOException combined = new IOException("unreachable");
+        combined.addSuppressed(new ConnectException());
+        assertTrue(HubTransportProbe.isTransientFailure(combined));
+        combined.addSuppressed(new SSLHandshakeException("identity changed"));
+        assertFalse(HubTransportProbe.isTransientFailure(combined));
+        assertFalse(HubTransportProbe.isTransientFailure(new HubFileRetryPolicy.HttpFailure(403, "denied")));
+        assertFalse(HubTransportProbe.isTransientFailure(new IOException("different computer")));
+        assertFalse(HubTransportProbe.isTransientFailure(new java.util.concurrent.CancellationException()));
+    }
     @Test public void fallbackKeepsRouteEvidenceAndOriginalTrustErrors() throws Exception {
         try {
             HubTransportProbe.first(Arrays.asList("local-fixture","remote-fixture"), host -> {

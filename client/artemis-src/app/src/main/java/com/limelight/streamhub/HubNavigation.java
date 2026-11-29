@@ -3,9 +3,7 @@ package com.limelight.streamhub;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -16,36 +14,61 @@ import java.util.List;
 
 /** Shared by the hub and independent file browser, including landscape navigation. */
 final class HubNavigation {
-    // Keep the outgoing surface until Android has drawn the next destination.
-    // A zero-animation close can discard it one frame early on some devices.
+    private static int enter(Activity activity) {
+        return HubMotion.reduced(activity) ? R.anim.hub_navigation_hold : R.anim.hub_navigation_enter;
+    }
+
+    // Keep the outgoing window opaque while the next one fades over it.
     static void prepareWindow(Activity activity) {
         if (android.os.Build.VERSION.SDK_INT >= 34) {
             activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN,
-                    R.anim.hub_navigation_hold, R.anim.hub_navigation_hold);
+                    enter(activity), R.anim.hub_navigation_hold);
             activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE,
-                    R.anim.hub_navigation_hold, R.anim.hub_navigation_hold);
+                    enter(activity), R.anim.hub_navigation_hold);
         }
     }
     static android.os.Bundle transition(Activity activity) {
         return android.app.ActivityOptions.makeCustomAnimation(activity,
-                R.anim.hub_navigation_hold, R.anim.hub_navigation_hold).toBundle();
+                enter(activity), R.anim.hub_navigation_hold).toBundle();
     }
-    static void holdSurface(Activity activity) {
-        activity.overridePendingTransition(R.anim.hub_navigation_hold, R.anim.hub_navigation_hold);
+    static void overrideTransition(Activity activity) {
+        activity.overridePendingTransition(enter(activity), R.anim.hub_navigation_hold);
     }
     interface Listener { void select(int page); }
     private final Activity activity;
     private final List<LinearLayout> items = new ArrayList<>();
-    final LinearLayout view;
+    final FrameLayout view;
+    private final FrameLayout selectionHost;
+    private final View selection;
+
+    static int dockInset(HubWindowLayout layout) {
+        return layout.railWidthDp() > 0 ? 0 : layout.bottomHeightDp() + 12;
+    }
+
     HubNavigation(Activity activity, View content, int selected, Listener listener) {
         this.activity = activity;
         HubWindowLayout layout = HubWindowLayout.of(activity);
         boolean rail = layout.railWidthDp() > 0;
-        view = new LinearLayout(activity); view.setOrientation(rail ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        view = new FrameLayout(activity);
+        selectionHost = new FrameLayout(activity);
+        int corner = rail ? 16 : layout.bottomHeightDp() / 2;
+        View sample = new HubGlass.Backdrop(content, corner, false);
+        selectionHost.addView(sample, new FrameLayout.LayoutParams(-1, -1));
+        View veil = new View(activity);
+        veil.setBackground(new HubGlass(activity, corner));
+        selectionHost.addView(veil, new FrameLayout.LayoutParams(-1, -1));
+        selection = new View(activity);
+        selection.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        GradientDrawable highlight = new GradientDrawable();
+        highlight.setColor(HubTheme.selected(activity)); highlight.setCornerRadius(dp(16));
+        selection.setBackground(highlight);
+        selectionHost.addView(selection, new FrameLayout.LayoutParams(dp(48), dp(32)));
+        selection.setVisibility(View.INVISIBLE);
         LinearLayout navigation = new LinearLayout(activity);
         navigation.setOrientation(rail ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         navigation.setGravity(rail ? Gravity.TOP : Gravity.CENTER);
-        navigation.setPadding(dp(8), dp(8), dp(8), dp(8)); navigation.setBackgroundColor(HubTheme.field(activity));
+        navigation.setPadding(dp(8), dp(8), dp(8), dp(8));
+        selectionHost.addView(navigation, new FrameLayout.LayoutParams(-1, -1));
         if (rail) {
             if (!layout.compact()) {
                 TextView brand = new TextView(activity); brand.setText("我控制"); brand.setTextColor(HubTheme.text(activity));
@@ -54,12 +77,19 @@ final class HubNavigation {
             }
             ScrollView railScroll = new ScrollView(activity);
             railScroll.setFillViewport(true); railScroll.setVerticalScrollBarEnabled(false);
-            railScroll.setBackgroundColor(HubTheme.field(activity)); railScroll.addView(navigation);
-            view.addView(railScroll, new LinearLayout.LayoutParams(dp(layout.railWidthDp()), -1));
-            view.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+            railScroll.addView(selectionHost, new ScrollView.LayoutParams(-1, -2));
+            FrameLayout.LayoutParams body = new FrameLayout.LayoutParams(-1, -1);
+            body.setMarginStart(dp(layout.railWidthDp()));
+            view.addView(content, body);
+            FrameLayout.LayoutParams railSize = new FrameLayout.LayoutParams(dp(layout.railWidthDp() - 8), -1, Gravity.START);
+            railSize.setMargins(dp(4), dp(10), dp(4), dp(10));
+            view.addView(railScroll, railSize);
         } else {
-            view.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-            view.addView(navigation, new LinearLayout.LayoutParams(-1, dp(layout.bottomHeightDp())));
+            view.addView(content, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(dp(layout.dockWidthDp()), dp(layout.bottomHeightDp()),
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            dock.bottomMargin = dp(10);
+            view.addView(selectionHost, dock);
         }
         String[] labels = {"全部设备", "文件", "设置"};
         int[] pages = {0, 3, 2};
@@ -82,6 +112,8 @@ final class HubNavigation {
             item.setStateListAnimator(null); item.setElevation(0);
             item.setDefaultFocusHighlightEnabled(false);
             item.setOnClickListener(v -> listener.select(page));
+            HubMotion.tapFeedback(item);
+            HubEdge.attach(item, 16);
             item.setTag(page);
             if (rail && page == 2) { View spacer = new View(activity); navigation.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1)); }
             navigation.addView(item, rail ? new LinearLayout.LayoutParams(-1, -2) : new LinearLayout.LayoutParams(0, -1, 1));
@@ -95,7 +127,6 @@ final class HubNavigation {
             ImageView icon = (ImageView)item.getChildAt(0); TextView label = (TextView)item.getChildAt(1);
             int color = selected ? HubTheme.accent(activity) : HubTheme.muted(activity);
             label.setTextColor(color); icon.setImageTintList(android.content.res.ColorStateList.valueOf(color));
-            GradientDrawable capsule = new GradientDrawable(); capsule.setColor(selected ? HubTheme.selected(activity) : android.graphics.Color.TRANSPARENT); capsule.setCornerRadius(dp(16));
             // Draw feedback in the icon's bounds so it stays aligned with the
             // selection capsule in both bottom navigation and the side rail.
             GradientDrawable pressed = new GradientDrawable();
@@ -105,8 +136,29 @@ final class HubNavigation {
             states.addState(new int[]{android.R.attr.state_focused}, pressed);
             states.addState(new int[]{android.R.attr.state_hovered}, pressed);
             states.addState(new int[]{}, new ColorDrawable(Color.TRANSPARENT));
-            icon.setBackground(new LayerDrawable(new Drawable[]{capsule, states})); item.setSelected(selected);
+            boolean newlySelected = selected && !item.isSelected();
+            icon.setBackground(states); item.setSelected(selected);
+            if (selected) moveSelection(item, icon, newlySelected);
         }
+    }
+    private void moveSelection(LinearLayout item, ImageView icon, boolean animate) {
+        if (!icon.isLaidOut()) {
+            icon.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                    icon.removeOnLayoutChangeListener(this);
+                    if (item.isSelected()) moveSelection(item, icon, false);
+                }
+            });
+            return;
+        }
+        android.graphics.Rect bounds = new android.graphics.Rect(0, 0, icon.getWidth(), icon.getHeight());
+        selectionHost.offsetDescendantRectToMyCoords(icon, bounds);
+        selection.animate().cancel();
+        boolean slide = animate && selection.isShown() && !HubMotion.reduced(activity);
+        selection.setVisibility(View.VISIBLE);
+        if (slide) selection.animate().translationX(bounds.left).translationY(bounds.top)
+                .setDuration(HubMotion.STANDARD_MS).setInterpolator(HubMotion.curve()).start();
+        else { selection.setTranslationX(bounds.left); selection.setTranslationY(bounds.top); }
     }
     private int dp(int value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
 }

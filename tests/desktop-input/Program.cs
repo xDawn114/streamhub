@@ -23,6 +23,16 @@ Console.WriteLine($"{checks} desktop input and exit-lock checks passed; no deskt
 if(args.Length==1) {
     var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
     var assembly=System.Reflection.Assembly.LoadFrom(args[0]);
+    var probeType=assembly.GetType("StreamHub.Service.DesktopInputProbe",true)!;
+    var taskbars=(Array)probeType.GetMethod("TaskbarRegions",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!.Invoke(null,null)!;
+    Check(taskbars.Length<=1,"Only the captured primary taskbar is reported.");
+    foreach(var bar in taskbars) {
+        double Read(string property)=>(double)bar!.GetType().GetProperty(property)!.GetValue(bar)!;
+        double left=Read("Left"),top=Read("Top"),right=Read("Right"),bottom=Read("Bottom");
+        Check(left>=0 && top>=0 && right<=1 && bottom<=1 && left<right && top<bottom,
+            "Measured taskbar is clipped to the captured output.");
+    }
+    Console.WriteLine($"Read-only taskbar probe: {taskbars.Length} region(s); no input injected.");
     var runtimeType=assembly.GetType("StreamHub.Service.HostRuntime",true)!;
     var requestType=assembly.GetType("StreamHub.Host.Runtime.RuntimeRequest",true)!;
     var sessionType=assembly.GetType("StreamHub.Host.Runtime.LiveSessionState",true)!;

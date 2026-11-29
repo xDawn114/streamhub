@@ -18,8 +18,8 @@ public sealed class PageContentHost : TabControl
     protected override void OnSelectionChanged(SelectionChangedEventArgs e)
     {
         base.OnSelectionChanged(e);
-        if (ReferenceEquals(e.Source, this))
-            UIElementAutomationPeer.FromElement(this)?.InvalidatePeer();
+        if (ReferenceEquals(e.Source, this) && UIElementAutomationPeer.FromElement(this) is { } peer)
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(peer.ResetChildrenCache));
     }
 
     // Navigation lives in the sidebar; expose the selected visual content as a pane.

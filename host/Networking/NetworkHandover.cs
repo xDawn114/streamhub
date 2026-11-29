@@ -36,9 +36,15 @@ public sealed class NetworkHandover
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (File.Exists(_statePath) && IsLegacyRunning())
+            {
+                // An explicit takeover may retry after the original service restarted.
+                // Restore the saved state before recording a fresh handover.
+                await stopEmbedded(cancellationToken).ConfigureAwait(false);
+                await RestoreRecordedAsync(cancellationToken).ConfigureAwait(false);
+            }
             if (File.Exists(_statePath))
             {
-                if (IsLegacyRunning()) throw new InvalidOperationException("原组网服务已重新启动，请先恢复原组网后再接管，避免两个网络实例同时运行。");
                 try { await startEmbedded(cancellationToken).ConfigureAwait(false); }
                 catch
                 {
@@ -93,14 +99,19 @@ public sealed class NetworkHandover
         try
         {
             await stopEmbedded(cancellationToken).ConfigureAwait(false);
-            if (!File.Exists(_statePath)) return;
-            var state = JsonSerializer.Deserialize<NetworkHandoverState>(
-                await File.ReadAllTextAsync(_statePath, cancellationToken).ConfigureAwait(false))
-                ?? throw new InvalidOperationException("无法读取原组网恢复记录，请保留文件并修复安装。");
-            if (state.LegacyInstalled) await RestoreLegacyAsync(state, cancellationToken).ConfigureAwait(false);
-            File.Delete(_statePath);
+            await RestoreRecordedAsync(cancellationToken).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
+    }
+
+    private async Task RestoreRecordedAsync(CancellationToken cancellationToken)
+    {
+        if (!File.Exists(_statePath)) return;
+        var state = JsonSerializer.Deserialize<NetworkHandoverState>(
+            await File.ReadAllTextAsync(_statePath, cancellationToken).ConfigureAwait(false))
+            ?? throw new InvalidOperationException("无法读取原组网恢复记录，请保留文件并修复安装。");
+        if (state.LegacyInstalled) await RestoreLegacyAsync(state, cancellationToken).ConfigureAwait(false);
+        File.Delete(_statePath);
     }
 
     public static bool IsLegacyRunning()

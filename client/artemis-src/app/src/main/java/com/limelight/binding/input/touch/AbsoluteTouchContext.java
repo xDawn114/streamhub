@@ -3,6 +3,7 @@ package com.limelight.binding.input.touch;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.MouseButtonPacket;
@@ -19,6 +20,10 @@ public class AbsoluteTouchContext implements TouchContext {
     private boolean cancelled;
     private boolean confirmedLongPress;
     private boolean confirmedTap;
+    private boolean dragging;
+    private boolean primaryUpPending;
+    private final boolean preciseTaps;
+    private final int dragThreshold;
     
     private final byte buttonPrimary;
     private final byte buttonSecondary;
@@ -55,6 +60,8 @@ public class AbsoluteTouchContext implements TouchContext {
         @Override
         public void run() {
             conn.sendMouseButtonUp(buttonPrimary);
+            primaryUpPending = false;
+            confirmedTap = false;
         }
     };
 
@@ -71,10 +78,18 @@ public class AbsoluteTouchContext implements TouchContext {
 
     public AbsoluteTouchContext(NvConnection conn, int actionIndex, View view, boolean swapped)
     {
+        this(conn, actionIndex, view, swapped, false);
+    }
+
+    public AbsoluteTouchContext(NvConnection conn, int actionIndex, View view, boolean swapped, boolean preciseTaps)
+    {
         this.conn = conn;
         this.actionIndex = actionIndex;
         this.targetView = view;
         this.handler = new Handler(Looper.getMainLooper());
+        this.preciseTaps = preciseTaps;
+        this.dragThreshold = Math.max(TOUCH_DOWN_DEAD_ZONE_DISTANCE_THRESHOLD,
+                ViewConfiguration.get(view.getContext()).getScaledTouchSlop());
 
         if (swapped) {
             buttonPrimary = MouseButtonPacket.BUTTON_RIGHT;
@@ -100,10 +115,11 @@ public class AbsoluteTouchContext implements TouchContext {
             return true;
         }
 
+        releasePendingPrimaryUp();
         lastTouchLocationX = lastTouchDownX = eventX;
         lastTouchLocationY = lastTouchDownY = eventY;
         lastTouchDownTime = eventTime;
-        cancelled = confirmedTap = confirmedLongPress = false;
+        cancelled = confirmedTap = confirmedLongPress = dragging = false;
 
         if (actionIndex == 0) {
             // Start the timers
@@ -144,9 +160,11 @@ public class AbsoluteTouchContext implements TouchContext {
             // Raise the mouse buttons that we currently have down
             if (confirmedLongPress) {
                 conn.sendMouseButtonUp(buttonSecondary);
+                confirmedLongPress = false;
             }
             else if (confirmedTap) {
                 conn.sendMouseButtonUp(buttonPrimary);
+                confirmedTap = false;
             }
             else {
                 // If we get here, this means that the tap completed within the touch down
@@ -157,6 +175,7 @@ public class AbsoluteTouchContext implements TouchContext {
                 // Release the left mouse button in 100ms to allow for apps that use polling
                 // to detect mouse button presses.
                 handler.removeCallbacks(leftButtonUpRunnable);
+                primaryUpPending = true;
                 handler.postDelayed(leftButtonUpRunnable, 100);
             }
         }
@@ -193,7 +212,7 @@ public class AbsoluteTouchContext implements TouchContext {
         cancelTapDownTimer();
 
         // Left button down at original position
-        if (lastTouchDownTime - lastTouchUpTime > DOUBLE_TAP_TIME_THRESHOLD ||
+        if (preciseTaps || lastTouchDownTime - lastTouchUpTime > DOUBLE_TAP_TIME_THRESHOLD ||
                 distanceExceeds(lastTouchDownX - lastTouchUpX, lastTouchDownY - lastTouchUpY, DOUBLE_TAP_DISTANCE_THRESHOLD)) {
             // Don't reposition for finger down events within the deadzone. This makes double-clicking easier.
             updatePosition(lastTouchDownX, lastTouchDownY);
@@ -215,7 +234,11 @@ public class AbsoluteTouchContext implements TouchContext {
             }
 
             // Ignore motion within the deadzone period after touch down
-            if (confirmedTap || distanceExceeds(eventX - lastTouchDownX, eventY - lastTouchDownY, TOUCH_DOWN_DEAD_ZONE_DISTANCE_THRESHOLD)) {
+            if (distanceExceeds(eventX - lastTouchDownX, eventY - lastTouchDownY, dragThreshold)) {
+                dragging = true;
+            }
+            // A held tap is not a drag until it moves beyond touch slop.
+            if (dragging || !preciseTaps && confirmedTap) {
                 tapConfirmed();
                 updatePosition(eventX, eventY);
             }
@@ -233,6 +256,7 @@ public class AbsoluteTouchContext implements TouchContext {
     @Override
     public void cancelTouch() {
         cancelled = true;
+        releasePendingPrimaryUp();
 
         // Cancel the timers
         cancelLongPressTimer();
@@ -241,10 +265,20 @@ public class AbsoluteTouchContext implements TouchContext {
         // Raise the mouse buttons
         if (confirmedLongPress) {
             conn.sendMouseButtonUp(buttonSecondary);
+            confirmedLongPress = false;
         }
         else if (confirmedTap) {
             conn.sendMouseButtonUp(buttonPrimary);
+            confirmedTap = false;
         }
+    }
+
+    private void releasePendingPrimaryUp() {
+        if (!primaryUpPending) return;
+        handler.removeCallbacks(leftButtonUpRunnable);
+        conn.sendMouseButtonUp(buttonPrimary);
+        primaryUpPending = false;
+        confirmedTap = false;
     }
 
     @Override

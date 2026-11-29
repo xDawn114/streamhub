@@ -19,6 +19,7 @@ internal sealed class SessionNoticeWindow : Window
     private readonly RuntimeClient _runtime;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _hideTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly bool _reduced;
     private readonly TextBlock _identity = new() { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White, FontSize = 13 };
     private readonly Button _disconnect = new() { Content = "断开连接", MinHeight = 32, Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(12, 0, 0, 0) };
     private bool _refreshing;
@@ -27,6 +28,9 @@ internal sealed class SessionNoticeWindow : Window
     public SessionNoticeWindow(RuntimeClient? runtime = null)
     {
         _runtime = runtime ?? new();
+        var (theme, reduced) = MainWindow.ReadNoticeAppearance();
+        _reduced = reduced;
+        Resources.MergedDictionaries.Add(MainWindow.ThemeDictionary(MainWindow.DesktopThemeResource(theme)));
         Title = "我控制 · 正在被远程控制";
         FontFamily = new System.Windows.Media.FontFamily("Segoe UI Variable, Microsoft YaHei UI");
         Width = 460; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.NoResize;
@@ -34,11 +38,14 @@ internal sealed class SessionNoticeWindow : Window
         ShowInTaskbar = false; ShowActivated = false; Topmost = true;
         var row = new Grid(); row.ColumnDefinitions.Add(new()); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var text = new StackPanel();
-        text.Children.Add(new TextBlock { Text = "我控制 | iControl · 正在被远程控制", FontSize = 13, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        var heading = new TextBlock { Text = "我控制 | iControl · 正在被远程控制", FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) };
+        heading.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+        _identity.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+        text.Children.Add(heading);
         text.Children.Add(_identity); row.Children.Add(text);
         _disconnect.FontSize = 13;
-        _disconnect.Background = new SolidColorBrush(Color.FromRgb(43, 101, 220));
-        _disconnect.Foreground = Brushes.White;
+        _disconnect.SetResourceReference(Control.BackgroundProperty, "Accent");
+        _disconnect.SetResourceReference(Control.ForegroundProperty, "OnAccent");
         var frame = new FrameworkElementFactory(typeof(Border));
         frame.Name = "Frame"; frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
         frame.SetValue(Border.PaddingProperty, new Thickness(12, 6, 12, 6));
@@ -53,8 +60,14 @@ internal sealed class SessionNoticeWindow : Window
         focus.Setters.Add(new Setter(Border.BorderThicknessProperty, new Thickness(2), "Frame"));
         template.Triggers.Add(focus); _disconnect.Template = template;
         Grid.SetColumn(_disconnect, 1); row.Children.Add(_disconnect);
-        Content = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(16, 12, 16, 12),
-            Background = new SolidColorBrush(Color.FromRgb(26, 33, 46)), BorderBrush = new SolidColorBrush(Color.FromRgb(76, 137, 248)), BorderThickness = new Thickness(1), Child = row };
+        var notice = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 12, 16, 12),
+            BorderThickness = new Thickness(1), Child = row };
+        bool animate = AppMotion.IsEnabled(_reduced);
+        // Keep a solid backing behind the text; the transparent notice can appear over any desktop.
+        notice.SetResourceReference(Border.BackgroundProperty, animate ? "NoticeSurface" : "Surface");
+        notice.SetResourceReference(Border.BorderBrushProperty, animate ? "GlassEdge" : "BorderDefault");
+        Content = notice;
+        IsVisibleChanged += (_, args) => { if (args.NewValue is true) AppMotion.AnimateEntry(notice, _reduced, 0, 12); };
         SourceInitialized += (_, _) =>
         {
             var handle = new WindowInteropHelper(this).Handle;

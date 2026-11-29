@@ -14,6 +14,26 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28, application=android.app.Application.class)
 public class HubSessionDiagnosticsTest {
+    @Test public void failuresSurviveReconnectAndHistoryRemainsBounded() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        new HubStore(context).put("invitation", "private-binding-fixture");
+        for (int i = 0; i < 7; i++) {
+            HubSessionDiagnostics.begin(context, "remote", "lan");
+            String id = HubSessionDiagnostics.traceId(context);
+            assertTrue(HubSessionDiagnostics.terminated(context, id, -1, 10000 + i, 800, 2));
+            assertFalse(HubSessionDiagnostics.terminated(context, id, -1, 11000, 900, 3));
+        }
+        HubSessionDiagnostics.begin(context, "remote", "lan");
+        assertFalse(HubSessionDiagnostics.terminated(context, "old-video", -1, 100, -1, 0));
+        JSONObject exported = new JSONObject(HubSessionDiagnostics.export(context));
+        assertFalse(exported.has("termination"));
+        org.json.JSONArray history = exported.getJSONArray("recentFailures");
+        assertEquals(5, history.length());
+        assertEquals(10002, history.getJSONObject(0).getInt("elapsedMs"));
+        assertEquals(2, history.getJSONObject(4).getInt("heartbeatFailures"));
+        assertFalse(exported.toString().contains("private-binding-fixture"));
+    }
+
     private static String metric(JSONObject performance,String label) throws Exception {
         org.json.JSONArray rows=performance.getJSONArray("rows");
         for(int i=0;i<rows.length();i++)if(label.equals(rows.getJSONObject(i).getString("label")))return rows.getJSONObject(i).getString("value");

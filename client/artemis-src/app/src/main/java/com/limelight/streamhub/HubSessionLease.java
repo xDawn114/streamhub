@@ -27,6 +27,8 @@ public final class HubSessionLease {
     private final ConcurrentHashMap<String, Long> mediaStageStarts = new ConcurrentHashMap<>();
     private volatile HubControlClient control;
     private volatile boolean userExit;
+    private volatile long lastHeartbeatAt;
+    private volatile int heartbeatFailures;
     public void userExit(){userExit=true;}
     private boolean lockConfigured, lockSupported, hostManagedPolicy;
     private volatile boolean remoteBackendRelease;
@@ -87,6 +89,8 @@ public final class HubSessionLease {
         if (closed.get()) return;
         try {
             client().requestHeartbeat(body());
+            lastHeartbeatAt = SystemClock.elapsedRealtime();
+            heartbeatFailures = 0;
             if(lockSupported && !hostManagedPolicy && "remote".equals(mode) && !lockConfigured && timing.mediaConnected()) {
                 boolean enabled=context.getSharedPreferences("streamhub_controls",Context.MODE_PRIVATE).getBoolean("lock_on_exit",false);
                 client().request("session/desktop",new JSONObject().put("leaseId",leaseId).put("clientId",store.clientId())
@@ -97,7 +101,17 @@ public final class HubSessionLease {
                 try { reporter.execute(() -> { try { reportConnected(); } finally { reportPending.set(false); } }); }
                 catch (java.util.concurrent.RejectedExecutionException ignored) { reportPending.set(false); }
             }
-        } catch (Exception ignored) { }
+        } catch (Exception error) {
+            heartbeatFailures++;
+            if (heartbeatFailures == 1 || heartbeatFailures % 10 == 0)
+                android.util.Log.w("HubConnection", "heartbeat failures=" + heartbeatFailures +
+                        " type=" + error.getClass().getSimpleName());
+        }
+    }
+    public void terminated(HubStartupTrace source, int errorCode) {
+        if (source != null && source == startupTrace && !closed.get())
+            source.terminated(errorCode, lastHeartbeatAt == 0 ? -1 :
+                    Math.max(0, SystemClock.elapsedRealtime() - lastHeartbeatAt), heartbeatFailures);
     }
     public void connected() {
         if (closed.get()) return;

@@ -13,7 +13,7 @@ public partial class MainWindow
 {
     private sealed record UiPreferences(string Theme = "system", bool ReduceMotion = false, int TabletOrientation = 0, int TabletLink = 0,
         double? WindowLeft = null, double? WindowTop = null, double? WindowWidth = null, double? WindowHeight = null,
-        bool WindowMaximized = false);
+        bool WindowMaximized = false, AuroraAppearance? Optics = null);
     private UiPreferences _uiPreferences = new();
     private bool _themeEventsAttached, _loadingAppearance = true;
     private bool _preferencesFileExistsOnStart, _restoringWindowGeometry;
@@ -30,6 +30,7 @@ public partial class MainWindow
         ReduceMotionCheck.IsChecked = _uiPreferences.ReduceMotion;
         OrientationBox.SelectedIndex = Math.Clamp(_uiPreferences.TabletOrientation,0,4);
         RequestLinkBox.SelectedIndex = Math.Clamp(_uiPreferences.TabletLink,0,2);
+        LoadOpticsControls();
         _loadingAppearance = false;
         if (firstLaunch)
         {
@@ -47,6 +48,7 @@ public partial class MainWindow
     private void ThemeWindow_Closed(object? sender, EventArgs e)
     {
         _windowGeometrySaveTimer.Stop();
+        FlushOptics();
         if (!_themeEventsAttached) return;
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _themeEventsAttached = false;
@@ -187,24 +189,18 @@ public partial class MainWindow
     private void Pages_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ReferenceEquals(e.Source, Pages) || !IsLoaded) return;
+        Aurora.NoteActivity();
+        MoveSidebarIndicator(true);
         CloseTransientPopovers();
         if (Pages.SelectedItem == FilesPage) _ = RunAction(RefreshFilesAsync);
-        ResetPageTransition();
-        if (_uiPreferences.ReduceMotion || !SystemParameters.ClientAreaAnimation || !SystemParameters.MenuAnimation) return;
-        if (Pages.Template.FindName("PageViewport", Pages) is not FrameworkElement viewport) return;
-        // A new selection cancels the previous animation; input is never delayed.
-        var easing = AppMotion.EaseOut();
-        viewport.BeginAnimation(OpacityProperty, new DoubleAnimation(0.78, 1, AppMotion.Page)
-            { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
-        if (viewport.RenderTransform is TranslateTransform offset)
-            offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(5, 0, AppMotion.Page)
-                { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
+        AnimateSelectedContent(Pages, e, false);
     }
 
     private void ResetPageTransition()
     {
-        if (Pages?.Template?.FindName("PageViewport", Pages) is not FrameworkElement viewport) return;
+        if (Pages?.Template?.FindName("PART_SelectedContentHost", Pages) is not FrameworkElement viewport) return;
         viewport.BeginAnimation(OpacityProperty, null);
+        if (VisualTreeHelper.GetParent(viewport) is Grid layer && layer.Children.Count > 1) layer.Children.RemoveAt(1);
         // Transforms from a ControlTemplate may be frozen; use an instance owned by this viewport.
         viewport.RenderTransform = new TranslateTransform();
     }
@@ -212,25 +208,37 @@ public partial class MainWindow
     private void SettingsCategories_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ReferenceEquals(e.Source, SettingsCategories) || !IsLoaded) return;
-        if (SettingsCategories.Template.FindName("PART_SelectedContentHost", SettingsCategories) is not FrameworkElement content) return;
-        content.BeginAnimation(OpacityProperty, null);
-        content.RenderTransform = new TranslateTransform();
-        if (!AppMotion.IsEnabled(_uiPreferences.ReduceMotion)) return;
-        content.Opacity = 0.92;
-        if (content.RenderTransform is TranslateTransform offset)
+        Aurora.NoteActivity();
+        AnimateSelectedContent(SettingsCategories, e, true);
+        RefreshSettingsAutomation();
+    }
+
+    private bool _settingsAutomationPending;
+    private void RefreshSettingsAutomation()
+    {
+        if (_settingsAutomationPending || System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(SettingsCategories) is not { } peer) return;
+        _settingsAutomationPending = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
         {
-            offset.X = 0;
-            offset.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(28, 0, AppMotion.Subpage)
-            {
-                EasingFunction = AppMotion.EaseOut(),
-                FillBehavior = FillBehavior.Stop
-            });
+            _settingsAutomationPending = false;
+            // WPF keeps selected content under the TabItem peer, not the TabControl peer.
+            foreach (var tab in peer.GetChildren() ?? []) Refresh(tab);
+        }));
+
+        static void Refresh(System.Windows.Automation.Peers.AutomationPeer node)
+        {
+            node.ResetChildrenCache();
+            foreach (var child in node.GetChildren() ?? []) Refresh(child);
         }
-        content.BeginAnimation(OpacityProperty, new DoubleAnimation(0.92, 1, AppMotion.Subpage)
-        {
-            EasingFunction = AppMotion.EaseOut(),
-            FillBehavior = FillBehavior.Stop
-        });
+    }
+
+    private void AnimateSelectedContent(System.Windows.Controls.TabControl tabs, SelectionChangedEventArgs e, bool category)
+    {
+        if (tabs.Template?.FindName("PART_SelectedContentHost", tabs) is not ContentPresenter presenter) return;
+        var oldTab = e.RemovedItems.Count > 0 ? e.RemovedItems[0] as TabItem : null;
+        int direction = oldTab is null || tabs.Items.IndexOf(oldTab) < tabs.SelectedIndex ? 1 : -1;
+        AppMotion.SwitchContent(presenter, oldTab?.Content as FrameworkElement, _uiPreferences.ReduceMotion,
+            category ? 24 * direction : 0, category ? 0 : 8 * direction);
     }
 
     private void Expander_Expanded(object sender, RoutedEventArgs e)
@@ -247,21 +255,14 @@ public partial class MainWindow
 
     private void ApplyDesktopTheme()
     {
-        bool light = _uiPreferences.Theme != "dark";
-        ScrollActivity.SetReduceMotion(this, _uiPreferences.ReduceMotion || !SystemParameters.ClientAreaAnimation);
-        if (_uiPreferences.Theme == "system")
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-                light = key?.GetValue("AppsUseLightTheme") is not int value || value != 0;
-            }
-            catch (System.Security.SecurityException) { }
-            catch (UnauthorizedAccessException) { }
-        }
-
-        string resourceName = SystemParameters.HighContrast ? "Theme.HighContrast.xaml" :
-            light ? "Theme.Light.xaml" : "Theme.Dark.xaml";
+        bool reduced = !AppMotion.IsEnabled(_uiPreferences.ReduceMotion);
+        ScrollActivity.SetReduceMotion(this, reduced);
+        var optics = (_uiPreferences.Optics ?? new()).Normalize();
+        Aurora.Visibility = reduced || !optics.Enabled ? Visibility.Collapsed : Visibility.Visible;
+        Aurora.Configure(optics);
+        if (reduced) ResetPageTransition();
+        UpdateAurora();
+        string resourceName = DesktopThemeResource(_uiPreferences.Theme);
         var dictionaries = Resources.MergedDictionaries;
         int current = -1;
         for (int i = 0; i < dictionaries.Count; i++)
@@ -272,13 +273,57 @@ public partial class MainWindow
                 !source.EndsWith("Theme.Dark.xaml", StringComparison.OrdinalIgnoreCase) &&
                 !source.EndsWith("Theme.HighContrast.xaml", StringComparison.OrdinalIgnoreCase)) continue;
             current = i;
-            if (source.EndsWith(resourceName, StringComparison.OrdinalIgnoreCase)) return;
+            if (source.EndsWith(resourceName, StringComparison.OrdinalIgnoreCase))
+            {
+                ApplyMist(dictionaries[i], optics, reduced);
+                return;
+            }
             break;
         }
-        var replacement = new ResourceDictionary { Source = new Uri(
-            $"/{typeof(MainWindow).Assembly.GetName().Name};component/{resourceName}", UriKind.Relative) };
+        var replacement = ThemeDictionary(resourceName);
         if (current >= 0) dictionaries[current] = replacement;
         else dictionaries.Insert(0, replacement);
+        ApplyMist(replacement, optics, reduced);
+        OpticsPreview?.Configure(optics, ((System.Windows.Media.SolidColorBrush)FindResource("Canvas")).Color);
         if (IsLoaded && Pages is not null) AppMotion.AnimateThemeSurface(Pages, _uiPreferences.ReduceMotion);
+    }
+
+    internal static string DesktopThemeResource(string theme)
+    {
+        if (SystemParameters.HighContrast) return "Theme.HighContrast.xaml";
+        bool light = theme != "dark";
+        if (theme == "system")
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+                light = key?.GetValue("AppsUseLightTheme") is not int value || value != 0;
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        return light ? "Theme.Light.xaml" : "Theme.Dark.xaml";
+    }
+
+    internal static ResourceDictionary ThemeDictionary(string resourceName) => new() { Source = new Uri(
+        $"/{typeof(MainWindow).Assembly.GetName().Name};component/{resourceName}", UriKind.Relative) };
+
+    internal static (string Theme, bool Reduced) ReadNoticeAppearance()
+    {
+        try
+        {
+            var preferences = JsonSerializer.Deserialize<UiPreferences>(File.ReadAllText(DefaultUiPreferencesPath));
+            if (preferences is not null) return (preferences.Theme, preferences.ReduceMotion);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        return ("system", false);
+    }
+
+    private void UpdateAurora()
+    {
+        bool idle = _status is { } state && !state.Remote.Streaming && !state.Remote.BackendBusy &&
+            !state.Tablet.Streaming && !state.Tablet.BackendBusy && state.Assistance?.State != "active";
+        Aurora.SetMotionAllowed(idle && AppMotion.IsEnabled(_uiPreferences.ReduceMotion));
     }
 }

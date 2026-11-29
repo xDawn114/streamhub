@@ -89,6 +89,7 @@ public partial class MainWindow : Window
         {
             var result = await _runtime.GetStatusAsync(_closing.Token);
             _status = result.Success ? result.Status : null;
+            UpdateAurora();
             await InitializeAssistanceAsync();
             RefreshPowerSettings();
             RefreshHostPolicySettings(_status?.HostPolicy);
@@ -357,7 +358,9 @@ public partial class MainWindow : Window
     {
         bool loggedIn = _transportConfig?.Transport.UsesAccount == true && _network?.LoggedIn == true &&
             _network.State == "Running";
-        NetworkLoginButton.Content = _networkLoginInProgress ? "正在登录…" : loggedIn ? "已登录" : "登录账号";
+        NetworkLoginButton.Content = _networkLoginInProgress ? "正在连接…" : loggedIn ? "已登录" :
+            _status?.Network.Running != true ? "启用异地连接" : _network?.LoggedIn == true ? "重新连接" : "登录账号";
+        NetworkLoginButton.Visibility = loggedIn && !_networkLoginInProgress ? Visibility.Collapsed : Visibility.Visible;
         NetworkLoginButton.IsEnabled = !_networkLoginInProgress && !loggedIn && _transportConfig?.Transport.UsesAccount == true;
     }
     private bool SetLoginUrl(string url)
@@ -367,7 +370,8 @@ public partial class MainWindow : Window
         var safe = HubTransports.AuthorizationUrl(_transportConfig, url);
         if (safe.Length == 0) return false;
         LoginUrlBox.Text = safe;
-        LoginUrlBox.Visibility = CopyLoginButton.Visibility = LoginBrowserHint.Visibility = Visibility.Visible;
+        AppMotion.SetRevealed(LoginUrlBox, true);
+        CopyLoginButton.Visibility = LoginBrowserHint.Visibility = Visibility.Visible;
         return true;
     }
     private void CopyLogin_Click(object sender, RoutedEventArgs e) => CopyText(LoginUrlBox.Text, "授权地址已复制，可在浏览器完成授权。");

@@ -15,7 +15,8 @@ internal static class Program
 {
     [STAThread] static void Main(string[] args)
     {
-        string root = Path.GetFullPath(args.Single()); Directory.CreateDirectory(root);
+        string root = Path.GetFullPath(args[0]); Directory.CreateDirectory(root);
+        bool touchProbe = args.Contains("--touch-probe");
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var checks = new List<string>();
         void Check(bool passed, string label) { if (!passed) throw new Exception(label); checks.Add(label); }
@@ -42,15 +43,17 @@ internal static class Program
             {
                 var pages=(TabControl)window.FindName("Pages"); pages.SelectedItem=window.FindName("SettingsPage");
                 var categories=(TabControl)window.FindName("SettingsCategories");
-                Check(categories.Items.Count==6,"six distinct settings categories");
+                Check(AppContext.TryGetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport",out bool pointerSupport) && pointerSupport,"pointer touch stack enabled before WPF startup");
+                Check(categories.Items.Count==7,"seven distinct settings categories");
                 foreach (int theme in new[]{1,2})
                 {
                     ((ComboBox)window.FindName("ThemeChoice")).SelectedIndex=theme;
-                    foreach(int category in Enumerable.Range(0,6))
+                    foreach(int category in Enumerable.Range(0,categories.Items.Count))
                     {
                         categories.SelectedIndex=category; window.UpdateLayout(); Pump();
                         var item=(TabItem)categories.SelectedItem;
                         var viewer=(ScrollViewer)item.Content; viewer.ScrollToTop(); window.UpdateLayout();
+                        Check(viewer.PanningMode==PanningMode.VerticalOnly,"settings content accepts vertical touch panning");
                         Check(item.ActualWidth>30 && item.ActualWidth<240,"category header has intrinsic width");
                         Check(viewer.ActualWidth>500 && viewer.ActualWidth<window.ActualWidth,"settings page fits minimum desktop width");
                         foreach(var button in Descendants<Button>(viewer))
@@ -65,7 +68,7 @@ internal static class Program
                 categories.SelectedIndex=0;
                 typeof(MainWindow).GetMethod("OpenFileAccessSettings_Click",BindingFlags.Instance|BindingFlags.NonPublic)!
                     .Invoke(window,[window,new RoutedEventArgs()]); window.UpdateLayout();Pump();
-                Check(((Grid)window.FindName("DevicePermissionsDialog")).Visibility==Visibility.Visible && ((Expander)window.FindName("FileAccessDetails")).IsExpanded,"file settings shortcut opens device permission dialog");
+                Check(((Grid)window.FindName("DevicePermissionsDialog")).Visibility==Visibility.Visible && ((StackPanel)window.FindName("FileAccessDetails")).IsVisible,"file settings shortcut opens device permission dialog");
                 Check(((TextBlock)window.FindName("ReceiveDirectoryText")).Text=="请选择电脑接收文件夹","receive-directory entry follows file state");
 
                 // Real bubbling event: the child handles MouseMove, the viewer must still receive it.
@@ -85,13 +88,13 @@ internal static class Program
                 Pump(1300);Check(bar.Opacity==1 && ScrollActivity.GetPointerNear(viewerFixture),"hover survives idle timer");
 
                 // Switch actual, loaded WPF tabs; do not fabricate a Loaded notification.
-                categories.SelectedIndex=1; window.UpdateLayout();Pump();
+                categories.SelectedItem=window.FindName("SecuritySettingsCategory"); window.UpdateLayout();Pump();
                 var securityViewer=(ScrollViewer)((TabItem)categories.SelectedItem).Content;
                 int loaded=0,unloaded=0;securityViewer.Loaded+=(_,_)=>loaded++;securityViewer.Unloaded+=(_,_)=>unloaded++;
                 securityViewer.SetValue(ScrollActivity.PointerNearProperty,true);
                 categories.SelectedIndex=0;window.UpdateLayout();Pump();
                 Check(!ScrollActivity.GetPointerNear(securityViewer),"actual tab unload clears stale hover");
-                categories.SelectedIndex=1;window.UpdateLayout();Pump();
+                categories.SelectedItem=window.FindName("SecuritySettingsCategory");window.UpdateLayout();Pump();
                 var pointer=Mouse.GetPosition(securityViewer);
                 bool inside=pointer.X>=0 && pointer.Y>=0 && pointer.X<=securityViewer.ActualWidth && pointer.Y<=securityViewer.ActualHeight;
                 bool expected=inside && (securityViewer.ComputedVerticalScrollBarVisibility==Visibility.Visible && pointer.X>=securityViewer.ActualWidth-24 || securityViewer.ComputedHorizontalScrollBarVisibility==Visibility.Visible && pointer.Y>=securityViewer.ActualHeight-24);
@@ -115,7 +118,27 @@ internal static class Program
             }
             catch(Exception ex)
             { File.WriteAllText(Path.Combine(root,"result.json"),JsonSerializer.Serialize(new{passed=false,error=ex.ToString()}));Console.Error.WriteLine(ex);Environment.ExitCode=1; }
-            finally { window.DisposeWindow(); app.Shutdown(); }
+            finally
+            {
+                if (touchProbe && Environment.ExitCode == 0)
+                {
+                    ((Grid)window.FindName("DevicePermissionsDialog")).Visibility=Visibility.Collapsed;
+                    ((TabControl)window.FindName("SettingsCategories")).SelectedIndex=0;
+                    window.Title="iControl - Touch Regression";
+                    window.Left=120;window.Top=80;window.ShowInTaskbar=true;
+                    window.UpdateLayout();
+                    var viewer=(ScrollViewer)((TabItem)((TabControl)window.FindName("SettingsCategories")).SelectedItem).Content;
+                    viewer.ScrollToTop();
+                    window.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((_,e)=>Console.WriteLine($"TOUCH_SCROLL offset={e.VerticalOffset:F1} change={e.VerticalChange:F1}")));
+                    window.PreviewTouchDown+=(_,_)=>Console.WriteLine("TOUCH_DOWN");
+                    window.PreviewKeyDown+=(_,e)=>{if(e.Key==Key.F9)app.Shutdown();};
+                    window.Closed+=(_,_)=>{window.DisposeWindow();app.Shutdown();};
+                    var timeout=new DispatcherTimer{Interval=TimeSpan.FromMinutes(5)};
+                    timeout.Tick+=(_,_)=>{timeout.Stop();app.Shutdown();};timeout.Start();
+                    Console.WriteLine("TOUCH_PROBE_READY");
+                }
+                else { window.DisposeWindow(); app.Shutdown(); }
+            }
         }));
         window.Show(); app.Run();
     }

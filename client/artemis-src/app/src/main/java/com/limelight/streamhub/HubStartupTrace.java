@@ -47,4 +47,8 @@ public final class HubStartupTrace {
     public void firstFrame() {
         if (HubSessionDiagnostics.phase(context, id, "first-frame", elapsed())) event("first-frame-rendered");
     }
+
+    public void terminated(int errorCode, long heartbeatAgeMs, int heartbeatFailures) {
+        HubSessionDiagnostics.terminated(context, id, errorCode, elapsed(), heartbeatAgeMs, heartbeatFailures);
+    }
 }

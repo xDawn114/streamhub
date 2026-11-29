@@ -8,10 +8,15 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Switch;
+import androidx.dynamicanimation.animation.FloatValueHolder;
+import androidx.dynamicanimation.animation.SpringAnimation;
 
 /** Native switch interaction/accessibility, with one bounded drawing for track and thumb. */
 final class HubSwitch extends Switch {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final FloatValueHolder position = new FloatValueHolder();
+    private SpringAnimation thumbMotion;
+    private boolean lastChecked;
 
     private final boolean streaming;
     HubSwitch(Context context) { this(context,false); }
@@ -26,6 +31,30 @@ final class HubSwitch extends Switch {
         setThumbTintList(null); setTrackTintList(null);
         setShowText(false); setSplitTrack(false); setSwitchMinWidth(dp(52));
         setSwitchPadding(dp(12)); setGravity(Gravity.CENTER_VERTICAL);
+        lastChecked = isChecked(); position.setValue(lastChecked ? 1f : 0f);
+    }
+
+    @Override protected void drawableStateChanged() {
+        super.drawableStateChanged();
+        if (position == null || lastChecked == isChecked()) return;
+        lastChecked = isChecked();
+        float target = lastChecked ? 1f : 0f;
+        if (thumbMotion != null) thumbMotion.cancel();
+        if (!isShown() || !isAttachedToWindow() || HubMotion.reduced(getContext())) {
+            position.setValue(target);
+            return;
+        }
+        thumbMotion = new SpringAnimation(position);
+        thumbMotion.setSpring(HubMotion.force(target, 650f));
+        thumbMotion.setMinimumVisibleChange(0.005f);
+        thumbMotion.addUpdateListener((animation, value, velocity) -> invalidate());
+        thumbMotion.start();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (thumbMotion != null) thumbMotion.cancel();
+        position.setValue(isChecked() ? 1f : 0f);
+        super.onDetachedFromWindow();
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -44,7 +73,9 @@ final class HubSwitch extends Switch {
             paint.setStyle(Paint.Style.FILL);
         }
         paint.setColor(isEnabled() ? Color.WHITE : streaming?Color.LTGRAY:HubTheme.muted(getContext()));
-        float center = left + dp(isChecked() != rtl ? 38 : 14);
+        float progress = HubMotion.reduced(getContext()) ? (isChecked() ? 1f : 0f) : position.getValue();
+        progress = Math.max(0f, Math.min(1f, progress));
+        float center = left + dp(14) + dp(24) * (rtl ? 1f - progress : progress);
         canvas.drawCircle(center, top + dp(14), dp(10), paint);
     }
 

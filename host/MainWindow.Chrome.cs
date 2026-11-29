@@ -16,11 +16,12 @@ public partial class MainWindow
         if (WindowSurface is null) return;
         bool rounded = WindowState == WindowState.Normal;
         var chrome = WindowChrome.GetWindowChrome(this);
-        if (chrome is not null) chrome.CornerRadius = new CornerRadius(rounded ? 10 : 0);
+        const int radius = 8;
+        if (chrome is not null) chrome.CornerRadius = new CornerRadius(rounded ? radius : 0);
         // The close-button hover reaches the top/right edge, then follows the
         // same client-surface corner as the restored window.
         WindowSurface.Clip = rounded ? new RectangleGeometry(
-            new Rect(0, 0, WindowSurface.ActualWidth, WindowSurface.ActualHeight), 10, 10) : null;
+            new Rect(0, 0, WindowSurface.ActualWidth, WindowSurface.ActualHeight), radius, radius) : null;
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
         {
             int preference = rounded ? 2 : 1; // DWMWCP_ROUND / DWMWCP_DONOTROUND

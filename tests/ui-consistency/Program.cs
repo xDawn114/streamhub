@@ -79,7 +79,7 @@ internal static class Program
             try
             {
                 N<TabControl>("Pages").SelectedItem = N<TabItem>("SettingsPage");
-                var tabs = N<TabControl>("SettingsCategories"); tabs.SelectedIndex = 1;
+                var tabs = N<TabControl>("SettingsCategories"); tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(t => Equals(t.Header, "安全与权限"));
                 await Invoke("ReadHostPolicySettingsAsync");
                 var toggle = F<CheckBox>("_hostPolicyLock");
                 toggle.IsChecked = true; toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));

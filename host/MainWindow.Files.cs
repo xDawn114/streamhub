@@ -33,7 +33,9 @@ public partial class MainWindow
         var roots = _fileSnapshot.Settings.BrowseRoots ??
             (string.IsNullOrEmpty(_fileSnapshot.Settings.ReceiveDirectory) ? [] :
                 new BrowseRoot[] { new("legacy", "接收文件夹", _fileSnapshot.Settings.ReceiveDirectory, "") });
-        BrowseRootList.ItemsSource = roots.Select(x => new { x.Id, Label = x.Name + " · " + x.Path }).ToArray();
+        BrowseRootList.ItemsSource = roots.Select(x => new { x.Id, Label = string.Equals(
+            x.Name.TrimEnd('\\', '/'), x.Path.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)
+            ? x.Path : x.Name + " · " + x.Path }).ToArray();
         BrowseRootList.SelectedValue = selectedRoot;
         BrowseFilesCheck.IsChecked = _fileSnapshot.Settings.BrowseEnabled;
         BrowseFilesCheck.IsEnabled = _fileSnapshot.Settings.Enabled;

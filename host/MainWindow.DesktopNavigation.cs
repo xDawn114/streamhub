@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using StreamHub.Host.Runtime;
 using Button = System.Windows.Controls.Button;
@@ -12,6 +13,32 @@ namespace StreamHub.Host;
 
 public partial class MainWindow
 {
+    private void SidebarNavigation_SizeChanged(object sender, SizeChangedEventArgs e) => MoveSidebarIndicator(false);
+
+    private void MoveSidebarIndicator(bool animate)
+    {
+        if (SidebarIndicator is null || SidebarNavigation is null) return;
+        var selected = Pages.SelectedItem == SettingsPage ? SettingsNavigation :
+            Pages.SelectedItem == FilesPage ? FilesNavigation : Pages.SelectedItem == HomePage ? HomeNavigation : null;
+        if (selected is null || selected.ActualHeight <= 0)
+        {
+            SidebarIndicator.Visibility = Visibility.Hidden;
+            return;
+        }
+        double destination = selected.TranslatePoint(new Point(0, selected.ActualHeight / 2), SidebarNavigation).Y - 10;
+        double previous = SidebarIndicator.RenderTransform is TransformGroup group && group.Children[1] is TranslateTransform prior
+            ? prior.Y : destination;
+        var stretch = new ScaleTransform();
+        var position = new TranslateTransform(0, destination);
+        bool slide = animate && MotionState.CanAnimate(SidebarIndicator) && Math.Abs(previous - destination) > 1;
+        SidebarIndicator.RenderTransformOrigin = new Point(0.5, 0.5);
+        SidebarIndicator.RenderTransform = new TransformGroup { Children = new TransformCollection { stretch, position } };
+        SidebarIndicator.Visibility = Visibility.Visible;
+        if (!slide) return;
+        position.BeginAnimation(TranslateTransform.YProperty, AppMotion.Transition(previous, destination, AppMotion.Panel));
+        stretch.BeginAnimation(ScaleTransform.ScaleYProperty, AppMotion.Transition(1.28, 1, AppMotion.Panel));
+    }
+
     private void CloseTransientPopovers()
     {
         if (DeviceDetailsPopover is null) return;
@@ -38,7 +65,6 @@ public partial class MainWindow
     private void AssistanceNetwork_Click(object sender, RoutedEventArgs args)
     {
         OpenAccount_Click(sender, args);
-        NetworkSetupExpander.IsExpanded = true;
         NetworkStateText.BringIntoView();
     }
     private async void OpenDevices_Click(object sender, RoutedEventArgs args) => await OpenBindingAsync();
@@ -50,11 +76,23 @@ public partial class MainWindow
     }
     private void OpenHeaderMenu_Click(object sender, RoutedEventArgs args) => OpenMenu((Button)sender);
     private void OpenBindingMenu_Click(object sender, RoutedEventArgs args) => OpenMenu((Button)sender);
+    private void ChoicePopup_Opened(object? sender, EventArgs args)
+    {
+        if (sender is Popup { Child: FrameworkElement content } popup)
+        {
+            Aurora.NoteActivity();
+            ScrollActivity.SetReduceMotion(content, !AppMotion.IsEnabled(_uiPreferences.ReduceMotion));
+            AppMotion.AnimatePopup(popup, content, _uiPreferences.ReduceMotion);
+        }
+    }
+
     private void TransientPopover_Opened(object? sender, EventArgs args)
     {
-        if (sender is Popup { Child: UIElement content })
+        if (sender is Popup { Child: FrameworkElement content } popup)
         {
-            if (content is FrameworkElement element) AppMotion.AnimatePopup(element, _uiPreferences.ReduceMotion);
+            Aurora.NoteActivity();
+            ScrollActivity.SetReduceMotion(content, !AppMotion.IsEnabled(_uiPreferences.ReduceMotion));
+            AppMotion.AnimatePopup(popup, content, _uiPreferences.ReduceMotion);
             FocusInput.SetKeyboardMode(content, FocusInput.GetKeyboardMode(this));
             if (!content.MoveFocus(new TraversalRequest(FocusNavigationDirection.First))) content.Focus();
         }
@@ -93,7 +131,7 @@ public partial class MainWindow
     }
     private void OpenLegacyPairing_Click(object sender, RoutedEventArgs args)
     {
-        BindingDialog.Visibility = Visibility.Visible; BindingAdvanced.IsExpanded = true; LegacyPairingDetails.IsExpanded = true;
+        AppMotion.SetModalOpen(BindingDialog, true, _uiPreferences.ReduceMotion); LegacyPairingDetails.IsExpanded = true;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => LegacyPairingDetails.BringIntoView()));
     }
 
@@ -114,7 +152,6 @@ public partial class MainWindow
             var device = _controlDeviceList?.Devices.FirstOrDefault(d => d.Id == id);
             if (device is not null) FileDeviceBox.SelectedValue = device.ClientId;
         }
-        FileAccessDetails.IsExpanded = true;
 
     }
 }

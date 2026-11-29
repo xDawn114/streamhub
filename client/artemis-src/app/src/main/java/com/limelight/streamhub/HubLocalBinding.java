@@ -120,5 +120,17 @@ public final class HubLocalBinding {
             new Thread(this::cancelTransport, "Hub-Binding-Cancel").start();
         } else cancelTransport();
     }
+    static IOException connectionError(IOException error) {
+        // Keep identity and server replies intact; only translate transport failures.
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof javax.net.ssl.SSLException || cause instanceof CertificateException) return error;
+        }
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.net.SocketTimeoutException || cause instanceof java.net.ConnectException ||
+                    cause instanceof java.net.NoRouteToHostException || cause instanceof java.net.UnknownHostException)
+                return new IOException("连接电脑超时，请连接同一局域网或开启 USB 网络共享，并填写电脑对应网络的 IPv4。", error);
+        }
+        return error;
+    }
     private void cancelTransport(){client.dispatcher().cancelAll();client.connectionPool().evictAll();}
 }

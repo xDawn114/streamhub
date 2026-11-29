@@ -30,7 +30,14 @@ public partial class MainWindow
             _bindingSnapshot = snapshot;
             RenderBindingCountdown();
             var addresses = BindingAddresses();
-            BindingAddressText.Text = addresses.Length == 0 ? "暂无局域网 IPv4" : string.Join(Environment.NewLine, addresses);
+            var links = GetLocalLinks().OrderByDescending(link => link.Usb).ToArray();
+            BindingAddressText.Text = addresses.Length == 0 ? "暂无局域网 IPv4" : string.Join(Environment.NewLine,
+                addresses.OrderByDescending(address => links.Any(link => link.Usb && link.Addresses.Contains(address)))
+                    .Select(address =>
+                    {
+                        var link = links.FirstOrDefault(item => item.Addresses.Contains(address));
+                        return $"{(link?.Usb == true ? "USB 共享" : link?.Name ?? "局域网")}：{address}";
+                    }));
             CopyBindingAddressButton.IsEnabled = addresses.Length > 0;
             BindingCodeText.Text = snapshot.Code ?? "生成短码以添加设备";
             BindingCodeText.FontSize = snapshot.Code is null ? 14 : 26;
@@ -38,7 +45,7 @@ public partial class MainWindow
             BindingCodeText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, snapshot.Code is null ? "Muted" : "TextPrimary");
             var request = snapshot.Request;
             if (request?.State == "delivered" && BindingDialog.Visibility == Visibility.Visible)
-            { BindingDialog.Visibility = Visibility.Collapsed; _bindingCountdown.Stop(); _ = ReadControlDevicesAsync(); }
+            { AppMotion.SetModalOpen(BindingDialog, false, _uiPreferences.ReduceMotion); _bindingCountdown.Stop(); _ = ReadControlDevicesAsync(); }
             _bindingRequest = request?.State == "pending" ? request.Id : null;
             bool confirming = request?.State is "pending" or "approved";
             BindingEntryPanel.Visibility = confirming ? Visibility.Collapsed : Visibility.Visible;
@@ -51,11 +58,11 @@ public partial class MainWindow
             BindingRequestText.Text = request?.State switch
             {
                 "pending" => $"{request.Name} 请求绑定",
-                "approved" => "已允许，等待平板保存绑定。",
+                "approved" => "已允许，等待设备保存绑定。",
                 "delivered" => "绑定成功。",
                 "rejected" => "已拒绝该设备。",
                 "expired" => "设备确认已过期，请重新生成短码。",
-                _ => "在平板上填写电脑 IPv4 和六位短码。"
+                _ => "同一局域网或 USB 共享下，填写对应网络的 IPv4 和短码。"
             };
         }
         catch (OperationCanceledException) { }

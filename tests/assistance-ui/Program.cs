@@ -220,8 +220,8 @@ static class Program
                 ((Button)window.FindName("AssistanceNetworkButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(pages.SelectedItem == window.FindName("SettingsPage") &&
                     ((TabControl)window.FindName("SettingsCategories")).SelectedItem == window.FindName("NetworkSettingsCategory") &&
-                    ((Expander)window.FindName("NetworkSetupExpander")).IsExpanded,
-                    "network setup is reachable in one action with connection controls expanded");
+                    ((WrapPanel)window.FindName("NetworkSetupActions")).Visibility == Visibility.Visible,
+                    "network setup is reachable in one action with its connection controls visible");
                 Check(!requests.Any(r => r.Command is "network-takeover" or "network-login"),
                     "opening network settings does not change the network or log in silently");
                 var renderNetwork = typeof(MainWindow).GetMethod("RenderAssistanceNetwork", BindingFlags.NonPublic | BindingFlags.Instance)!;

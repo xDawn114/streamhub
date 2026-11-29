@@ -79,14 +79,13 @@ internal static class Program
                 Pump();
                 N<TabControl>("Pages").SelectedItem = N<TabItem>("SettingsPage");
                 N<TabControl>("SettingsCategories").SelectedItem = N<TabItem>("NetworkSettingsCategory");
-                N<Expander>("NetworkSetupExpander").IsExpanded = false;
                 Pump();
-                Check(N<Button>("NetworkLoginButton").IsVisible, "login remains visible while more operations are collapsed");
+                Check(N<Button>("NetworkLoginButton").IsVisible && N<WrapPanel>("NetworkSetupActions").IsVisible, "login and network actions are directly visible");
 
                 calls.Clear(); Finish(Login());
                 Check(calls.IndexOf("network-start") >= 0 && calls.IndexOf("network-start") < calls.IndexOf("network-login"), "first login starts the component before requesting authorization");
                 Check(confirmations == 0 && !calls.Contains("network-takeover"), "first login without an external network does not request takeover");
-                Check((string)N<Button>("NetworkLoginButton").Content == "已登录", "completed login shows the confirmed state");
+                Check(N<Button>("NetworkLoginButton").Visibility == Visibility.Collapsed, "completed login hides the inactive login action");
 
                 calls.Clear(); Finish(Login(takeover: true));
                 Check(!calls.Contains("network-start") && !calls.Contains("network-takeover") && confirmations == 0, "healthy running component is not restarted or taken over");
@@ -144,9 +143,9 @@ internal static class Program
                 foreach (int theme in new[] { 1, 2 })
                 {
                     N<ComboBox>("ThemeChoice").SelectedIndex = theme;
-                    foreach (string name in new[] { "NetworkSetupExpander", "LoginSettingsSection" })
+                    foreach (string name in new[] { "LoginSettingsSection" })
                     {
-                        N<TabControl>("SettingsCategories").SelectedIndex = name == "NetworkSetupExpander" ? 3 : 1;
+                        N<TabControl>("SettingsCategories").SelectedItem = N<TabControl>("SettingsCategories").Items.OfType<TabItem>().Single(t => Equals(t.Header, "安全与权限"));
                         var expander = N<Expander>(name);
                         expander.IsExpanded = false; Pump(); expander.ApplyTemplate();
                         var toggle = (ToggleButton)expander.Template.FindName("HeaderToggle", expander); toggle.ApplyTemplate();

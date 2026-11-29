@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.view.View;
 import android.widget.Button;
+import android.widget.LinearLayout;
 import androidx.core.graphics.ColorUtils;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -19,6 +20,62 @@ import static org.junit.Assert.*;
 @Config(sdk=34, application=android.app.Application.class, qualifiers="mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class HubThemeControlsTest {
+    @Test public void appearancePreferencesRestoreCustomColorsAndAnchor() {
+        Context context = RuntimeEnvironment.getApplication();
+        try {
+            assertTrue(HubTheme.optics(context).heavy);
+            new HubOptics(false, 0, false, false, 4, 0x123456, 0xabcdef, 0xffffff,
+                    false, .31f, .68f, 0, 0, 0).withAnchor(.73f, .19f).save(context);
+            HubOptics value = HubOptics.read(context);
+            assertFalse(value.enabled);
+            assertFalse(value.reveal);
+            assertFalse(value.heavy);
+            assertFalse(value.shimmer);
+            assertEquals(0, value.flow);
+            assertEquals(0x123456, value.swatch(0));
+            assertEquals(0xabcdef, value.swatch(1));
+            assertEquals(0xffffff, value.swatch(2));
+            assertEquals(.73f, value.anchorX(), .0001f);
+            assertEquals(.19f, value.anchorY(), .0001f);
+            assertEquals(.31f, value.strength, .0001f);
+            assertEquals(.68f, value.speed, .0001f);
+            assertFalse(HubTheme.decorativeMotion(context));
+        } finally {
+            HubOptics.DEFAULT.save(context);
+            assertTrue(HubTheme.optics(context).enabled);
+        }
+    }
+
+    @Test public void cardsKeepTheirStaggerUntilTheAnimationStarts() {
+        Context context = RuntimeEnvironment.getApplication();
+        LinearLayout group = new LinearLayout(context);
+        for (int i = 0; i < 3; i++) {
+            View card = new View(context);
+            card.setBackground(new HubGlass(context, 8));
+            group.addView(card);
+        }
+        HubMotion.cardsIn(group);
+        for (int i = 0; i < 3; i++) assertEquals(i * 25L, group.getChildAt(i).animate().getStartDelay());
+        for (int i = 0; i < 3; i++) group.getChildAt(i).animate().cancel();
+    }
+
+    @Test public void dialogsInstallGlassAndStreamFallbackHidesRawVideoBeforeShow() {
+        Context context = RuntimeEnvironment.getApplication();
+        for (boolean streaming : new boolean[]{false, true}) {
+            android.app.AlertDialog dialog = (streaming ? HubStreamUi.dialog(context) : HubStreamUi.hubDialog(context))
+                    .setTitle("Preview").create();
+            View decor = dialog.getWindow().getDecorView();
+            assertTrue(decor.getBackground() instanceof HubGlass);
+            Bitmap image = Bitmap.createBitmap(180, 120, Bitmap.Config.ARGB_8888);
+            decor.getBackground().setBounds(0, 0, 180, 120);
+            decor.getBackground().draw(new Canvas(image));
+            int alpha = Color.alpha(image.getPixel(90, 85));
+            if (streaming) assertEquals(255, alpha);
+            else assertTrue(alpha > 0 && alpha < 255);
+            image.recycle();
+        }
+    }
+
     @Test public void bothThemesKeepTextAndControlBoundariesReadable() {
         Context context = RuntimeEnvironment.getApplication();
         for (int theme : new int[]{HubTheme.LIGHT, HubTheme.DARK}) {
@@ -33,6 +90,27 @@ public class HubThemeControlsTest {
                 assertEquals(1f, button.getAlpha(), 0f);
                 assertTrue(button.getMinimumHeight() >= 48);
             }
+        }
+    }
+
+    @Test public void saverChangesGlassToAnOpaqueSurface() {
+        Context context = RuntimeEnvironment.getApplication();
+        android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
+        HubGlass glass = new HubGlass(context, 16);
+        glass.setBounds(0, 0, 180, 120);
+        Bitmap image = Bitmap.createBitmap(180, 120, Bitmap.Config.ARGB_8888);
+        try {
+            org.robolectric.Shadows.shadowOf(power).setIsPowerSaveMode(true);
+            glass.draw(new Canvas(image));
+            assertEquals(HubTheme.surface(context), image.getPixel(90, 85));
+
+            org.robolectric.Shadows.shadowOf(power).setIsPowerSaveMode(false);
+            image.eraseColor(Color.TRANSPARENT);
+            glass.draw(new Canvas(image));
+            assertTrue(Color.alpha(image.getPixel(90, 85)) < 255);
+        } finally {
+            org.robolectric.Shadows.shadowOf(power).setIsPowerSaveMode(false);
+            image.recycle();
         }
     }
 

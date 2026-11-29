@@ -2,10 +2,10 @@
 <resources>
     <color name="hub_background">#151517</color>
     <color name="hub_surface">#232324</color>
-    <color name="hub_field">#2C2C2E</color>
+    <color name="hub_field">#293344</color>
     <color name="hub_border">#3D3D41</color>
     <color name="hub_text">#F9FAFB</color>
-    <color name="hub_muted">#ADB2B8</color>
+    <color name="hub_muted">#BEC5CF</color>
     <color name="hub_primary">#2F70E0</color>
     <color name="hub_accent">#7AAAFF</color>
     <color name="hub_selected">#223451</color>
@@ -13,7 +13,7 @@
     <color name="hub_warning">#FBBF24</color>
     <color name="hub_danger">#FF8A8A</color>
     <color name="hub_on_accent">#FFFFFF</color>
-    <color name="hub_control_border">#9297A1</color>
+    <color name="hub_control_border">#8A9BB4</color>
     <color name="hub_hover">#363B44</color>
     <color name="hub_pressed">#414957</color>
     <color name="hub_primary_hover">#2D6CDD</color>

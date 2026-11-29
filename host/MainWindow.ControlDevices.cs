@@ -66,9 +66,8 @@ public partial class MainWindow
         if (scope == device.Scope) return;
         _ = RunAction(async () =>
         {
-            if ((device.Scope & ~scope) != 0 && System.Windows.MessageBox.Show(this,
-                "关闭权限会结束相关连接，继续？", "设备权限", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                MessageBoxResult.No) != MessageBoxResult.Yes) { RenderControlDevice(); return; }
+            if ((device.Scope & ~scope) != 0 && !await ConfirmGlassAsync("设备权限",
+                "关闭权限会结束相关连接，继续？", "关闭权限")) { RenderControlDevice(); return; }
             _savingControlScope = true; _controlScopeVersion++;
             ControlScopePanel.IsEnabled = ControlDeviceBox.IsEnabled = false;
             try
@@ -90,8 +89,8 @@ public partial class MainWindow
     private void RevokeControlDevice_Click(object sender, RoutedEventArgs args) => _ = RunAction(async () =>
     {
         var device = SelectedControlDevice(); if (device is null || device.Revoked) return;
-        if (System.Windows.MessageBox.Show(this, "撤销“" + device.Name + "”的独立凭据与已关联媒体配对，并结束相关连接？恢复使用需在电脑确认后重新绑定。旧版共享绑定需单独关闭。",
-            "撤销设备", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (!await ConfirmGlassAsync("撤销设备", "撤销“" + device.Name + "”的独立凭据与已关联媒体配对，并结束相关连接？恢复使用需在电脑确认后重新绑定。旧版共享绑定需单独关闭。",
+            "撤销设备")) return;
         await CommandAsync(new("control-device-revoke", RequestId:device.Id)); await ReadControlDevicesAsync();
     });
     private void SaveLegacyBinding_Click(object sender, RoutedEventArgs args)
@@ -102,10 +101,10 @@ public partial class MainWindow
         {
         try
         {
-        if (System.Windows.MessageBox.Show(this, allow
+        if (!await ConfirmGlassAsync("旧版兼容策略", allow
                 ? "重新允许使用旧版共享绑定码的设备？这些连接无法按设备识别和单独撤销。"
                 : "关闭旧版共享绑定？尚未用短码重新绑定的手机和平板将无法通过控制接口连接。旧媒体配对需在设备页单独清理，关闭兼容不代表清除了所有历史媒体配对。",
-                "旧版兼容策略", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                allow ? "开启兼容" : "关闭兼容"))
         { await ReadControlDevicesAsync(); return; }
         await CommandAsync(new("control-legacy-policy", LegacyBindingAllowed:allow)); await ReadControlDevicesAsync();
         }

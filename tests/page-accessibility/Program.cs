@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -56,9 +57,9 @@ internal static class Program
                     "Content-only page host has pane semantics instead of phantom tabs");
                 var categoryPeer = peers.Single(p => p.GetAutomationId() == "SettingsCategories");
                 var tabs = categoryPeer.GetChildren()!.Where(p => p.GetAutomationControlType() == AutomationControlType.TabItem).ToArray();
-                Check(tabs.Length == 6 && tabs.All(p => p.IsControlElement() && !string.IsNullOrWhiteSpace(p.GetName())),
-                    "All six settings tabs expose accessible names and control elements");
-                string[] expectedIds = ["ThemeChoice", "PrivacyModeCheck", "", "PublicLanAccessCheck", "OrientationBox", "CheckUpdateButton"];
+                Check(tabs.Length == 7 && tabs.All(p => p.IsControlElement() && !string.IsNullOrWhiteSpace(p.GetName())),
+                    "All seven settings tabs expose accessible names and control elements");
+                string[] expectedIds = ["PreventSleepChoice", "ThemeChoice", "PrivacyModeCheck", "", "PublicLanAccessCheck", "OrientationBox", "CheckUpdateButton"];
                 for (int i = 0; i < tabs.Length; i++)
                 {
                     var selection = (ISelectionItemProvider)tabs[i].GetPattern(PatternInterface.SelectionItem)!;
@@ -67,11 +68,29 @@ internal static class Program
                         $"Settings tab {i} can be selected through its automation pattern");
                     var selectedPeers = Walk(windowPeer).ToArray();
                     if (expectedIds[i].Length > 0)
-                        Check(selectedPeers.Any(p => p.GetAutomationId() == expectedIds[i]),
+                    {
+                        var expected = (FrameworkElement)window.FindName(expectedIds[i]);
+                        string expectedName = AutomationProperties.GetName(expected);
+                        Check(selectedPeers.Any(p => p.GetAutomationId() == expectedIds[i] ||
+                            expectedName.Length > 0 && p.GetName() == expectedName),
                             $"Selected category {i} exposes its actual controls");
-                    if (i != 0)
+                    }
+                    if (i != 1)
                         Check(!selectedPeers.Any(p => p.GetAutomationId() == "ThemeChoice"),
-                            $"Category {i} does not expose stale general-settings content");
+                            $"Category {i} does not expose stale appearance content");
+                    else
+                    {
+                        bool Has(string id) => Walk(windowPeer).Any(p => p.GetAutomationId() == id && p.IsControlElement() && !p.IsOffscreen());
+                        string[] basics = ["ThemeChoice", "ReduceMotionCheck", "OpticsEnabled", "OpticsFlow", "OpticsFrost", "OpticsReveal", "OpticsTune"];
+                        string[] tuning = ["OpticsPalette", "OpticsPrimary", "OpticsSecondary", "OpticsHighlight", "OpticsShimmer", "OpticsLocation", "OpticsPreview", "OpticsIntensity", "OpticsStrength", "OpticsSpeed"];
+                        Check(basics.All(Has), "Appearance exposes all daily controls through the window automation tree");
+                        Check(!tuning.Any(Has), "Default collapsed tuning does not expose hidden controls");
+                        var toggle = (IToggleProvider)selectedPeers.Single(p => p.GetAutomationId() == "OpticsTune").GetPattern(PatternInterface.Toggle)!;
+                        toggle.Toggle(); window.UpdateLayout(); Pump();
+                        Check(tuning.All(Has), $"Opening tuning exposes all of its controls; missing: {string.Join(", ", tuning.Where(id => !Has(id)))}");
+                        toggle.Toggle(); window.UpdateLayout(); Pump();
+                        Check(!tuning.Any(Has), "Closing tuning removes its controls from the automation tree again");
+                    }
                     snapshots.Add(new { category = tabs[i].GetName(), controls = selectedPeers.Select(p =>
                         new { id = p.GetAutomationId(), name = p.GetName(), type = p.GetAutomationControlType().ToString() }).ToArray() });
                 }

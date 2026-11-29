@@ -90,11 +90,11 @@ internal static class Program
                         var frame = (Border)button.Template.FindName("Frame", button);
                         string token = state switch { "Hover" => primary ? "AccentHover" : "ControlHover",
                             "Pressed" => primary ? "AccentPressed" : "ControlPressed", "Disabled" => "DisabledSurface",
-                            _ => primary ? "Accent" : "Surface" };
+                            _ => primary ? "Accent" : "GlassFill" };
                         Check(Same(frame.Background, Color(token)) && frame.Opacity == 1, $"{theme}: {(primary ? "primary" : "secondary")} {state} surface");
                         string textToken = state == "Disabled" ? "DisabledText" : primary ? "OnAccent" : state == "Pressed" ? "ActionPressedText" : "AccentText";
                         Check(Same(button.Foreground, Color(textToken)), $"{theme}: {(primary ? "primary" : "secondary")} {state} text");
-                        if (!primary && state != "Disabled") Check(Same(frame.BorderBrush, Color("AccentText")), $"{theme}: enabled secondary action has a blue outline");
+                        if (!primary && state != "Disabled") Check(Same(frame.BorderBrush, Color("GlassEdge")), $"{theme}: secondary action uses the quiet glass outline");
                         var ring = (Border)button.Template.FindName("FocusRing", button);
                         Check((ring.Visibility == Visibility.Visible) == (state == "Focus"), $"{theme}: {state} focus ring");
                     }
@@ -149,7 +149,8 @@ internal static class Program
                     popupFrame.Measure(new Size(224, double.PositiveInfinity));
                     popupFrame.Arrange(new Rect(new Point(), popupFrame.DesiredSize));
                     popupFrame.UpdateLayout();
-                    var viewer = (ScrollViewer)popupFrame.Child;
+                    var decorator = (System.Windows.Documents.AdornerDecorator)popupFrame.Child;
+                    var viewer = (ScrollViewer)decorator.Child;
                     var viewport = (ScrollContentPresenter)viewer.Template.FindName("PART_ScrollContentPresenter", viewer);
                     var item = (ComboBoxItem)combo.ItemContainerGenerator.ContainerFromIndex(0);
                     item.ApplyTemplate();

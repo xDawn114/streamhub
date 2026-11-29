@@ -2,7 +2,7 @@
 <resources>
     <color name="hub_background">#F4F6F8</color>
     <color name="hub_surface">#FFFFFF</color>
-    <color name="hub_field">#EEF1F4</color>
+    <color name="hub_field">#EFF4FC</color>
     <color name="hub_border">#D8DCE2</color>
     <color name="hub_text">#202124</color>
     <color name="hub_muted">#62666D</color>
@@ -13,7 +13,7 @@
     <color name="hub_warning">#9A4808</color>
     <color name="hub_danger">#C62828</color>
     <color name="hub_on_accent">#FFFFFF</color>
-    <color name="hub_control_border">#737C89</color>
+    <color name="hub_control_border">#65758E</color>
     <color name="hub_hover">#E5EAF2</color>
     <color name="hub_pressed">#D8E2F0</color>
     <color name="hub_primary_hover">#2D6CDD</color>
@@ -23,10 +23,10 @@
     <color name="hub_ripple">#262F70E0</color>
     <color name="hub_background_light">#F4F6F8</color>
     <color name="hub_surface_light">#FFFFFF</color>
-    <color name="hub_field_light">#EEF1F4</color>
+    <color name="hub_field_light">#EFF4FC</color>
     <color name="hub_border_light">#D8DCE2</color>
     <color name="hub_text_light">#202124</color>
-    <color name="hub_muted_light">#62666D</color>
+    <color name="hub_muted_light">#505660</color>
     <color name="hub_primary_light">#2F70E0</color>
     <color name="hub_accent_light">#2865CC</color>
     <color name="hub_selected_light">#EDF3FF</color>
@@ -34,7 +34,7 @@
     <color name="hub_warning_light">#9A4808</color>
     <color name="hub_danger_light">#C62828</color>
     <color name="hub_on_accent_light">#FFFFFF</color>
-    <color name="hub_control_border_light">#737C89</color>
+    <color name="hub_control_border_light">#65758E</color>
     <color name="hub_hover_light">#E5EAF2</color>
     <color name="hub_pressed_light">#D8E2F0</color>
     <color name="hub_primary_hover_light">#2D6CDD</color>
@@ -44,7 +44,7 @@
     <color name="hub_ripple_light">#262F70E0</color>
     <color name="hub_background_dark">#151517</color>
     <color name="hub_surface_dark">#232324</color>
-    <color name="hub_field_dark">#2C2C2E</color>
+    <color name="hub_field_dark">#293344</color>
     <color name="hub_border_dark">#3D3D41</color>
     <color name="hub_text_dark">#F9FAFB</color>
     <color name="hub_muted_dark">#ADB2B8</color>
@@ -55,7 +55,7 @@
     <color name="hub_warning_dark">#FBBF24</color>
     <color name="hub_danger_dark">#FF8A8A</color>
     <color name="hub_on_accent_dark">#FFFFFF</color>
-    <color name="hub_control_border_dark">#9297A1</color>
+    <color name="hub_control_border_dark">#8A9BB4</color>
     <color name="hub_hover_dark">#363B44</color>
     <color name="hub_pressed_dark">#414957</color>
     <color name="hub_primary_hover_dark">#2D6CDD</color>

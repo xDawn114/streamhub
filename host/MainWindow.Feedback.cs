@@ -23,7 +23,13 @@ public partial class MainWindow
         _feedbackTimer.Stop();
         FeedbackText.Text = message;
         FeedbackText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, error ? "DangerText" : "FeedbackTextBrush");
-        FeedbackHost.Visibility = Visibility.Visible;
+        bool entering = FeedbackHost.Visibility != Visibility.Visible || !FeedbackHost.IsHitTestVisible;
+        if (!FeedbackHost.IsHitTestVisible) AppMotion.CancelExit(FeedbackHost);
+        if (entering)
+        {
+            FeedbackHost.Visibility = Visibility.Visible;
+            AppMotion.AnimateEntry(FeedbackHost, _uiPreferences.ReduceMotion, 3, 16);
+        }
         if (remember && (_feedbackEntries.Count == 0 || _feedbackEntries[0].Message != message))
         {
             _feedbackEntries.Insert(0, new(message, DateTimeOffset.Now.ToString("HH:mm:ss")));
@@ -47,7 +53,11 @@ public partial class MainWindow
         }
     }
 
-    private void DismissFeedback() { _feedbackTimer.Stop(); FeedbackHost.Visibility = Visibility.Collapsed; }
+    private void DismissFeedback()
+    {
+        _feedbackTimer.Stop();
+        AppMotion.AnimateExit(FeedbackHost, FeedbackHost, _uiPreferences.ReduceMotion, false);
+    }
     private void DismissFeedback_Click(object sender, RoutedEventArgs args) => DismissFeedback();
     private void OpenFeedbackHistory_Click(object sender, RoutedEventArgs args)
     {

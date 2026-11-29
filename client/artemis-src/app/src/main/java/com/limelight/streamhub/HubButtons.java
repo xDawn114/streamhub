@@ -50,6 +50,8 @@ final class HubButtons {
         button.setStateListAnimator(null);
         button.setMinHeight(dp(context, 48));
         button.setPadding(dp(context, 16), dp(context, 8), dp(context, 16), dp(context, 8));
+        HubMotion.tapFeedback(button);
+        HubEdge.attach(button, 8);
     }
 
     private static Drawable background(Context context, boolean primary, boolean textOnly) {
@@ -64,7 +66,8 @@ final class HubButtons {
         states.addState(new int[]{android.R.attr.state_selected}, face(context,
                 primary ? HubTheme.primaryPressed(context) : HubTheme.selected(context), HubTheme.accent(context), false));
         states.addState(new int[]{android.R.attr.state_hovered}, face(context, hover, border, false));
-        states.addState(new int[]{}, face(context, normal, border, false));
+        states.addState(new int[]{}, !textOnly && !primary && !HubMotion.reduced(context)
+                ? new HubGlass(context, 8) : face(context, normal, border, false));
         StateListDrawable enabled = new StateListDrawable();
         enabled.addState(new int[]{-android.R.attr.state_enabled}, face(context,
                 textOnly ? Color.TRANSPARENT : HubTheme.disabled(context), border, false));

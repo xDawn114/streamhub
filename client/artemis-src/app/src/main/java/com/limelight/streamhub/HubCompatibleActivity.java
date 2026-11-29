@@ -64,12 +64,12 @@ public final class HubCompatibleActivity extends HubSecondaryActivity {
     private void render(){
         if(list==null)return;list.removeAllViews();add.setEnabled(manager!=null&&!busy);search.setEnabled(manager!=null&&!busy&&discoveryFinished);
         for(boolean online:new boolean[]{true,false}){
-            LinearLayout group=null;
+            boolean first = true;
             for(ComputerDetails computer:records.values()){
                 boolean live=computer.state==ComputerDetails.State.ONLINE && computer.activeAddress!=null;
                 if(live!=online)continue;
-                if(group==null)group=card(list,online?"在线主机":"离线主机");
-                LinearLayout row=card(group,computer.name==null?"未命名电脑":computer.name);
+                if (first) { list.addView(text(online ? "在线主机" : "离线主机", 16, false)); first = false; }
+                LinearLayout row=card(list,computer.name==null?"未命名电脑":computer.name);
                 row.addView(text((live?"● 在线":"○ 离线")+" · "+address(computer),14,!live));
                 boolean paired=computer.pairState==PairingManager.PairState.PAIRED;
                 Button connect=action(row,paired?"查看应用与桌面":"配对此主机",false,()->{if(paired)loadApps(computer);else pair(computer);});
@@ -78,11 +78,12 @@ public final class HubCompatibleActivity extends HubSecondaryActivity {
             }
         }
         if(records.isEmpty()){
+            LinearLayout state = card(list, "");
             if(!discoveryFinished){
                 ProgressBar progress=new ProgressBar(this);progress.setContentDescription("正在查找兼容主机");
-                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(32),dp(32));size.gravity=android.view.Gravity.CENTER_HORIZONTAL;size.topMargin=dp(24);list.addView(progress,size);
+                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(32),dp(32));size.gravity=android.view.Gravity.CENTER_HORIZONTAL;size.bottomMargin=dp(12);state.addView(progress,size);
             }
-            list.addView(text(discoveryFinished?manager==null?"兼容主机服务暂不可用，请返回后重试。":"未找到附近主机。请确认电脑已开启兼容串流服务，或手动添加电脑地址。":manager==null?"正在连接兼容主机服务…":"正在查找附近主机，约10秒；也可手动添加地址。",14,true));
+            state.addView(text(discoveryFinished?manager==null?"兼容主机服务暂不可用，请返回后重试。":"未找到附近主机，可手动添加电脑地址。":manager==null?"正在连接兼容主机服务…":"正在查找附近主机…",14,true));
         }
     }
     private String address(ComputerDetails computer){return computer.activeAddress!=null?computer.activeAddress.toString():

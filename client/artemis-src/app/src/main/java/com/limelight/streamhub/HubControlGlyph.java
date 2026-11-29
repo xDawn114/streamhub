@@ -9,12 +9,19 @@ import android.graphics.drawable.Drawable;
 /** Small line icons share one stroke and remain independent of font glyph coverage. */
 public final class HubControlGlyph extends Drawable {
     private final String kind;
+    private final int size;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean warning;
     public HubControlGlyph(String kind, int color) {
+        this(kind, color, -1);
+    }
+    HubControlGlyph(String kind, int color, int size) {
+        this.size = size;
         this.kind=kind; paint.setColor(color); paint.setStrokeWidth(1.8f);
         paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeJoin(Paint.Join.ROUND);
     }
+    @Override public int getIntrinsicWidth() { return size; }
+    @Override public int getIntrinsicHeight() { return size; }
     public void warning(boolean value) { warning=value; invalidateSelf(); }
     @Override public void draw(Canvas canvas) {
         canvas.save(); canvas.translate(getBounds().left,getBounds().top);
@@ -23,6 +30,10 @@ public final class HubControlGlyph extends Drawable {
         switch(kind) {
             case "exit":
                 canvas.drawLine(5,5,19,19,paint); canvas.drawLine(19,5,5,19,paint); break;
+            case "chevron":
+                canvas.drawLine(9,5,16,12,paint); canvas.drawLine(16,12,9,19,paint); break;
+            case "collapse":
+                canvas.drawLine(5,15.5f,12,8.5f,paint); canvas.drawLine(12,8.5f,19,15.5f,paint); break;
             case "rotate":
                 canvas.drawRoundRect(6,3,18,21,2,2,paint);canvas.drawLine(2,8,2,3,paint);
                 canvas.drawLine(2,3,7,3,paint);canvas.drawArc(1,1,23,23,200,85,false,paint);break;
