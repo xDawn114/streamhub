@@ -49,9 +49,10 @@ final class HubNavigation {
         this.activity = activity;
         HubWindowLayout layout = HubWindowLayout.of(activity);
         boolean rail = layout.railWidthDp() > 0;
+        int dockHeight = rail ? 0 : layout.bottomHeightDp();
         view = new FrameLayout(activity);
         selectionHost = new FrameLayout(activity);
-        int corner = rail ? 16 : layout.bottomHeightDp() / 2;
+        int corner = rail ? layout.railCapsuleWidthDp() / 2 : dockHeight / 2;
         View sample = new HubGlass.Backdrop(content, corner, false);
         selectionHost.addView(sample, new FrameLayout.LayoutParams(-1, -1));
         View veil = new View(activity);
@@ -68,45 +69,43 @@ final class HubNavigation {
         navigation.setOrientation(rail ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         navigation.setGravity(rail ? Gravity.TOP : Gravity.CENTER);
         navigation.setPadding(dp(8), dp(8), dp(8), dp(8));
-        selectionHost.addView(navigation, new FrameLayout.LayoutParams(-1, -1));
+        selectionHost.addView(navigation, new FrameLayout.LayoutParams(-1, rail ? -2 : -1));
         if (rail) {
-            if (!layout.compact()) {
-                TextView brand = new TextView(activity); brand.setText("我控制"); brand.setTextColor(HubTheme.text(activity));
-                brand.setTextSize(18); brand.setGravity(Gravity.CENTER); brand.setTypeface(null, android.graphics.Typeface.BOLD);
-                navigation.addView(brand, new LinearLayout.LayoutParams(-1, dp(56)));
-            }
             ScrollView railScroll = new ScrollView(activity);
-            railScroll.setFillViewport(true); railScroll.setVerticalScrollBarEnabled(false);
+            railScroll.setVerticalScrollBarEnabled(false);
+            railScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
             railScroll.addView(selectionHost, new ScrollView.LayoutParams(-1, -2));
             FrameLayout.LayoutParams body = new FrameLayout.LayoutParams(-1, -1);
             body.setMarginStart(dp(layout.railWidthDp()));
             view.addView(content, body);
-            FrameLayout.LayoutParams railSize = new FrameLayout.LayoutParams(dp(layout.railWidthDp() - 8), -1, Gravity.START);
-            railSize.setMargins(dp(4), dp(10), dp(4), dp(10));
+            FrameLayout.LayoutParams railSize = new FrameLayout.LayoutParams(dp(layout.railCapsuleWidthDp()), -2,
+                    Gravity.START | Gravity.CENTER_VERTICAL);
+            railSize.setMarginStart(dp(layout.railMarginDp()));
+            railSize.topMargin = railSize.bottomMargin = dp(10);
             view.addView(railScroll, railSize);
         } else {
             view.addView(content, new FrameLayout.LayoutParams(-1, -1));
-            FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(dp(layout.dockWidthDp()), dp(layout.bottomHeightDp()),
+            FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(dp(layout.dockWidthDp()), dp(dockHeight),
                     Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             dock.bottomMargin = dp(10);
             view.addView(selectionHost, dock);
         }
-        String[] labels = {"全部设备", "文件", "设置"};
+        String[] labels = HubWindowLayout.NAV_LABELS;
         int[] pages = {0, 3, 2};
         int[] icons = {R.drawable.ic_nav_devices, R.drawable.ic_nav_files, R.drawable.ic_nav_settings};
         for (int i = 0; i < labels.length; i++) {
             final int page = pages[i];
             LinearLayout item = new LinearLayout(activity); item.setOrientation(LinearLayout.VERTICAL); item.setGravity(Gravity.CENTER);
-            item.setMinimumHeight(dp(rail ? 64 : layout.bottomHeightDp() - 16)); item.setPadding(dp(2), dp(2), dp(2), dp(2));
+            int padding = dp(HubWindowLayout.NAV_ITEM_PADDING);
+            item.setMinimumHeight(dp(rail ? 64 : dockHeight - 2 * HubWindowLayout.NAV_PADDING));
+            item.setPadding(padding, padding, padding, padding);
             ImageView icon = new ImageView(activity); icon.setImageResource(icons[i]); icon.setScaleType(ImageView.ScaleType.CENTER);
             // Preserve a complete 24dp outline inside the existing selection capsule.
             icon.setPadding(dp(12),dp(4),dp(12),dp(4));
             icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             icon.setDuplicateParentStateEnabled(true);
-            item.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(32)));
-            TextView label = new TextView(activity); label.setText(labels[i]); label.setTextSize(12); label.setGravity(Gravity.CENTER);
-            label.setIncludeFontPadding(false); label.setTypeface(null, android.graphics.Typeface.BOLD);
-            label.setMinHeight(dp(20));
+            item.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(HubWindowLayout.NAV_ICON_HEIGHT)));
+            TextView label = layout.navigationLabel(labels[i]);
             item.addView(label, new LinearLayout.LayoutParams(-1, -2));
             item.setContentDescription(labels[i]); item.setFocusable(true); item.setClickable(true);
             item.setStateListAnimator(null); item.setElevation(0);
@@ -115,7 +114,6 @@ final class HubNavigation {
             HubMotion.tapFeedback(item);
             HubEdge.attach(item, 16);
             item.setTag(page);
-            if (rail && page == 2) { View spacer = new View(activity); navigation.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1)); }
             navigation.addView(item, rail ? new LinearLayout.LayoutParams(-1, -2) : new LinearLayout.LayoutParams(0, -1, 1));
             items.add(item);
         }
@@ -160,5 +158,5 @@ final class HubNavigation {
                 .setDuration(HubMotion.STANDARD_MS).setInterpolator(HubMotion.curve()).start();
         else { selection.setTranslationX(bounds.left); selection.setTranslationY(bounds.top); }
     }
-    private int dp(int value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return HubUiKit.dp(activity, value); }
 }

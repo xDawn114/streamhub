@@ -31,7 +31,7 @@ public class HubControlsTest {
         RtInputToolbar toolbar=new RtInputToolbar(activity,root,new RtInputToolbar.Callbacks(){
             public void showKeyboard(){} public void showFullKeyboard(){} public void sendText(String value){} public void sendKeys(short[] keys){}
         });
-        Button entry=button(root,"控制");
+        View entry=icon(root,"展开电脑控制：输入、快捷键和画面设置");
         for(int[] size:new int[][]{{1600,1400},{800,500},{1600,1400}}){
             root.measure(View.MeasureSpec.makeMeasureSpec(size[0],View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(size[1],View.MeasureSpec.EXACTLY));
             root.layout(0,0,size[0],size[1]);toolbar.refreshLayout();
@@ -74,14 +74,24 @@ public class HubControlsTest {
     private Button button(View root, String label) {
         return buttons(root).stream().filter(view -> label.contentEquals(view.getText())).findFirst().orElseThrow(AssertionError::new);
     }
+    private View icon(View root, String label) {
+        ArrayList<View> matches = new ArrayList<>();
+        root.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        assertEquals(label, 1, matches.size());
+        assertTrue(matches.get(0) instanceof android.widget.ImageButton);
+        assertEquals(label, matches.get(0).getContentDescription());
+        return matches.get(0);
+    }
     @Test public void eachOperationHasOneEntryWithoutLegacyMenu() {
         Fixture f = new Fixture();
-        assertEquals(1, buttons(f.root).stream().filter(v -> "断开连接".contentEquals(v.getText())).count());
+        assertTrue(icon(f.root, "断开当前电脑连接并返回设备页").isShown());
         assertEquals(1, buttons(f.root).stream().filter(v -> v.getText().toString().contains("性能信息")).count());
         assertEquals(1, buttons(f.root).stream().filter(v -> v.getText().toString().contains("鼠标模式")).count());
         assertFalse(buttons(f.root).stream().anyMatch(v -> v.getText().toString().matches("会话|设置|打开更多设置|安全与输入权限|高级菜单|终止会话")));
+        assertEquals(1, buttons(f.root).stream().filter(v -> "诊断".contentEquals(v.getText())).count());
         button(f.root, "画面").performClick();
-        assertTrue(button(f.root, "查看串流诊断").isShown());
+        button(f.root, "诊断").performClick();
+        assertTrue(button(f.root, "‹ 返回").isShown());
         f.toolbar.dispose();
     }
     @Test public void statsToggleHasOneSynchronizedState() {
@@ -112,18 +122,24 @@ public class HubControlsTest {
         assertEquals(1, f.disconnects);
         f.toolbar.dispose();
     }
-    @Test public void shortcutsOpenFirstAndKeyboardClipboardStayVisibleAcrossTabs() {
+    @Test public void shortcutsOpenFirstAndKeyboardStaysVisibleAcrossTabs() {
         Fixture f=new Fixture();
         assertTrue(button(f.root,"切换窗口 · Alt+Tab").isShown());
         for(String tab:new String[]{"输入","画面","快捷键"}) {
             button(f.root,tab).performClick();
             assertTrue(button(f.root,"键盘").isShown());
-            assertTrue(button(f.root,"剪贴板").isShown());
+            assertEquals("输入".equals(tab), button(f.root, "发送剪贴板到电脑").isShown());
+            assertEquals("输入".equals(tab), button(f.root, "获取电脑剪贴板").isShown());
         }
         f.toolbar.dispose();
     }
     @Test public void backClosesPanelBeforeEndingSession() {
         Fixture f = new Fixture();
+        android.provider.Settings.Global.putFloat(f.activity.getContentResolver(),
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+        button(f.root, "诊断").performClick();
+        assertTrue(f.toolbar.collapseOrConsumeBack());
+        assertTrue(button(f.root, "快捷键").isShown());
         assertTrue(f.toolbar.collapseOrConsumeBack());
         assertFalse(f.toolbar.collapseOrConsumeBack());
         assertEquals(0, f.disconnects);
@@ -131,13 +147,14 @@ public class HubControlsTest {
     }
     @Test public void secondaryDialogUsesDarkThemeAndReadableText() {
         Fixture f = new Fixture();
-        AlertDialog dialog = HubStreamUi.dialog(f.activity).setTitle("音频输出").setMessage("设置说明")
+        AlertDialog dialog = HubStreamUi.dialog(f.activity).setTitle("断开远程连接？").setMessage("设置说明")
                 .setPositiveButton("知道了", null).setNegativeButton("取消", null).show();
-        android.util.TypedValue background = new android.util.TypedValue();
-        assertTrue(dialog.getContext().getTheme().resolveAttribute(android.R.attr.colorBackground, background, true));
-        assertEquals(HubStreamUi.SURFACE, background.data);
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue(dialog.getWindow().getDecorView().getBackground() instanceof HubGlass);
         TextView message = dialog.findViewById(android.R.id.message);
-        assertEquals(HubStreamUi.TEXT, message.getCurrentTextColor());
+        assertEquals("设置说明", message.getText().toString());
+        assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(
+                message.getCurrentTextColor(), HubStreamUi.SURFACE) >= 4.5);
         assertReadableDialogButton(dialog, AlertDialog.BUTTON_POSITIVE);
         assertReadableDialogButton(dialog, AlertDialog.BUTTON_NEGATIVE);
         dialog.dismiss();
@@ -150,7 +167,8 @@ public class HubControlsTest {
     @Test public void deviceAndFilePagesKeepReadableDarkPalette() {
         int[][] pairs = {
                 {HubStreamUi.TEXT, HubStreamUi.SURFACE}, {HubStreamUi.MUTED, HubStreamUi.SURFACE},
-                {HubStreamUi.ACCENT, HubStreamUi.CARD}, {android.graphics.Color.WHITE, HubStreamUi.PRIMARY},
+                {HubStreamUi.ACCENT, androidx.core.graphics.ColorUtils.compositeColors(HubStreamUi.CARD, HubStreamUi.SURFACE)},
+                {android.graphics.Color.WHITE, HubStreamUi.PRIMARY},
                 {HubStreamUi.WARNING, HubStreamUi.SURFACE}, {HubStreamUi.DANGER, HubStreamUi.SURFACE},
                 {HubStreamUi.SUCCESS, HubStreamUi.SURFACE}
         };
@@ -179,7 +197,7 @@ public class HubControlsTest {
         Fixture f = new Fixture();
         assertFalse(containsText(f.root, "电脑控制"));
         assertFalse(containsText(f.root, "已连接"));
-        assertTrue(button(f.root, "收起").isShown());
+        assertTrue(icon(f.root, "收起控制面板").isShown());
         f.toolbar.dispose();
     }
     private boolean containsText(View root, String text) {

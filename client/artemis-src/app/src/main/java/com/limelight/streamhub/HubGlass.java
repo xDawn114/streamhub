@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Bitmap;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
@@ -38,18 +39,42 @@ final class HubGlass extends Drawable {
     private int alpha = 255;
     private int generation;
     private Bitmap sample;
+    private View sampleTarget, sampleSource;
+    private final int[] targetLocation = new int[2], sourceLocation = new int[2];
+    private final Rect samplePixels = new Rect();
+    private final RectF sampleDestination = new RectF();
     private Shader streamGradient;
+    private final Paint streamGlow = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     HubGlass(Context context, int radiusDp) { this(context, radiusDp, false); }
 
     HubGlass veil() { veil = true; return this; }
 
     int clearSample() {
-        if (sample != null) { sample = null; invalidateSelf(); }
+        if (sample != null) { sample = null; sampleTarget = null; sampleSource = null; invalidateSelf(); }
         return ++generation;
     }
     int sampleGeneration() { return generation; }
-    void setSample(Bitmap value) { sample = value; invalidateSelf(); }
+    void setSample(Bitmap value, View target, View source) {
+        sample = value;
+        sampleTarget = target;
+        sampleSource = source;
+        invalidateSelf();
+    }
+
+    static boolean sampleRegion(int x, int y, int width, int height, int sourceWidth, int sourceHeight,
+                                int bitmapWidth, int bitmapHeight, Rect pixels, RectF destination) {
+        if (sourceWidth <= 0 || sourceHeight <= 0) return false;
+        int left = Math.max(0, x), top = Math.max(0, y);
+        int right = Math.min(sourceWidth, x + width), bottom = Math.min(sourceHeight, y + height);
+        if (left >= right || top >= bottom) return false;
+        // The capture represents the whole SurfaceView, in a smaller bitmap coordinate space.
+        float sx = bitmapWidth / (float) sourceWidth, sy = bitmapHeight / (float) sourceHeight;
+        pixels.set((int) Math.floor(left * sx), (int) Math.floor(top * sy),
+                Math.min(bitmapWidth, (int) Math.ceil(right * sx)), Math.min(bitmapHeight, (int) Math.ceil(bottom * sy)));
+        destination.set(left - x, top - y, right - x, bottom - y);
+        return !pixels.isEmpty();
+    }
 
     static final class Backdrop extends View {
         private static final java.util.Set<Backdrop> attached = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
@@ -183,10 +208,20 @@ final class HubGlass extends Drawable {
                 sampleClip.addRoundRect(face, radius, radius, Path.Direction.CW);
                 streamGradient = new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
                         0xff263647, 0xff161e2a, Shader.TileMode.CLAMP);
+                HubOptics optics = HubTheme.optics(context);
+                int primary = HubStreamUi.opticalTint(optics.primary), secondary = HubStreamUi.opticalTint(optics.secondary);
+                int highlight = HubStreamUi.opticalTint(optics.highlight);
+                streamGlow.setShader(new RadialGradient(bounds.right - bounds.width() * .12f,
+                        bounds.top + bounds.height() * .10f, Math.max(bounds.width(), bounds.height()) * .66f,
+                        new int[]{0x20_000000 | secondary, 0x0C_000000 | primary, 0x00_000000 | primary},
+                        new float[]{0, .44f, 1}, Shader.TileMode.CLAMP));
+                edge.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
+                        new int[]{0xB0_000000 | highlight, 0x76_000000 | secondary, 0x80_000000 | primary}, null, Shader.TileMode.CLAMP));
+            } else {
+                edge.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
+                        new int[]{dark ? 0xFF8098A9 : 0xFFFFFFFF, dark ? 0xFF46536A : 0xFFBCD9E6,
+                                dark ? 0xFF343843 : 0xFFCBD4E2}, null, Shader.TileMode.CLAMP));
             }
-            edge.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
-                    new int[]{dark ? 0xFF8098A9 : 0xFFFFFFFF, dark ? 0xFF46536A : 0xFFBCD9E6,
-                            dark ? 0xFF343843 : 0xFFCBD4E2}, null, Shader.TileMode.CLAMP));
             sheen.setShader(new LinearGradient(bounds.left, bounds.top,
                     bounds.left + bounds.width() * 0.54f, bounds.top + bounds.height() * 0.55f,
                     dark ? 0x20DEF5FF : 0x70FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
@@ -197,20 +232,33 @@ final class HubGlass extends Drawable {
         HubOptics optics = HubTheme.optics(context);
         boolean flat = HubMotion.reduced(context) || HubAurora.powerSaver(context) || !streaming && !optics.enabled;
         if (streaming) {
-            if (sample != null && !flat && optics.enabled) {
-                int save = canvas.save();
-                canvas.clipPath(sampleClip);
-                canvas.drawBitmap(sample, null, face, samplePaint);
-                canvas.restoreToCount(save);
-                fill.setShader(null);
-                fill.setColor(optics.heavy ? 0xd81a2534 : 0xc91a2534);
-            } else {
-                fill.setShader(streamGradient);
-                fill.setColor(HubStreamUi.SURFACE);
-            }
-            fill.setAlpha(fill.getAlpha() * alpha / 255);
+            fill.setShader(streamGradient);
+            fill.setColor(HubStreamUi.SURFACE);
+            fill.setAlpha(alpha);
             canvas.drawRoundRect(face, radius, radius, fill);
-            canvas.drawRoundRect(face, radius, radius, sheen);
+            if (sample != null && !flat && optics.enabled) {
+                sampleTarget.getLocationOnScreen(targetLocation);
+                sampleSource.getLocationOnScreen(sourceLocation);
+                int x = targetLocation[0] - sourceLocation[0] + (int) face.left;
+                int y = targetLocation[1] - sourceLocation[1] + (int) face.top;
+                if (sampleRegion(x, y, (int) face.width(), (int) face.height(), sampleSource.getWidth(),
+                        sampleSource.getHeight(), sample.getWidth(), sample.getHeight(), samplePixels, sampleDestination)) {
+                    sampleDestination.offset(face.left, face.top);
+                    int save = canvas.save();
+                    canvas.clipPath(sampleClip);
+                    samplePaint.setAlpha(alpha);
+                    canvas.drawBitmap(sample, samplePixels, sampleDestination, samplePaint);
+                    canvas.restoreToCount(save);
+                    fill.setShader(null);
+                    fill.setColor(optics.heavy ? 0xc6162332 : 0xc0131e2c);
+                    fill.setAlpha(fill.getAlpha() * alpha / 255);
+                    canvas.drawRoundRect(face, radius, radius, fill);
+                }
+            }
+            if (!flat && optics.enabled) {
+                streamGlow.setAlpha(alpha);
+                canvas.drawRoundRect(face, radius, radius, streamGlow);
+            }
             float rimRadius = Math.max(0, radius - edge.getStrokeWidth() / 2f);
             canvas.drawRoundRect(rim, rimRadius, rimRadius, edge);
             return;

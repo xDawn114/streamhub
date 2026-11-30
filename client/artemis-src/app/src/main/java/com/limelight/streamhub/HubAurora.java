@@ -130,7 +130,7 @@ public final class HubAurora extends View {
         for (HubAurora backdrop : attached) backdrop.refreshAppearance();
         if (wasVisible != videoVisible()) {
             if (visible) videoStartSteps = totalRenderedSteps;
-            android.util.Log.d("HubAurora", "video=" + visible + " renderedSteps=" + totalRenderedSteps +
+            android.util.Log.i("HubAurora", "video=" + visible + " renderedSteps=" + totalRenderedSteps +
                     " videoDelta=" + (totalRenderedSteps - videoStartSteps));
         }
     }

@@ -1,13 +1,9 @@
 using System.IO;
 using System.Windows;
-using System.Windows.Input;
 using System.Windows.Media;
-using System.Globalization;
-using Wpf = System.Windows.Controls;
 using Button = System.Windows.Controls.Button;
 using Color = System.Windows.Media.Color;
 using Point = System.Windows.Point;
-using SystemColors = System.Windows.SystemColors;
 
 namespace StreamHub.Host;
 
@@ -89,83 +85,6 @@ public partial class MainWindow
             Intensity = OpticsIntensity.Value, Strength = OpticsStrength.Value, Speed = OpticsSpeed.Value });
     }
 
-    private async void OpticsColor_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string index }) return;
-        var value = Optics;
-        var colors = value.Swatches;
-        uint rgb = index == "0" ? colors.Primary : index == "1" ? colors.Secondary : colors.Highlight;
-        AuroraAppearance Candidate(uint color) => value with { Palette = 4, Primary = index == "0" ? color : colors.Primary,
-            Secondary = index == "1" ? color : colors.Secondary, Highlight = index == "2" ? color : colors.Highlight };
-        var body = new Wpf.StackPanel();
-        var preview = new AuroraAnchorPreview { Height = 70, IsHitTestVisible = false };
-        var field = new AuroraColorField { Height = 132, Focusable = true, Margin = new(0, 10, 0, 6) };
-        var hue = new Wpf.Slider { Minimum = 0, Maximum = 360, Height = 28, SmallChange = 2, LargeChange = 15 };
-        var hex = new Wpf.TextBox { MaxLength = 7, Width = 124, HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
-        System.Windows.Automation.AutomationProperties.SetName(field, "饱和度与亮度");
-        System.Windows.Automation.AutomationProperties.SetName(hue, "色相");
-        System.Windows.Automation.AutomationProperties.SetName(hex, "十六进制颜色");
-        var error = new Wpf.TextBlock { Visibility = Visibility.Collapsed, Text = "请输入六位十六进制颜色" };
-        error.SetResourceReference(Wpf.TextBlock.ForegroundProperty, "DangerText");
-        var swatches = new Wpf.WrapPanel { Margin = new(0, 4, 0, 8) };
-        foreach (uint item in new uint[] { 0x529bff, 0x48d9bd, 0x9e83ff, 0xe983c2, 0xebb66c, 0x599dd1 })
-        {
-            var chip = new Button { Content = new Wpf.Border { Width = 18, Height = 16, CornerRadius = new(3),
-                Background = new SolidColorBrush(AuroraAppearance.Rgb(item)) }, Margin = new(0, 0, 5, 0), MinWidth = 38 };
-            System.Windows.Automation.AutomationProperties.SetName(chip, $"#{item:X6}");
-            chip.Click += (_, _) => SetRgb(item);
-            swatches.Children.Add(chip);
-        }
-        foreach (var child in new FrameworkElement[] { preview, field, hue, swatches, hex, error }) body.Children.Add(child);
-        bool syncing = false;
-        field.Changed += (_, _) => FromField();
-        hue.ValueChanged += (_, _) => { field.Hue = hue.Value; field.InvalidateVisual(); FromField(); };
-        hex.TextChanged += (_, _) =>
-        {
-            if (syncing) return;
-            if (TryHex(out uint color)) SetRgb(color, rewriteHex: false);
-            else error.Visibility = Visibility.Visible;
-        };
-        SetRgb(rgb);
-        try
-        {
-            if (await ShowGlassDialogAsync("自定义极光颜色", body, "应用", valid: () => TryHex(out _)))
-                ChangeOptics(Candidate(rgb));
-        }
-        finally { Aurora.Configure(Optics); LoadOpticsControls(); }
-
-        bool TryHex(out uint color)
-        {
-            var text = hex.Text.Trim().TrimStart('#');
-            color = 0;
-            return text.Length == 6 && uint.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out color);
-        }
-        void SetRgb(uint color, bool rewriteHex = true)
-        {
-            syncing = true;
-            field.SetColor(color);
-            hue.Value = field.Hue;
-            if (rewriteHex) hex.Text = $"#{color:X6}";
-            syncing = false;
-            Preview(color);
-        }
-        void FromField()
-        {
-            if (syncing) return;
-            syncing = true;
-            hex.Text = $"#{field.Rgb:X6}";
-            syncing = false;
-            Preview(field.Rgb);
-        }
-        void Preview(uint color)
-        {
-            rgb = color;
-            error.Visibility = Visibility.Collapsed;
-            var draft = Candidate(color);
-            preview.Configure(draft, ((SolidColorBrush)FindResource("Canvas")).Color);
-            Aurora.Configure(draft);
-        }
-    }
 
     private void OpticsAnchor_Changed(object? sender, EventArgs e)
     {
@@ -213,91 +132,6 @@ public partial class MainWindow
         _opticsPending = false;
         _opticsSave.Stop();
         _opticsSave.Tick -= OpticsSave_Tick;
-        try { PersistUiPreferences(CaptureWindowGeometry(_uiPreferences)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { if (IsLoaded) ShowFeedback("外观设置未能保存", error: true); }
-    }
-}
-
-public sealed class AuroraAnchorPreview : FrameworkElement
-{
-    private AuroraAppearance _value = new();
-    private Color _basis = Color.FromRgb(21, 21, 23);
-    public event EventHandler? AnchorChanged;
-    internal Point Anchor { get; private set; } = new(0.2, 0.2);
-
-    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() =>
-        new System.Windows.Automation.Peers.FrameworkElementAutomationPeer(this);
-
-    internal void Configure(AuroraAppearance value, Color basis)
-    {
-        _value = value;
-        _basis = basis;
-        Anchor = value.Anchor;
-        InvalidateVisual();
-    }
-
-    private void SetPoint(Point point)
-    {
-        Anchor = new(AuroraAppearance.Unit(point.X), AuroraAppearance.Unit(point.Y));
-        _value = _value with { Location = 6, X = Anchor.X, Y = Anchor.Y };
-        InvalidateVisual();
-        AnchorChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonDown(e);
-        Focus();
-        CaptureMouse();
-        Move(e);
-    }
-
-    protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        if (IsMouseCaptured && e.LeftButton == MouseButtonState.Pressed) Move(e);
-    }
-
-    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e) => ReleaseMouseCapture();
-    private void Move(System.Windows.Input.MouseEventArgs e)
-    {
-        Point p = e.GetPosition(this);
-        SetPoint(new((p.X - 9) / Math.Max(1, ActualWidth - 18), (p.Y - 9) / Math.Max(1, ActualHeight - 18)));
-        e.Handled = true;
-    }
-
-    protected override void OnKeyDown(System.Windows.Input.KeyEventArgs e)
-    {
-        var delta = e.Key switch { Key.Left => new Vector(-0.05, 0), Key.Right => new Vector(0.05, 0),
-            Key.Up => new Vector(0, -0.05), Key.Down => new Vector(0, 0.05), _ => new Vector() };
-        if (delta.LengthSquared == 0) return;
-        SetPoint(Anchor + delta);
-        e.Handled = true;
-    }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        var colors = _value.Swatches;
-        var bounds = new Rect(RenderSize);
-        if (bounds.Width < 2 || bounds.Height < 2) return;
-        bounds.Inflate(-0.5,-0.5);
-        bool high = SystemParameters.HighContrast;
-        if (!high)
-        {
-            dc.PushClip(new RectangleGeometry(bounds, 8, 8));
-            dc.PushTransform(new ScaleTransform(ActualWidth / 320, ActualHeight / 180));
-            AuroraBackdrop.DrawCurtains(dc, _basis, _value, 0, 0.9);
-            dc.Pop(); dc.Pop();
-        }
-        var outline = IsKeyboardFocused ? TryFindResource("Focus") as System.Windows.Media.Brush ?? SystemColors.HighlightBrush :
-            TryFindResource("GlassEdge") as System.Windows.Media.Brush ?? SystemColors.WindowTextBrush;
-        dc.DrawRoundedRectangle(high ? SystemColors.WindowBrush : null,
-            new System.Windows.Media.Pen(outline, IsKeyboardFocused ? 2 : 1), bounds, 8, 8);
-        Dot(Anchor);
-        if (_value.Location == 5) Dot(new(0.76,0.75));
-        void Dot(Point p) => dc.DrawEllipse(high ? SystemColors.HighlightBrush : new SolidColorBrush(AuroraAppearance.Rgb(colors.Highlight)),
-            new System.Windows.Media.Pen(high ? SystemColors.WindowTextBrush : System.Windows.Media.Brushes.White, 2),
-            new Point(9 + p.X * Math.Max(0, ActualWidth - 18), 9 + p.Y * Math.Max(0, ActualHeight - 18)), 6, 6);
+        SaveCurrentAppearance("外观设置未能保存");
     }
 }

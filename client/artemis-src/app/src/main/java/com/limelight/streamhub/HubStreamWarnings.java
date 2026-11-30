@@ -1,6 +1,5 @@
 package com.limelight.streamhub;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 
@@ -25,13 +24,28 @@ public final class HubStreamWarnings {
         return !muted&&mask!=0&&now<visibleUntil;
     }
     public long remaining(long now){return Math.max(1,visibleUntil-now);}
-    public void show(Activity activity,Runnable changed) {
-        String[] labels={"网络拥塞提示","解码与渲染负载提示"};
-        boolean[] selected={prefs.getBoolean("warning_network",true),prefs.getBoolean("warning_load",true)};
-        HubStreamUi.dialog(activity).setTitle("串流提示")
-                .setMultiChoiceItems(labels,selected,(d,index,value)->{
-                    prefs.edit().putBoolean(index==0?"warning_network":"warning_load",value).apply();changed.run();
-                }).setNeutralButton(muted?"恢复本次提示":"本次不再提示",(d,w)->{muted=!muted;changed.run();})
-                .setPositiveButton("完成",null).show();
+    public android.view.View inline(Context source, Runnable changed) {
+        Context context = HubStreamUi.context(source);
+        android.widget.LinearLayout content = new android.widget.LinearLayout(context);
+        content.setOrientation(android.widget.LinearLayout.VERTICAL);
+        addToggle(content, "网络拥塞提示", prefs.getBoolean("warning_network", true), value -> {
+            prefs.edit().putBoolean("warning_network", value).apply(); changed.run();
+        });
+        addToggle(content, "解码与渲染负载提示", prefs.getBoolean("warning_load", true), value -> {
+            prefs.edit().putBoolean("warning_load", value).apply(); changed.run();
+        });
+        addToggle(content, "本次不再提示", muted, value -> { muted = value; changed.run(); });
+        return content;
+    }
+
+    private static void addToggle(android.widget.LinearLayout list, String label, boolean selected,
+                                  java.util.function.Consumer<Boolean> changed) {
+        HubSwitch toggle = new HubSwitch(list.getContext());
+        toggle.setText(label);
+        toggle.setTextColor(HubStreamUi.TEXT);
+        toggle.setMinimumHeight(HubMotion.dp(list.getContext(), 48));
+        toggle.setChecked(selected);
+        toggle.setOnCheckedChangeListener((view, value) -> changed.accept(value));
+        list.addView(toggle, new android.widget.LinearLayout.LayoutParams(-1, -2));
     }
 }

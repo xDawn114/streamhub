@@ -21,23 +21,26 @@ public class HubStreamWarningsTest {
         assertFalse(warnings.bannerVisible(3,9200));assertEquals(3,warnings.activeMask(true,true));
         assertTrue(new HubStreamWarnings(app).bannerVisible(3,9300));
     }
-    @Test public void sessionMuteSurvivesReopeningAndDoneUntilExplicitlyRestored() {
+    @Test public void sessionMuteSurvivesReopeningUntilExplicitlyRestored() {
         android.app.Activity activity=org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup().get();
         activity.getSharedPreferences("streamhub_controls",0).edit().putBoolean("warning_network",true).putBoolean("warning_load",true).commit();
         HubStreamWarnings warnings=new HubStreamWarnings(activity);int[] changes={0};
-        warnings.show(activity,()->changes[0]++);
-        org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick();
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        sessionMute(warnings.inline(activity, () -> changes[0]++)).performClick();
         assertFalse(warnings.visible(true,true));
-        warnings.show(activity,()->changes[0]++);
-        org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        HubSwitch reopened = sessionMute(warnings.inline(activity, () -> changes[0]++));
+        assertTrue(reopened.isChecked());
         assertFalse(warnings.visible(true,true));assertEquals(1,changes[0]);
         assertTrue(new HubStreamWarnings(activity).visible(true,true));
-        warnings.show(activity,()->changes[0]++);
-        org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick();
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        reopened.performClick();
         assertTrue(warnings.visible(true,true));assertEquals(2,changes[0]);activity.finish();
+    }
+    private static HubSwitch sessionMute(android.view.View view) {
+        android.view.ViewGroup group = (android.view.ViewGroup) view;
+        for (int index = 0; index < group.getChildCount(); index++) {
+            HubSwitch toggle = (HubSwitch) group.getChildAt(index);
+            if ("本次不再提示".contentEquals(toggle.getText())) return toggle;
+        }
+        throw new AssertionError("Session mute should be an inline switch");
     }
     @Test public void mutingNetworkDoesNotHideSimultaneousDecoderAdvisory() {
         Application app=RuntimeEnvironment.getApplication();

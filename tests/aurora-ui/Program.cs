@@ -103,9 +103,21 @@ internal static class Program
             { Remote = status.Remote with { Streaming = true, BackendBusy = true } });
             window.Hide();
             Check(!(bool)animated.GetValue(backdrop)!, "hidden window schedules no frame timer");
+            VerifyPopupTeardown(app, window);
             Console.WriteLine("Aurora theme, card contrast and inactive rendering checks passed.");
         }
         finally { window.DisposeWindow(); window.Close(); app.Shutdown(); }
+    }
+
+    private static void VerifyPopupTeardown(Application app, MainWindow window)
+    {
+        var glass = new OpticalGlass { SampleBackdrop = true };
+        var leave = new System.Windows.Input.MouseEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0)
+        { RoutedEvent = System.Windows.Input.Mouse.MouseLeaveEvent };
+        app.MainWindow = null;
+        try { glass.RaiseEvent(leave); }
+        finally { app.MainWindow = window; }
+        Console.WriteLine("Popup mouse leave tolerates a cleared main window.");
     }
 
     private static void VerifyFieldPixels(MainWindow window, Color basis, Color glass, Color muted, Color text)

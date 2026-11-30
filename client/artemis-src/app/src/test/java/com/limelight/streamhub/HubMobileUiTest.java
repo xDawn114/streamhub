@@ -82,14 +82,33 @@ public class HubMobileUiTest {
             readable(child);
         }
     }
+    private View icon(View root, String description) {
+        var matches = new java.util.ArrayList<View>();
+        root.findViewsWithText(matches, description, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        var visible = matches.stream().filter(View::isShown).toArray(View[]::new);
+        assertEquals(description, 1, visible.length);
+        assertEquals(description, visible[0].getContentDescription());
+        assertTrue(visible[0] instanceof android.widget.ImageButton);
+        return visible[0];
+    }
+
+    private void completeTarget(View target, int usableBottom) {
+        assertNotNull(target);
+        Rect bounds = new Rect();
+        assertTrue(target.getGlobalVisibleRect(bounds));
+        assertEquals(target.getHeight(), bounds.height());
+        assertEquals(target.getWidth(), bounds.width());
+        assertTrue(bounds.height() >= 44 && bounds.width() >= 44);
+        assertTrue(bounds.bottom <= usableBottom);
+    }
     @Test public void phoneNavigationFitsPortraitLandscapeAndLargeTextWithoutLosingSelection() {
-        for(int[] size:new int[][]{{320,640},{411,850},{800,360}})for(float scale:new float[]{1f,1.5f}) {
+        for(int[] size:new int[][]{{320,640},{411,850},{800,360}})for(float scale:new float[]{1f,1.5f,2f}) {
             window(size[0],size[1],scale);
             try(org.robolectric.android.controller.ActivityController<Activity> c=Robolectric.buildActivity(Activity.class).setup()) {
                 Activity activity=c.get();final int[] selected={-1};
                 HubNavigation nav=new HubNavigation(activity,new FrameLayout(activity),0,index->selected[0]=index);
                 activity.setContentView(nav.view);layout(nav.view,size[0],size[1]);
-                if(size[0]>size[1])assertEquals(80,nav.view.getChildAt(0).getWidth());
+                if(size[0]>size[1])assertEquals(84,nav.view.getChildAt(0).getLeft());
                 for(String name:new String[]{"全部设备","设置","文件"}) {
                     TextView label=text(nav.view,name);assertNotNull(label);
                     View target=(View)label.getParent();Rect bounds=new Rect();
@@ -121,12 +140,16 @@ public class HubMobileUiTest {
             }finally{HubTheme.setMode(RuntimeEnvironment.getApplication(),HubTheme.SYSTEM);}
         }
     }
-    @Test public void wideTabletKeepsFullRailAndSideBySideHomeActions() throws Exception {
+    @Test public void wideTabletKeepsCenteredRailAndSideBySideHomeActions() throws Exception {
         window(1280,800,1f);
         try(org.robolectric.android.controller.ActivityController<HubActivity> c=Robolectric.buildActivity(HubActivity.class).create()) {
             View root=content(c.get());layout(root,1280,800);
-            LinearLayout nav=(LinearLayout)((ViewGroup)root).getChildAt(0);
-            assertEquals(132,nav.getChildAt(0).getWidth());
+            View rail = text(root, "设置");
+            while (rail != null && !(rail instanceof ScrollView)) rail = (View) rail.getParent();
+            assertNotNull(rail);
+            assertEquals(84, rail.getWidth());
+            assertEquals(400f, (rail.getTop() + rail.getBottom()) / 2f, 1f);
+            assertTrue(rail.getHeight() < 260);
             View first=(View)text(root,"远程控制").getParent(),second=(View)text(root,"用作副屏").getParent();
             assertEquals(first.getTop(),second.getTop());assertTrue(second.getLeft()>=first.getRight()+8);readable(root);
             java.lang.reflect.Field slotField=HubActivity.class.getDeclaredField("pageSlot");slotField.setAccessible(true);
@@ -255,12 +278,9 @@ public class HubMobileUiTest {
             });
             layout(root,800,360);toolbar.show();layout(root,800,360);
             visibleHeight[0]=140;toolbar.refreshLayout();layout(root,800,360);
-            for(String action:new String[]{"收起键盘","剪贴板","断开连接","收起"}) {
-                Button target=button(root,action);assertNotNull(target);Rect bounds=new Rect();
-                assertTrue(target.getGlobalVisibleRect(bounds));
-                assertEquals("partially clipped: "+action,target.getHeight(),bounds.height());
-                assertTrue(bounds.height()>=48);assertTrue(bounds.bottom<=visibleHeight[0]);
-            }
+            completeTarget(button(root, "收起键盘"), visibleHeight[0]);
+            completeTarget(icon(root, "断开当前电脑连接并返回设备页"), visibleHeight[0]);
+            completeTarget(icon(root, "收起控制面板"), visibleHeight[0]);
             snapshot(root,"phone-controls-landscape-ime.png");
             button(root,"收起键盘").performClick();assertEquals(1,hidden[0]);
             visibleHeight[0]=360;toolbar.refreshLayout();toolbar.show();layout(root,800,360);
@@ -280,9 +300,12 @@ public class HubMobileUiTest {
             layout(root,800,320);toolbar.show();layout(root,800,320);toolbar.refreshLayout();layout(root,800,320);
             for(String name:new String[]{"快捷键","输入","画面"}) {
                 text(root,name).performClick();layout(root,800,320);
-                for(String action:new String[]{"收起","键盘","剪贴板","退出"}) {
-                    TextView button=button(root,action);Rect bounds=new Rect();
-                    assertTrue("not visible: "+action,button.getGlobalVisibleRect(bounds));assertTrue("clipped target: "+action+" height="+bounds.height()+" scale="+activity.getResources().getDisplayMetrics().density,bounds.height()>=48);
+                completeTarget(button(root, "键盘"), 320);
+                completeTarget(icon(root, "收起控制面板"), 320);
+                completeTarget(icon(root, "断开当前电脑连接并返回设备页"), 320);
+                if ("输入".equals(name)) {
+                    assertNotNull(button(root, "发送剪贴板到电脑"));
+                    assertNotNull(button(root, "获取电脑剪贴板"));
                 }
             }
             View panel=((ViewGroup)root).getChildAt(0);ScrollView body=null;

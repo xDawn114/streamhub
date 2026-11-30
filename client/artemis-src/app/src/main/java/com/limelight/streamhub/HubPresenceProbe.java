@@ -1,0 +1,35 @@
+package com.limelight.streamhub;
+
+import android.app.Activity;
+import android.os.Handler;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import org.json.JSONObject;
+
+/** Runs read-only presence checks away from the connection and UI threads. */
+final class HubPresenceProbe {
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+
+    HubSessionCoordinator create(Activity activity) {
+        return new HubSessionCoordinator(activity, ignored -> {});
+    }
+
+    void check(HubSessionCoordinator checker, Handler main, Consumer<JSONObject> callback) {
+        worker.execute(
+                () -> {
+                    JSONObject info = null;
+                    try {
+                        info = checker.check();
+                    } catch (Exception ignored) {
+                        // Unavailable hosts and probe failures both clear the current presence.
+                    }
+                    JSONObject checked = info;
+                    main.post(() -> callback.accept(checked));
+                });
+    }
+
+    void close() {
+        worker.shutdownNow();
+    }
+}

@@ -145,8 +145,16 @@ public partial class MainWindow
     private void SaveWindowGeometry()
     {
         if (WindowState == WindowState.Minimized) return;
+        SaveCurrentAppearance();
+    }
+
+    private void SaveCurrentAppearance(string? failureMessage = null)
+    {
         try { PersistUiPreferences(CaptureWindowGeometry(_uiPreferences)); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (failureMessage is not null && IsLoaded) ShowFeedback(failureMessage, error: true);
+        }
     }
 
     private UiPreferences CaptureWindowGeometry(UiPreferences preferences)

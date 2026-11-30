@@ -46,8 +46,8 @@ final class HubStreamFrost {
                 try {
                     if (result == PixelCopy.SUCCESS && glass.sampleGeneration() == generation &&
                             eligible(activity, dialog, target) && sources.get(activity) == source && lookup.get() == video) {
-                        glass.setSample(soften(raw));
-                        android.util.Log.d("HubStreamFrost", "cached one softened frame " + raw.getWidth() + "x" + raw.getHeight());
+                        glass.setSample(soften(raw), target, video);
+                        android.util.Log.i("HubStreamFrost", "cached one softened frame " + raw.getWidth() + "x" + raw.getHeight());
                     }
                 } finally { raw.recycle(); }
             }, new Handler(Looper.getMainLooper()));

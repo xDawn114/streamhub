@@ -42,7 +42,9 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.preferences.StreamSettings;
 import com.limelight.profiles.ProfilesManager;
 import com.limelight.streamhub.RtInputToolbar;
+import com.limelight.streamhub.HubStreamPage;
 import com.limelight.streamhub.HubStreamUi;
+import com.limelight.streamhub.HubGamePanelBridge;
 import com.limelight.streamhub.RtStreamSession;
 import com.limelight.streamhub.HubRotationMonitor;
 import com.limelight.streamhub.HubTransportPolicy;
@@ -1013,8 +1015,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     else Toast.makeText(Game.this, "请先连接电脑，再发送文字", Toast.LENGTH_SHORT).show();
                 }
                 @Override public void toggleStats() { Game.this.toggleHUD(); }
-                @Override public void showDiagnostics() { Game.this.showStreamDiagnostics(); }
-                @Override public void showAudioSettings() { Game.this.showAudioOutputSettings(); }
+                @Override public void showDiagnostics(HubStreamPage page) {
+                    HubGamePanelBridge.diagnostics(Game.this, page, streamDiagnosticsSummary());
+                }
+                @Override public void showAudioSettings(HubStreamPage page) { Game.this.showAudioOutputSettings(page); }
                 @Override public boolean audioAvailable() { return !RtStreamSession.TABLET.equals(streamHubMode)
                         && (!isHubManagedSession() || com.limelight.streamhub.HubAudioPolicy.playOnAndroid(streamHubMode,prefConfig.audioOutputMode)); }
                 @Override public boolean audioMuted() { return hubAudioRenderer!=null && hubAudioRenderer.isMuted(); }
@@ -1043,7 +1047,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     hideSystemUi.run();
                 }
                 @Override public Rect videoBounds() { return hubVideoBounds(); }
-                @Override public void showMouseMode() { showHubTouchModes(); }
+                @Override public View mouseModes(Runnable changed) { return hubTouchModes(changed); }
                 @Override public boolean trackpadMode(){return prefConfig.touchscreenTrackpad;}
                 @Override public void setTrackpadMode(boolean value){
                     releaseHubTouches();
@@ -1051,14 +1055,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     int mode=value?2:controls.getBoolean("touch_compatibility",true)?0:1;
                     controls.edit().putInt("input_mode",mode).apply();applyMouseMode(value?2:mode==1?0:1);
                 }
-                @Override public void showWarningSettings() { hubWarnings.show(Game.this,Game.this::updateHubManagedNetworkWarning); }
-                @Override public void showLockSettings() { if(hubLiveControls!=null)hubLiveControls.showLockSettings(); }
-                @Override public void showDisplaySettings() {
-                    com.limelight.streamhub.HubQualitySettings.show(Game.this, true, null);
+                @Override public View warningSettings() { return hubWarnings.inline(Game.this, Game.this::updateHubManagedNetworkWarning); }
+                @Override public void showLockSettings(HubStreamPage page) { if(hubLiveControls!=null)hubLiveControls.showLockSettings(page); }
+                @Override public void showDisplaySettings(HubStreamPage page) {
+                    com.limelight.streamhub.HubQualitySettings.show(Game.this, page);
                 }
-                @Override public void showResolutionSettings() { Game.this.showHubResolution(); }
+                @Override public void showResolutionSettings(HubStreamPage page) { Game.this.showHubResolution(page); }
                 @Override public boolean privacyAvailable() { return "remote".equals(streamHubMode) && isHubManagedSession(); }
-                @Override public void showPrivacySettings() { if (hubLiveControls != null) hubLiveControls.showPrivacy(); }
+                @Override public void showPrivacySettings(HubStreamPage page) { if (hubLiveControls != null) hubLiveControls.showPrivacy(page); }
                 @Override public void rotateScreen() { Game.this.rotateScreen(); }
                 @Override public void toggleZoom() { Game.this.toggleZoomMode(); }
                 @Override public boolean zoomEnabled() { return Game.this.isZoomModeEnabled(); }
@@ -1092,19 +1096,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
     }
 
-    private void showHubResolution() {
-        if (!isHubManagedSession() || !connected || hubLiveControls == null) return;
-        if (!getIntent().getBooleanExtra("HubSupportsResolution", false)) {
-            Toast.makeText(this, "请更新电脑端后使用当前分辨率调整", Toast.LENGTH_LONG).show(); return;
-        }
-        int nativeWidth = getIntent().getIntExtra("HubNativeWidth", displayWidth);
-        int nativeHeight = getIntent().getIntExtra("HubNativeHeight", displayHeight);
-        if (isHubManagedTablet()) try {
-            org.json.JSONObject nativeMode = HubDisplayCapabilities.describeNative(this, hubPreparedOrientation());
-            nativeWidth = nativeMode.getInt("width"); nativeHeight = nativeMode.getInt("height");
-        } catch (Exception ignored) { }
-        hubLiveControls.showResolution(displayWidth, displayHeight, Math.round(prefConfig.fps), nativeWidth, nativeHeight,
-                isHubManagedTablet() ? getIntent().getStringExtra("HubSupportedDisplayModes") == null ? "[]" : getIntent().getStringExtra("HubSupportedDisplayModes") : null,
+    private void showHubResolution(HubStreamPage page) {
+        HubGamePanelBridge.resolution(this, page, hubLiveControls, isHubManagedSession() && connected,
+                isHubManagedTablet(), displayWidth, displayHeight, Math.round(prefConfig.fps),
+                this::hubPreparedOrientation,
                 (width, height, fps) -> reconnectHubStream(hubPreparedOrientation(), width, height, fps));
     }
 
@@ -3015,17 +3010,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             for(TouchContext touch:touchContextMap)if(touch!=null)touch.cancelTouch();
         }
     }
-    private void showHubTouchModes() {
-        releaseHubTouches();
-        String[] choices={"桌面兼容触控（锁屏自动适配）","原生多点触控（标题栏自动适配）","触控板鼠标"};
-        boolean compat=getSharedPreferences("streamhub_controls",MODE_PRIVATE).getBoolean("touch_compatibility",true);
-        int selected=prefConfig.touchscreenTrackpad?2:compat?0:1;
-        HubStreamUi.dialog(this).setTitle("触控与鼠标模式").setSingleChoiceItems(choices,selected,(d,index)->{
-            releaseHubTouches();
-            getSharedPreferences("streamhub_controls",MODE_PRIVATE).edit().putBoolean("touch_compatibility",index==0).putInt("input_mode",index).apply();
-            applyMouseMode(index==1?0:index==2?2:1);
-            d.dismiss();
-        }).setNegativeButton("取消",null).show();
+    private View hubTouchModes(Runnable changed) {
+        return HubGamePanelBridge.touchModes(this, prefConfig.touchscreenTrackpad,
+                this::releaseHubTouches, this::applyMouseMode, changed);
     }
     private TouchContext getTouchContext(int actionIndex, TouchContext[] inputContextMap)
     {
@@ -5191,12 +5178,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     /** Show current stream metrics without requiring a persistent overlay. */
-    public void showStreamDiagnostics() {
+    private String streamDiagnosticsSummary() {
         String stats = hubLastPerfText == null || hubLastPerfText.trim().isEmpty()
                 ? "实时统计尚未收到，请保持连接几秒后重试。" : hubLastPerfText;
         String mode = RtStreamSession.TABLET.equals(streamHubMode) ? "副屏" : "远程控制";
         String route = host == null || host.trim().isEmpty() ? "自动" : host;
-        String message = "模式：" + mode
+        return "模式：" + mode
                 + "\n连接：" + (hubConnectionState == null ? "未知" : hubConnectionState)
                 + "\n目标：" + route
                 + "\n画面：" + displayWidth + " × " + displayHeight
@@ -5211,51 +5198,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 + (hubNetworkLadder == null ? "" : "\n网络建议码率：" + (hubNetworkLadder.recommendationKbps() / 1000f) + " Mbps（需下次连接时调整）")
                 + (hubLastPerfAt == 0 ? "" : "\n统计时间：" + Math.max(0, (android.os.SystemClock.elapsedRealtime() - hubLastPerfAt) / 1000) + " 秒前")
                 + "\n\n实时统计\n" + stats;
-        if (isHubManagedSession()) {
-            HubStreamUi.dialog(this).setTitle("网络与串流诊断")
-                    .setView(HubStreamUi.diagnosticsView(this, message))
-                    .setPositiveButton("关闭", null).show();
-        } else {
-            new AlertDialog.Builder(this).setTitle("网络与串流诊断").setMessage(message)
-                    .setPositiveButton("关闭", null).show();
-        }
     }
 
     /** Configure where remote audio should play on the next connection. */
-    public void showAudioOutputSettings() {
-        if (RtStreamSession.TABLET.equals(streamHubMode)) {
-            (isHubManagedSession() ? HubStreamUi.dialog(this) : new AlertDialog.Builder(this))
-                    .setTitle("音频输出")
-                    .setMessage("副屏模式默认不输出音频，电脑扬声器保持本机播放。")
-                    .setPositiveButton("知道了", null)
-                    .show();
-            return;
-        }
-        final String[] choices = {"仅平板扬声器（接管电脑输出设备）", "仅电脑扬声器", "电脑和平板同时输出"};
-        int selected = Math.max(0, Math.min(2, prefConfig.audioOutputMode));
-        (isHubManagedSession() ? HubStreamUi.dialog(this) : new AlertDialog.Builder(this))
-                .setTitle("音频输出")
-                .setSingleChoiceItems(choices, selected, (dialog, which) -> {
-                    Runnable applyOutput = () -> {
-                    prefConfig.audioOutputMode = which;
-                    boolean playOnComputer = which != 0;
-                    prefConfig.playHostAudio = playOnComputer;
-                    (isHubManagedSession() ? androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
-                            : ProfilesManager.getInstance().getOverlayingSharedPreferences(this))
-                            .edit().putBoolean("checkbox_host_audio", playOnComputer)
-                            .putString("streamhub_audio_output", which == 0 ? "tablet" : which == 1 ? "computer" : "both")
-                            .apply();
-                    Toast.makeText(this, "音频输出将在下次连接时生效", Toast.LENGTH_SHORT).show();
-                    dialog.dismiss();
-                    };
-                    if (which == 0 && isHubManagedSession()) {
-                        HubStreamUi.dialog(this).setTitle("仅在平板播放声音？")
-                                .setMessage("串流期间会接管电脑的默认音频设备，电脑手动切换可能被引擎切回。需要保留电脑自由切换时，请选电脑输出或同时输出。断开后恢复原设备。")
-                                .setNegativeButton("取消", null).setPositiveButton("仅平板输出", (d, w) -> applyOutput.run()).show();
-                    } else applyOutput.run();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+    private void showAudioOutputSettings(HubStreamPage page) {
+        HubGamePanelBridge.audio(this, page, streamHubMode, prefConfig, this::isHubManagedSession);
     }
 
     //切换触控灵敏度开关

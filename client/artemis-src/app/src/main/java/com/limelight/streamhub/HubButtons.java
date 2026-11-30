@@ -96,6 +96,6 @@ final class HubButtons {
     }
 
     private static int dp(Context context, int value) {
-        return Math.round(value * context.getResources().getDisplayMetrics().density);
+        return HubUiKit.dp(context, value);
     }
 }

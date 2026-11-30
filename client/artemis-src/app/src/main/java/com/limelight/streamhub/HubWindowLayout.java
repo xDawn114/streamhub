@@ -2,30 +2,67 @@ package com.limelight.streamhub;
 
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 /** Window classes, not device models: also applies to tablet split-screen windows. */
 final class HubWindowLayout {
     final int widthDp, heightDp;
     final float fontScale;
+    private final Context context;
+    static final int NAV_PADDING = 8;
+    static final int NAV_ITEM_PADDING = 2;
+    static final int NAV_ICON_HEIGHT = 32;
+    static final String[] NAV_LABELS = {"全部设备", "文件", "设置"};
 
-    private HubWindowLayout(Configuration configuration) {
+    private HubWindowLayout(Context context) {
+        this.context = context;
+        Configuration configuration = context.getResources().getConfiguration();
         widthDp = configuration.screenWidthDp;
         heightDp = configuration.screenHeightDp;
         fontScale = Math.max(1f, configuration.fontScale);
     }
 
     static HubWindowLayout of(Context context) {
-        return new HubWindowLayout(context.getResources().getConfiguration());
+        return new HubWindowLayout(context);
     }
 
     boolean compact() { return Math.min(widthDp, heightDp) < 600; }
     int railWidthDp() {
         if (widthDp <= heightDp || widthDp < 600) return 0;
-        return compact() ? 80 : 132;
+        return railCapsuleWidthDp() + 2 * railMarginDp();
     }
-    int bottomHeightDp() { return Math.max(66, 46 + (int)Math.ceil(18 * fontScale)); }
+    int railMarginDp() { return compact() ? 6 : 12; }
+    int railCapsuleWidthDp() { return compact() ? 72 : 84; }
+    int bottomHeightDp() {
+        int outer = HubUiKit.dp(context, NAV_PADDING);
+        int inner = HubUiKit.dp(context, NAV_ITEM_PADDING);
+        int labelWidth = Math.max(1, (HubUiKit.dp(context, dockWidthDp()) - 2 * outer)
+                / NAV_LABELS.length - 2 * inner);
+        int labelHeight = 0;
+        for (String text : NAV_LABELS) {
+            TextView label = navigationLabel(text);
+            label.measure(View.MeasureSpec.makeMeasureSpec(labelWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            labelHeight = Math.max(labelHeight, label.getMeasuredHeight());
+        }
+        // Measure the same label style so font scaling and fallback font metrics fit the dock.
+        int height = 2 * (outer + inner) + HubUiKit.dp(context, NAV_ICON_HEIGHT) + labelHeight;
+        return Math.max(66, (int) Math.ceil(height / (double) context.getResources().getDisplayMetrics().density));
+    }
+
+    TextView navigationLabel(String text) {
+        TextView label = new TextView(context);
+        label.setText(text);
+        label.setTextSize(12);
+        label.setGravity(android.view.Gravity.CENTER);
+        label.setIncludeFontPadding(false);
+        label.setTypeface(null, Typeface.BOLD);
+        label.setMinimumHeight(HubUiKit.dp(context, 20));
+        return label;
+    }
     int dockWidthDp() { return Math.max(1, Math.min(336, widthDp - 24)); }
     int pageInsetDp() { return compact() ? 16 : 20; }
     int cardInsetDp() { return compact() ? 16 : 24; }

@@ -39,7 +39,7 @@ final class HubMotion {
     }
 
     static int dp(Context context, int value) {
-        return Math.round(value * context.getResources().getDisplayMetrics().density);
+        return HubUiKit.dp(context, value);
     }
 
     private static SpringAnimation spring(View view, int index, DynamicAnimation.ViewProperty property,
@@ -174,6 +174,13 @@ final class HubMotion {
             showPanel(context, view);
             if (settled != null) settled.run();
         } else hidePanel(context, view, settled);
+    }
+
+    static void showPanelFromEdge(Context context, View view, int direction) {
+        view.animate().cancel();
+        cancelSprings(view);
+        view.setVisibility(View.VISIBLE);
+        contentIn(view, direction * 18, 0, 0);
     }
 
     static void showPanel(Context context, View view) {

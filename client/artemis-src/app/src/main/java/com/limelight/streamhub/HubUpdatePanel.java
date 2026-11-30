@@ -74,5 +74,5 @@ public final class HubUpdatePanel extends LinearLayout {
         Button button = new Button(activity); button.setText(title); HubButtons.apply(button, primary);
         LayoutParams layout = new LayoutParams(-2, -2); layout.topMargin = dp(8); addView(button, layout); button.setOnClickListener(action); return button;
     }
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return HubUiKit.dp(getContext(), value); }
 }

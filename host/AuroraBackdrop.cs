@@ -440,10 +440,7 @@ public sealed class OpticalGlass : Border
     protected override void OnPreviewMouseMove(System.Windows.Input.MouseEventArgs e)
     {
         base.OnPreviewMouseMove(e);
-        if (SampleBackdrop && PresentationSource.FromVisual(this)?.RootVisual !=
-            PresentationSource.FromVisual(System.Windows.Application.Current?.MainWindow)?.RootVisual &&
-            System.Windows.Application.Current?.MainWindow is MainWindow window &&
-            window.FindName("Aurora") is AuroraBackdrop { CanReveal: true } aurora)
+        if (PopupBackdrop() is { CanReveal: true } aurora)
         {
             aurora.NoteActivity();
             aurora.Reveal.Move(this, e.GetPosition(this));
@@ -453,10 +450,16 @@ public sealed class OpticalGlass : Border
     protected override void OnMouseLeave(System.Windows.Input.MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (SampleBackdrop && PresentationSource.FromVisual(this)?.RootVisual !=
-            PresentationSource.FromVisual(System.Windows.Application.Current?.MainWindow)?.RootVisual &&
-            System.Windows.Application.Current?.MainWindow is MainWindow window &&
-            window.FindName("Aurora") is AuroraBackdrop aurora) aurora.Reveal.Clear();
+        PopupBackdrop()?.Reveal.Clear();
+    }
+
+    private AuroraBackdrop? PopupBackdrop()
+    {
+        // Popup teardown can raise MouseLeave after WPF clears Application.MainWindow.
+        if (!SampleBackdrop || System.Windows.Application.Current?.MainWindow is not MainWindow window ||
+            PresentationSource.FromVisual(this)?.RootVisual == PresentationSource.FromVisual(window)?.RootVisual)
+            return null;
+        return window.FindName("Aurora") as AuroraBackdrop;
     }
 
     protected override void OnRender(DrawingContext dc)

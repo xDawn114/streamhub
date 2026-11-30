@@ -79,5 +79,5 @@ final class HubSwitch extends Switch {
         canvas.drawCircle(center, top + dp(14), dp(10), paint);
     }
 
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return HubUiKit.dp(getContext(), value); }
 }

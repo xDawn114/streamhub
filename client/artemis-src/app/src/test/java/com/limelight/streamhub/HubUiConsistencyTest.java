@@ -87,7 +87,7 @@ public class HubUiConsistencyTest {
     }
     @Test public void shortCodeHintNeverBecomesInputAndHasNoLetterSpacing()throws Exception{
         try(var controller=Robolectric.buildActivity(HubActivity.class).create()){
-            EditText code=(EditText)invoke(controller.get(),"shortCodeField",new Class<?>[]{LinearLayout.class},new LinearLayout(controller.get()));
+            EditText code=(EditText)field(controller.get(),"bindingCodeInput");
             assertEquals("",code.getText().toString());assertEquals(0f,code.getLetterSpacing(),0f);assertFalse(code.getHint().toString().contains("012345"));
         }
     }

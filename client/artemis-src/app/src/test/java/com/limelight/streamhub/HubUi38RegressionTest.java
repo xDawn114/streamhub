@@ -76,13 +76,14 @@ public class HubUi38RegressionTest {
             LinearLayout panel=(LinearLayout)field(toolbar,"panel");ScrollView body=(ScrollView)field(toolbar,"body");
             assertTrue(panel.getHeight()>=1200*.45f);assertTrue("body="+body.getHeight(),body.getHeight()>=240);
             assertNull(find(root,"快捷键使用说明"));
-            View tabs=(View)field(toolbar,"tabRow");
+            View tabs=(HubTabStrip)find(root,"快捷键").getParent();
             int tabTop=tabs.getTop(), bodyTop=body.getTop(), bodyHeight=body.getHeight();
             toolbar.setWarning(true,"解码或渲染负载较高");layout(root,800,1200);
             Button diagnostics=(Button)find(root,"诊断");
             assertTrue(diagnostics.getContentDescription().toString().contains("解码或渲染负载较高"));
             assertEquals(tabTop,tabs.getTop());assertEquals(bodyTop,body.getTop());assertEquals(bodyHeight,body.getHeight());
-            LinearLayout fixed=(LinearLayout)field(toolbar,"fixed");
+            LinearLayout fixed=(LinearLayout)find(root,"键盘").getParent();
+            View footerView=(View)fixed.getParent();
             for(int i=1;i<fixed.getChildCount();i++)assertEquals(8,fixed.getChildAt(i).getLeft()-fixed.getChildAt(i-1).getRight());
             find(root,"画面").performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();layout(root,800,1200);
             for(String label:new String[]{"本机隐私屏","画质与编码设置"}){
@@ -90,7 +91,7 @@ public class HubUi38RegressionTest {
                 ((ViewGroup)body.getChildAt(0)).offsetDescendantRectToMyCoords(target,bounds);
                 body.scrollTo(0,Math.max(0,bounds.bottom-body.getHeight()));layout(root,800,1200);
                 Rect visible=new Rect(),footer=new Rect();assertTrue(label,target.getGlobalVisibleRect(visible));assertEquals(label,target.getHeight(),visible.height());
-                assertTrue(((View)field(toolbar,"footer")).getGlobalVisibleRect(footer));assertTrue(visible.bottom<=footer.top);
+                assertTrue(footerView.getGlobalVisibleRect(footer));assertTrue(visible.bottom<=footer.top);
                 snapshot(root,label.equals("本机隐私屏")?"letterbox-panel-privacy.png":"letterbox-panel.png");
             }
             toolbar.dispose();
@@ -100,7 +101,12 @@ public class HubUi38RegressionTest {
     @Test public void homeBackClosesOnlyTheOverflowAndNeverFinishesTheTask()throws Exception{
         try(var controller=Robolectric.buildActivity(HubActivity.class).create()){
             HubActivity activity=controller.get();View root=root(activity);layout(root,800,1200);find(root,"⋯").performClick();
-            assertNotNull(field(activity,"homeMenu"));activity.onBackPressed();assertNull(field(activity,"homeMenu"));assertEquals(0,field(activity,"currentPage"));
+            var menu = (android.widget.PopupWindow) field(activity, "homeMenu");
+            assertNotNull(menu);
+            assertTrue(menu.getContentView().getBackground() instanceof HubGlass);
+            assertEquals(1, ((ViewGroup) menu.getContentView()).getChildCount());
+            assertNotNull(find(menu.getContentView(), "连接诊断"));
+            activity.onBackPressed();assertNull(field(activity,"homeMenu"));assertEquals(0,field(activity,"currentPage"));
             activity.onBackPressed();assertFalse(activity.isFinishing());assertEquals(0,field(activity,"currentPage"));
         }
     }

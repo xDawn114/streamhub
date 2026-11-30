@@ -14,9 +14,11 @@ public final class HubTheme {
     private static final String PREFS = "streamhub-ui";
     private static final String KEY_MODE = "themeMode";
 
-    private HubTheme() { }
+    private HubTheme() {}
 
-    static SharedPreferences preferences(Context context) { return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
+    static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
 
     private static String cachedOptics;
     private static HubOptics cachedAppearance = HubOptics.DEFAULT;
@@ -31,7 +33,10 @@ public final class HubTheme {
     }
 
     static boolean decorativeMotion(Context context) {
-        return optics(context).enabled && !HubMotion.reduced(context) && !HubAurora.powerSaver(context) && !HubAurora.videoVisible();
+        return optics(context).enabled
+                && !HubMotion.reduced(context)
+                && !HubAurora.powerSaver(context)
+                && !HubAurora.videoVisible();
     }
 
     public static int mode(Context context) {
@@ -39,8 +44,10 @@ public final class HubTheme {
     }
 
     public static void setMode(Context context, int mode) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putInt(KEY_MODE, mode < SYSTEM || mode > DARK ? SYSTEM : mode).apply();
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_MODE, mode < SYSTEM || mode > DARK ? SYSTEM : mode)
+                .apply();
     }
 
     public static boolean isDark(Context context) {
@@ -63,25 +70,124 @@ public final class HubTheme {
         return context.getColor(base);
     }
 
-    public static int background(Context context) { return color(context, R.color.hub_background, R.color.hub_background_light, R.color.hub_background_dark); }
-    public static int surface(Context context) { return color(context, R.color.hub_surface, R.color.hub_surface_light, R.color.hub_surface_dark); }
-    public static int field(Context context) { return color(context, R.color.hub_field, R.color.hub_field_light, R.color.hub_field_dark); }
-    public static int border(Context context) { return color(context, R.color.hub_border, R.color.hub_border_light, R.color.hub_border_dark); }
-    public static int text(Context context) { return color(context, R.color.hub_text, R.color.hub_text_light, R.color.hub_text_dark); }
-    public static int muted(Context context) { return color(context, R.color.hub_muted, R.color.hub_muted_light, R.color.hub_muted_dark); }
-    public static int primary(Context context) { return color(context, R.color.hub_primary, R.color.hub_primary_light, R.color.hub_primary_dark); }
-    public static int accent(Context context) { return color(context, R.color.hub_accent, R.color.hub_accent_light, R.color.hub_accent_dark); }
-    public static int selected(Context context) { return color(context, R.color.hub_selected, R.color.hub_selected_light, R.color.hub_selected_dark); }
-    public static int success(Context context) { return color(context, R.color.hub_success, R.color.hub_success_light, R.color.hub_success_dark); }
-    public static int warning(Context context) { return color(context, R.color.hub_warning, R.color.hub_warning_light, R.color.hub_warning_dark); }
-    public static int danger(Context context) { return color(context, R.color.hub_danger, R.color.hub_danger_light, R.color.hub_danger_dark); }
-    public static int onAccent(Context context) { return color(context, R.color.hub_on_accent, R.color.hub_on_accent_light, R.color.hub_on_accent_dark); }
-    public static int ripple(Context context) { return color(context, R.color.hub_ripple, R.color.hub_ripple_light, R.color.hub_ripple_dark); }
-    public static int controlBorder(Context context) { return color(context, R.color.hub_control_border, R.color.hub_control_border_light, R.color.hub_control_border_dark); }
-    public static int hover(Context context) { return color(context, R.color.hub_hover, R.color.hub_hover_light, R.color.hub_hover_dark); }
-    public static int pressed(Context context) { return color(context, R.color.hub_pressed, R.color.hub_pressed_light, R.color.hub_pressed_dark); }
-    public static int primaryHover(Context context) { return color(context, R.color.hub_primary_hover, R.color.hub_primary_hover_light, R.color.hub_primary_hover_dark); }
-    public static int primaryPressed(Context context) { return color(context, R.color.hub_primary_pressed, R.color.hub_primary_pressed_light, R.color.hub_primary_pressed_dark); }
-    public static int focus(Context context) { return color(context, R.color.hub_focus, R.color.hub_focus_light, R.color.hub_focus_dark); }
-    public static int disabled(Context context) { return color(context, R.color.hub_disabled, R.color.hub_disabled_light, R.color.hub_disabled_dark); }
+    public static int background(Context context) {
+        return color(
+                context,
+                R.color.hub_background,
+                R.color.hub_background_light,
+                R.color.hub_background_dark);
+    }
+
+    public static int surface(Context context) {
+        return color(
+                context, R.color.hub_surface, R.color.hub_surface_light, R.color.hub_surface_dark);
+    }
+
+    public static int field(Context context) {
+        return color(context, R.color.hub_field, R.color.hub_field_light, R.color.hub_field_dark);
+    }
+
+    public static int border(Context context) {
+        return color(
+                context, R.color.hub_border, R.color.hub_border_light, R.color.hub_border_dark);
+    }
+
+    public static int text(Context context) {
+        return color(context, R.color.hub_text, R.color.hub_text_light, R.color.hub_text_dark);
+    }
+
+    public static int muted(Context context) {
+        return color(context, R.color.hub_muted, R.color.hub_muted_light, R.color.hub_muted_dark);
+    }
+
+    public static int primary(Context context) {
+        return color(
+                context, R.color.hub_primary, R.color.hub_primary_light, R.color.hub_primary_dark);
+    }
+
+    public static int accent(Context context) {
+        return color(
+                context, R.color.hub_accent, R.color.hub_accent_light, R.color.hub_accent_dark);
+    }
+
+    public static int selected(Context context) {
+        return color(
+                context,
+                R.color.hub_selected,
+                R.color.hub_selected_light,
+                R.color.hub_selected_dark);
+    }
+
+    public static int success(Context context) {
+        return color(
+                context, R.color.hub_success, R.color.hub_success_light, R.color.hub_success_dark);
+    }
+
+    public static int warning(Context context) {
+        return color(
+                context, R.color.hub_warning, R.color.hub_warning_light, R.color.hub_warning_dark);
+    }
+
+    public static int danger(Context context) {
+        return color(
+                context, R.color.hub_danger, R.color.hub_danger_light, R.color.hub_danger_dark);
+    }
+
+    public static int onAccent(Context context) {
+        return color(
+                context,
+                R.color.hub_on_accent,
+                R.color.hub_on_accent_light,
+                R.color.hub_on_accent_dark);
+    }
+
+    public static int ripple(Context context) {
+        return color(
+                context, R.color.hub_ripple, R.color.hub_ripple_light, R.color.hub_ripple_dark);
+    }
+
+    public static int controlBorder(Context context) {
+        return color(
+                context,
+                R.color.hub_control_border,
+                R.color.hub_control_border_light,
+                R.color.hub_control_border_dark);
+    }
+
+    public static int hover(Context context) {
+        return color(context, R.color.hub_hover, R.color.hub_hover_light, R.color.hub_hover_dark);
+    }
+
+    public static int pressed(Context context) {
+        return color(
+                context, R.color.hub_pressed, R.color.hub_pressed_light, R.color.hub_pressed_dark);
+    }
+
+    public static int primaryHover(Context context) {
+        return color(
+                context,
+                R.color.hub_primary_hover,
+                R.color.hub_primary_hover_light,
+                R.color.hub_primary_hover_dark);
+    }
+
+    public static int primaryPressed(Context context) {
+        return color(
+                context,
+                R.color.hub_primary_pressed,
+                R.color.hub_primary_pressed_light,
+                R.color.hub_primary_pressed_dark);
+    }
+
+    public static int focus(Context context) {
+        return color(context, R.color.hub_focus, R.color.hub_focus_light, R.color.hub_focus_dark);
+    }
+
+    public static int disabled(Context context) {
+        return color(
+                context,
+                R.color.hub_disabled,
+                R.color.hub_disabled_light,
+                R.color.hub_disabled_dark);
+    }
 }

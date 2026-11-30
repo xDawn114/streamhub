@@ -52,18 +52,24 @@ public class HubViewportToolbarTest {
         return null;
     }
     private static Button button(Fixture f,String text){
-        if("控制".equals(text)){try{var field=RtInputToolbar.class.getDeclaredField("entry");field.setAccessible(true);return (Button)field.get(f.toolbar);}catch(Exception error){throw new AssertionError(error);}}
         return (Button)find(f.root,text);
+    }
+    private static View entry(Fixture f) {
+        try {
+            var field = RtInputToolbar.class.getDeclaredField("entry");
+            field.setAccessible(true);
+            return (View) field.get(f.toolbar);
+        } catch (Exception error) { throw new AssertionError(error); }
     }
     @Test public void adjustmentHasExplicitModeScaleResetAndFinishWithoutScrollingTheMenu() {
         Fixture f=new Fixture();f.start();f.layout(360,720);
         assertTrue(f.zoom);assertEquals(1,f.toggles);
         assertTrue(find(f.root,"调整视图 · 100%").isShown());
         assertFalse(button(f,"−").isEnabled());assertFalse(button(f,"还原").isEnabled());
-        assertTrue(button(f,"完成").isShown());assertFalse(button(f,"控制").isShown());
+        assertTrue(button(f,"完成").isShown());assertFalse(entry(f).isShown());
         button(f,"＋").performClick();assertEquals(1.25f,f.scale,0);assertTrue(find(f.root,"调整视图 · 125%").isShown());
         button(f,"完成").performClick();assertFalse(f.zoom);assertEquals(1.25f,f.scale,0);
-        assertTrue(button(f,"控制").isShown());assertFalse(button(f,"完成").isShown());
+        assertTrue(entry(f).isShown());assertFalse(button(f,"完成").isShown());
         f.toolbar.dispose();
     }
     @Test public void resetStaysInAdjustmentAndBackCompletesInsteadOfDisconnecting() {
@@ -96,7 +102,7 @@ public class HubViewportToolbarTest {
     }
     @Test public void pictureInPictureHidesAdjustmentAndDisposalDoesNotRestoreControls() {
         Fixture f=new Fixture();f.start();f.toolbar.setPictureInPicture(true);assertFalse(button(f,"完成").isShown());
-        f.toolbar.setPictureInPicture(false);assertTrue(button(f,"完成").isShown());assertFalse(button(f,"控制").isShown());
+        f.toolbar.setPictureInPicture(false);assertTrue(button(f,"完成").isShown());assertFalse(entry(f).isShown());
         f.toolbar.dispose();assertFalse(button(f,"完成").isShown());
     }
 }

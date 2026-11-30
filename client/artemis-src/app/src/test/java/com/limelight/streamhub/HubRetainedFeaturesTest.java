@@ -49,13 +49,38 @@ public class HubRetainedFeaturesTest {
             var constructor=type.getDeclaredConstructor(org.json.JSONObject.class,HubTransports.Settings.class,String.class);constructor.setAccessible(true);
             Object state=constructor.newInstance(json,new HubStore(activity).transport(),new HubStore(activity).get("transportRevision",""));
             var render=HubActivity.class.getDeclaredMethod("renderNetwork",type,String.class);render.setAccessible(true);render.invoke(activity,state,null);page(activity,4);
-            View root=root(activity);text(root,"查看离线电脑（1） ▾").performClick();
+            View root=root(activity);TextView offline=text(root,"查看离线电脑（1） ▾");
+            assertNotNull(offline);offline.performClick();
+            assertEquals("收起离线电脑（1） ▴",offline.getText().toString());
             TextView remove=text(root,"移除");assertNotNull(remove);remove.performClick();
             ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals("trusted",new HubStore(activity).get("deviceId",""));assertEquals(1,activity.getSharedPreferences("streamhub_controls",0).getStringSet("hidden_account_peers",Set.of()).size());
             assertNotNull(text(root,"恢复本机已移除的离线记录（1）"));text(root,"恢复本机已移除的离线记录（1）").performClick();
             assertTrue(activity.getSharedPreferences("streamhub_controls",0).getStringSet("hidden_account_peers",Set.of()).isEmpty());
+        }
+    }
+    @Test public void clearingBindingImmediatelyRefreshesOtherBindingMethods() throws Exception {
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = controller.get();
+            var store = new HubStore(activity);
+            store.put("invitation", "fixture");
+            store.put("deviceName", "测试电脑");
+            var refresh = HubActivity.class.getDeclaredMethod("refreshBindingSummary");
+            refresh.setAccessible(true);
+            refresh.invoke(activity);
+            page(activity, 1);
+            assertNotNull(text(root(activity), "已绑定 · 测试电脑"));
+            page(activity, 2);
+            TextView clear = text(root(activity), "清除当前电脑绑定");
+            assertNotNull(clear);
+            clear.performClick();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            page(activity, 1);
+            assertFalse(store.bound());
+            assertNull(text(root(activity), "已绑定 · 测试电脑"));
+            assertNotNull(text(root(activity), "尚未绑定"));
         }
     }
     private View root(Activity activity){return ((ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);}

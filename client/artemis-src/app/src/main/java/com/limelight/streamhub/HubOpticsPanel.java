@@ -11,6 +11,8 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import java.util.function.Consumer;
@@ -21,11 +23,13 @@ final class HubOpticsPanel {
     private final LinearLayout options;
     private final LinearLayout details;
     private final HubSwitch enabled, reveal, shimmer;
-    private final Button flow, frost, palette, location;
+    private final InlineChoice flow, frost;
+    private final Button palette, location;
     private final Button[] swatches = new Button[3];
     private final SeekBar strength, speed, intensity;
     private final Preview preview;
     private HubOptics state;
+    private InlineChoice expandedChoice;
     private boolean loading;
 
     static void add(Activity activity, LinearLayout parent) { new HubOpticsPanel(activity, parent); }
@@ -37,8 +41,8 @@ final class HubOpticsPanel {
         options = new LinearLayout(activity);
         options.setOrientation(LinearLayout.VERTICAL);
         parent.addView(options, new LinearLayout.LayoutParams(-1, -2));
-        flow = choice("背景极光流动", new String[]{"持续柔动", "交互时流动", "静止光场"}, () -> state.flow, i -> update(1, i));
-        frost = choice("玻璃磨砂", new String[]{"标准磨砂", "高清晰重磨砂"}, () -> state.heavy ? 1 : 0, i -> update(3, i));
+        flow = new InlineChoice("背景极光流动", new String[]{"持续柔动", "交互时流动", "静止光场"}, i -> update(1, i));
+        frost = new InlineChoice("玻璃磨砂", new String[]{"标准磨砂", "高清晰重磨砂"}, i -> update(3, i));
         reveal = toggle(options, "鼠标随动流光", value -> update(2, value ? 1 : 0));
         details = new LinearLayout(activity);
         details.setOrientation(LinearLayout.VERTICAL);
@@ -84,8 +88,9 @@ final class HubOpticsPanel {
     private void sync(boolean animate) {
         loading = true;
         enabled.setChecked(state.enabled); reveal.setChecked(state.reveal); shimmer.setChecked(state.shimmer);
-        summary(flow, "背景极光流动", new String[]{"持续柔动", "交互时流动", "静止光场"}[state.flow]);
-        summary(frost, "玻璃磨砂", state.heavy ? "高清晰重磨砂" : "标准磨砂");
+        if (!state.enabled) showChoice(null);
+        flow.select(state.flow);
+        frost.select(state.heavy ? 1 : 0);
         summary(palette, "配色方案", HubOptics.PALETTES[state.palette]);
         summary(location, "闪烁位置", HubOptics.LOCATIONS[state.locationIndex()]);
         strength.setProgress(Math.round(state.strength * 100)); speed.setProgress(Math.round(state.speed * 100));
@@ -102,8 +107,68 @@ final class HubOpticsPanel {
         loading = false;
     }
 
-    private Button choice(String title, String[] labels, java.util.function.IntSupplier current, IntConsumer onChange) {
-        return choice(options, title, labels, current, onChange);
+    private void showChoice(InlineChoice next) {
+        if (expandedChoice == next) return;
+        InlineChoice previous = expandedChoice;
+        expandedChoice = next;
+        if (previous != null) previous.setExpanded(false);
+        if (next != null) next.setExpanded(true);
+    }
+
+    private final class InlineChoice {
+        private final String title;
+        private final String[] labels;
+        private final Button header;
+        private final RadioGroup group;
+        private int selected;
+
+        InlineChoice(String title, String[] labels, IntConsumer onChange) {
+            this.title = title;
+            this.labels = labels;
+            header = button(options, title, () -> showChoice(expandedChoice == this ? null : this));
+            group = new RadioGroup(activity);
+            group.setOrientation(RadioGroup.VERTICAL);
+            group.setVisibility(View.GONE);
+            LinearLayout.LayoutParams groupSize = new LinearLayout.LayoutParams(-1, -2);
+            groupSize.setMarginStart(dp(12));
+            options.addView(group, groupSize);
+            for (int i = 0; i < labels.length; i++) {
+                int index = i;
+                RadioButton option = new RadioButton(activity);
+                option.setId(View.generateViewId());
+                option.setText(labels[i]);
+                option.setTextColor(HubTheme.text(activity));
+                option.setButtonTintList(android.content.res.ColorStateList.valueOf(HubTheme.accent(activity)));
+                option.setMinHeight(dp(48));
+                option.setPaddingRelative(dp(12), dp(4), dp(8), dp(4));
+                option.setBackground(HubGlass.field(activity));
+                RadioGroup.LayoutParams size = new RadioGroup.LayoutParams(-1, -2);
+                size.bottomMargin = dp(6);
+                group.addView(option, size);
+                option.setOnClickListener(v -> {
+                    if (index != selected) onChange.accept(index);
+                    if (option.hasFocus()) header.requestFocus();
+                    showChoice(null);
+                });
+            }
+        }
+
+        void select(int index) {
+            selected = index;
+            group.check(group.getChildAt(index).getId());
+            updateHeader();
+        }
+
+        void setExpanded(boolean expanded) {
+            group.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            updateHeader();
+        }
+
+        private void updateHeader() {
+            boolean expanded = group.getVisibility() == View.VISIBLE;
+            header.setText(title + " · " + labels[selected] + (expanded ? "  ▴" : "  ▾"));
+            androidx.core.view.ViewCompat.setStateDescription(header, expanded ? "已展开" : "已收起");
+        }
     }
 
     private Button choice(LinearLayout target, String title, String[] labels, java.util.function.IntSupplier current, IntConsumer onChange) {
@@ -218,7 +283,7 @@ final class HubOpticsPanel {
     }
 
     private void summary(Button button, String title, String caption) { button.setText(title + " · " + caption + "  ▾"); }
-    private int dp(int value) { return HubMotion.dp(activity, value); }
+    private int dp(int value) { return HubUiKit.dp(activity, value); }
 
     private interface AnchorChanged { void move(float x, float y); }
 
@@ -233,7 +298,7 @@ final class HubOpticsPanel {
         private float downX, downY;
         private boolean dragged;
         Preview(Context context, AnchorChanged changed) {
-            super(context); this.changed = changed; inset = HubMotion.dp(context, 10);
+            super(context); this.changed = changed; inset = HubUiKit.dp(context, 10);
             setFocusable(changed != null); setContentDescription(changed == null ? "极光色彩预览" : "闪烁位置预览");
         }
         @Override protected void onDraw(Canvas canvas) {

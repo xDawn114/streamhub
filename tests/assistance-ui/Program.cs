@@ -58,7 +58,11 @@ static class Program
             try
             {
                 var pages = (TabControl)window.FindName("Pages");
-                Check(pages.SelectedItem == window.FindName("AssistancePage"), "first visible launch opens assistance");
+                var assistancePage = (TabItem)window.FindName("AssistancePage");
+                Check(pages.SelectedItem == window.FindName("HomePage"), "first visible launch opens the home page");
+                Check(assistancePage.Visibility == Visibility.Collapsed &&
+                    ((RadioButton)window.FindName("AssistanceNavigation")).Visibility == Visibility.Collapsed,
+                    "the formal UI hides the assistance page and navigation entry");
                 Check(File.Exists(Path.Combine(root, "appearance.json")), "first visible launch persists without waiting for a settings edit");
                 var returning = new MainWindow(new RuntimeClient((_, _) => Task.FromResult(new RuntimeResponse(true, "fixture", Status()))), Path.Combine(root, "appearance.json")) {
                     Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false
@@ -67,8 +71,8 @@ static class Program
                 Check(((TabControl)returning.FindName("Pages")).SelectedItem == returning.FindName("HomePage"),
                     "returning desktop launch retains the normal home page");
                 typeof(MainWindow).GetMethod("OpenAssistance", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(returning, null);
-                Check(((TabControl)returning.FindName("Pages")).SelectedItem == returning.FindName("AssistancePage"),
-                    "explicit installer navigation opens assistance in an existing window");
+                Check(((TabControl)returning.FindName("Pages")).SelectedItem == returning.FindName("HomePage"),
+                    "the legacy installer navigation returns to the home page");
                 returning.DisposeWindow(); returning.Close();
                 string legacyPath = Path.Combine(root, "legacy-appearance.json");
                 string legacySettings = "{\"Theme\":\"dark\",\"ReduceMotion\":true,\"TabletOrientation\":4,\"TabletLink\":2}";
@@ -81,6 +85,8 @@ static class Program
                     File.ReadAllText(legacyPath) == legacySettings && ((ComboBox)existing.FindName("ThemeChoice")).SelectedIndex == 2,
                     "existing preferences and startup page survive the first-launch change");
                 existing.DisposeWindow(); existing.Close();
+                // Exercise the retained controls only inside this isolated window.
+                assistancePage.Visibility = Visibility.Visible;
                 var privateStatus = typeof(MainWindow).GetField("_status", BindingFlags.NonPublic | BindingFlags.Instance)!;
                 var render = typeof(MainWindow).GetMethod("RenderAssistance", BindingFlags.NonPublic | BindingFlags.Instance)!;
                 var renderSummary = typeof(MainWindow).GetMethod("RefreshUnifiedStatus", BindingFlags.NonPublic | BindingFlags.Instance)!;

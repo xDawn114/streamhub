@@ -8,6 +8,9 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -19,7 +22,7 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28, manifest = Config.NONE, application = android.app.Application.class)
 public class HubRoundFiveTest {
-    @Test public void streamMenuHasSingleCollapseAndDisconnectAndThreeTabs() throws Exception {
+    @Test public void streamMenuHasSingleCollapseAndDisconnectAndThreeTabs() {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         FrameLayout root = new FrameLayout(activity);
         activity.setContentView(root);
@@ -33,31 +36,26 @@ public class HubRoundFiveTest {
             assertEquals(1, count(root, "断开当前电脑连接并返回设备页", true));
             assertEquals(0, count(root, "退出", false));
             assertEquals(1, count(root, "收起控制面板", true));
-            var tabs = RtInputToolbar.class.getDeclaredField("tabRow");
-            tabs.setAccessible(true);
-            ViewGroup row = (ViewGroup) tabs.get(toolbar);
+            ViewGroup row = tabStrip(root);
+            assertNotNull(row);
             for (String label : new String[]{"快捷键", "输入", "画面"}) assertEquals(1, count(row, label, false));
             assertEquals(0, count(row, "收起控制面板", true));
             assertEquals(0, count(root, "旋转屏幕", false));
-            var footer = RtInputToolbar.class.getDeclaredField("footer");
-            footer.setAccessible(true);
-            assertEquals(android.widget.LinearLayout.HORIZONTAL, ((android.widget.LinearLayout)footer.get(toolbar)).getOrientation());
+            var footer = (LinearLayout) describedView(root, "断开当前电脑连接并返回设备页").getParent();
+            assertEquals(LinearLayout.HORIZONTAL, footer.getOrientation());
             root.layout(0, 0, 900, 170);
             toolbar.show();
-            var header = RtInputToolbar.class.getDeclaredField("handleArea");
-            header.setAccessible(true);
-            assertEquals(View.VISIBLE, ((View)header.get(toolbar)).getVisibility());
+            var header = (View) describedView(root, "收起控制面板").getParent();
+            assertEquals(View.VISIBLE, header.getVisibility());
             assertCenteredIcon(root, "收起控制面板");
             assertCenteredIcon(root, "断开当前电脑连接并返回设备页");
         } finally { toolbar.dispose(); activity.finish(); }
     }
 
     private static void assertCenteredIcon(View root, String description) {
-        ArrayList<View> matches = new ArrayList<>();
-        root.findViewsWithText(matches, description, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
-        assertEquals(1, matches.size());
-        assertTrue(matches.get(0) instanceof ImageButton);
-        ImageButton button = (ImageButton) matches.get(0);
+        View icon = describedView(root, description);
+        assertTrue(icon instanceof ImageButton);
+        ImageButton button = (ImageButton) icon;
         int size = Math.round(48 * button.getResources().getDisplayMetrics().density);
         int exactSize = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
         button.measure(exactSize, exactSize);
@@ -67,6 +65,37 @@ public class HubRoundFiveTest {
         button.getImageMatrix().mapRect(glyphBounds);
         assertEquals(size / 2f, glyphBounds.centerX() + button.getPaddingLeft(), .5f);
         assertEquals(size / 2f, glyphBounds.centerY() + button.getPaddingTop(), .5f);
+    }
+
+    private static View describedView(View root, String description) {
+        ArrayList<View> matches = new ArrayList<>();
+        collectDescribedViews(root, description, matches);
+        assertEquals(description, 1, matches.size());
+        return matches.get(0);
+    }
+
+    private static void collectDescribedViews(View view, String description, ArrayList<View> matches) {
+        if (view.getContentDescription() != null && description.contentEquals(view.getContentDescription())) {
+            matches.add(view);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectDescribedViews(group.getChildAt(i), description, matches);
+            }
+        }
+    }
+
+    private static HubTabStrip tabStrip(View view) {
+        if (view instanceof HubTabStrip) return (HubTabStrip) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                HubTabStrip strip = tabStrip(group.getChildAt(i));
+                if (strip != null) return strip;
+            }
+        }
+        return null;
     }
 
     @Test public void liftingOrCancellingResetsPressedState() throws Exception {
@@ -133,6 +162,43 @@ public class HubRoundFiveTest {
             toggle.performClick();
             assertEquals(View.GONE, details.getVisibility());
             assertNull(HubTheme.preferences(activity).getString(HubOptics.KEY, null));
+        } finally { activity.finish(); }
+    }
+
+    @Test public void flowAndFrostOpenInPlaceAndRememberTheSelection() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        LinearLayout panel = new LinearLayout(activity);
+        activity.setContentView(panel);
+        HubOptics.DEFAULT.save(activity);
+        try {
+            HubOpticsPanel.add(activity, panel);
+            LinearLayout options = (LinearLayout) panel.getChildAt(1);
+            Button flow = (Button) options.getChildAt(0);
+            RadioGroup flows = (RadioGroup) options.getChildAt(1);
+            Button frost = (Button) options.getChildAt(2);
+            RadioGroup frosts = (RadioGroup) options.getChildAt(3);
+            assertEquals(View.GONE, flows.getVisibility());
+            assertEquals(View.GONE, frosts.getVisibility());
+            flow.performClick();
+            assertEquals(View.VISIBLE, flows.getVisibility());
+            assertEquals(flows.getChildAt(HubOptics.DEFAULT.flow).getId(), flows.getCheckedRadioButtonId());
+            frost.performClick();
+            assertEquals(View.GONE, flows.getVisibility());
+            assertEquals(View.VISIBLE, frosts.getVisibility());
+            assertNull(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+            RadioButton heavy = (RadioButton) frosts.getChildAt(1);
+            heavy.performClick();
+            assertEquals(View.GONE, frosts.getVisibility());
+            assertEquals("玻璃磨砂 · 高清晰重磨砂  ▾", frost.getText());
+            assertTrue(HubOptics.read(activity).heavy);
+            flow.performClick();
+            flows.getChildAt(2).performClick();
+            assertEquals(View.GONE, flows.getVisibility());
+            assertEquals("背景极光流动 · 静止光场  ▾", flow.getText());
+            assertEquals(2, HubOptics.read(activity).flow);
+            flow.performClick();
+            flow.performClick();
+            assertEquals(View.GONE, flows.getVisibility());
         } finally { activity.finish(); }
     }
 
