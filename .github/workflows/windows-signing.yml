@@ -86,7 +86,7 @@ jobs:
       - id: sign-owned
         name: Request signing of owned programs
         if: inputs.operation == 'sign' && needs.readiness.outputs.ready == 'true'
-        uses: SignPath/github-action-submit-signing-request@2290a7b806cc1cfa69cdc6eec875e730554c6ab1
+        uses: SignPath/github-action-submit-signing-request@c046a7286b347e36d2e43c533e4d104e5a34765e
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -119,7 +119,7 @@ jobs:
       - id: sign-installer
         name: Request signing of the installer after payload hashes are final
         if: inputs.operation == 'sign' && needs.readiness.outputs.ready == 'true'
-        uses: SignPath/github-action-submit-signing-request@2290a7b806cc1cfa69cdc6eec875e730554c6ab1
+        uses: SignPath/github-action-submit-signing-request@c046a7286b347e36d2e43c533e4d104e5a34765e
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
