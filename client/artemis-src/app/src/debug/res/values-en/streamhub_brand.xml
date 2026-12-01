@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_label">iControl (debug)</string>
-    <string name="app_label_game">iControl (debug)</string>
-    <string name="app_label_root">iControl (debug, root)</string>
+    <string name="app_label">InPalm (debug)</string>
+    <string name="app_label_game">InPalm (debug)</string>
+    <string name="app_label_root">InPalm (debug, root)</string>
 </resources>

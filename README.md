@@ -1,8 +1,10 @@
-# 我控制 / iControl
+# 我控制 / InPalm
+
+> **Control stays in your palm.**
 
 把 Android 平板或手机变成 Windows 电脑的**低延迟远程控制器**与**无线扩展副屏**，在同一套界面里完成设备配对、桌面操控、无线副屏扩展与双向文件传输。
 
-Turn your Android tablet or phone into a low-latency Windows remote desktop and wireless extended display, with unified file transfer and manual clipboard sync.
+InPalm turns your Android tablet or phone into a low-latency Windows remote desktop and wireless extended display, with unified file transfer and manual clipboard sync.
 
 [核心功能](#核心功能) · [界面预览](#界面预览) · [快速上手](#快速上手) · [工程结构](#工程结构) · [从源码构建](#从源码构建) · [后续优化与限制](#后续优化与限制) · [安全与许可](#安全与许可)
 

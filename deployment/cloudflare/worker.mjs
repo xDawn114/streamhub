@@ -19,7 +19,7 @@ export async function serve(request, fetchUpstream = fetch, signedManifests = ma
   const url = new URL(request.url);
   if (!["GET", "HEAD"].includes(request.method)) return response(null, 405, { Allow: "GET, HEAD" });
   if (url.search || url.pathname.includes("%")) return response(null, 404);
-  if (url.pathname === "/") return response(request.method === "HEAD" ? null : "iControl internal updates\n", 200,
+  if (url.pathname === "/") return response(request.method === "HEAD" ? null : "InPalm internal updates\n", 200,
     { "Content-Type": "text/plain; charset=utf-8" });
   const isFeed = FEED.test(url.pathname);
   if (!isFeed && !PACKAGE.test(url.pathname)) return response(null, 404);

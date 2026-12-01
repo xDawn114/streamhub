@@ -1343,7 +1343,7 @@ public final class HubActivity extends Activity {
                                         .show()
                                         .getButton(AlertDialog.BUTTON_POSITIVE)
                                         .setTextColor(DANGER));
-        settings.addView(label("我控制 · iControl", 13, MUTED));
+        settings.addView(label("我控制 · InPalm — Control stays in your palm.", 13, MUTED));
     }
 
     private void buildAudioVideoPage(LinearLayout advancedPage) {

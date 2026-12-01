@@ -6,7 +6,7 @@ static class InputProbe
     {
         var thread = new Thread(() => {
             System.Windows.Forms.Application.EnableVisualStyles();
-            using var form = new System.Windows.Forms.Form { Text = "iControl input test", Width = 620, Height = 340,
+            using var form = new System.Windows.Forms.Form { Text = "InPalm input test", Width = 620, Height = 340,
                 StartPosition = System.Windows.Forms.FormStartPosition.Manual, Location = new(10, 10),
                 BackColor = System.Drawing.Color.LightGreen, KeyPreview = true };
             var button = new System.Windows.Forms.Button { Text = "Mouse test", Left = 30, Top = 35, Width = 180, Height = 65 };

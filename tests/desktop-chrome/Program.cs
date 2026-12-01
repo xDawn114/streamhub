@@ -48,7 +48,7 @@ internal static class Program
         });
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         var window = new MainWindow(runtime, Path.Combine(root, "appearance.json"))
-        { Title = "iControl · 本机界面预览", ShowActivated = interactive, ShowInTaskbar = interactive };
+        { Title = "InPalm · 本机界面预览", ShowActivated = interactive, ShowInTaskbar = interactive };
         if (!interactive) { window.Left = -20000; window.Top = -20000; }
         window.Closed += (_, _) => window.DisposeWindow();
         window.Loaded += async (_, _) =>

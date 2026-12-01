@@ -7,9 +7,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>我控制</AssemblyName>
-    <Product>我控制 · iControl</Product>
-    <Title>我控制 · iControl</Title>
-    <Description>iControl Windows 远程控制与扩展屏</Description>
+    <Product>我控制 · InPalm</Product>
+    <Title>我控制 · InPalm</Title>
+    <Description>我控制 / InPalm — Control stays in your palm. (Windows 远程控制与扩展屏)</Description>
     <ApplicationIcon>Assets\我控制.ico</ApplicationIcon>
     <Company>我控制</Company>
     <RootNamespace>StreamHub.Host</RootNamespace>

@@ -124,7 +124,7 @@ internal static class Program
                 {
                     ((Grid)window.FindName("DevicePermissionsDialog")).Visibility=Visibility.Collapsed;
                     ((TabControl)window.FindName("SettingsCategories")).SelectedIndex=0;
-                    window.Title="iControl - Touch Regression";
+                    window.Title="InPalm - Touch Regression";
                     window.Left=120;window.Top=80;window.ShowInTaskbar=true;
                     window.UpdateLayout();
                     var viewer=(ScrollViewer)((TabItem)((TabControl)window.FindName("SettingsCategories")).SelectedItem).Content;

@@ -35,7 +35,7 @@ jobs:
       - name: Check themes, dropdown geometry and nested Escape handling offscreen
         shell: pwsh
         run: |
-          dotnet run --project tests/theme-controls/ThemeControlChecks.csproj -c Release -- (Join-Path $env:RUNNER_TEMP 'icontrol-theme-controls')
+          dotnet run --project tests/theme-controls/ThemeControlChecks.csproj -c Release -- (Join-Path $env:RUNNER_TEMP 'inpalm-theme-controls')
           if ($LASTEXITCODE -ne 0) { throw 'Theme and keyboard routing checks failed' }
       - name: Check isolated control boundary, computer policies and firewall rules
         shell: pwsh
@@ -49,7 +49,7 @@ jobs:
       - name: Check device grants and exact media revocation with isolated fixtures
         shell: pwsh
         run: |
-          dotnet run --project tests/device-grants/DeviceGrantChecks.csproj -c Release -- (Join-Path $env:RUNNER_TEMP 'icontrol-device-grants')
+          dotnet run --project tests/device-grants/DeviceGrantChecks.csproj -c Release -- (Join-Path $env:RUNNER_TEMP 'inpalm-device-grants')
           if ($LASTEXITCODE -ne 0) { throw 'Device grant checks failed' }
       - name: Check encoder cache migration and bounded install prewarm
         shell: pwsh
@@ -60,17 +60,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./tests/publication/Run.ps1 -FixtureRoot (Join-Path $env:RUNNER_TEMP 'icontrol-release-catalogs')
-          dotnet run --project tests/delivery/DeliveryChecks.csproj -c Release -- (Join-Path $env:RUNNER_TEMP 'icontrol-update-delivery')
+          & ./tests/publication/Run.ps1 -FixtureRoot (Join-Path $env:RUNNER_TEMP 'inpalm-release-catalogs')
+          dotnet run --project tests/delivery/DeliveryChecks.csproj -c Release -- (Join-Path $env:RUNNER_TEMP 'inpalm-update-delivery')
           if ($LASTEXITCODE -ne 0) { throw 'Update delivery checks failed' }
       - name: Check signing integration refusal paths without credentials
         shell: pwsh
         run: |
-          & ./tests/signing/Run.ps1 -FixtureRoot (Join-Path $env:RUNNER_TEMP 'icontrol-signing-fixtures')
+          & ./tests/signing/Run.ps1 -FixtureRoot (Join-Path $env:RUNNER_TEMP 'inpalm-signing-fixtures')
       - name: Check temporary assistance lifecycle with isolated state
         shell: pwsh
         run: |
-          dotnet run --project tests/assistance/AssistanceChecks.csproj -c Release -- (Join-Path $env:RUNNER_TEMP 'icontrol-assistance-fixtures')
+          dotnet run --project tests/assistance/AssistanceChecks.csproj -c Release -- (Join-Path $env:RUNNER_TEMP 'inpalm-assistance-fixtures')
           if ($LASTEXITCODE -ne 0) { throw 'Temporary assistance checks failed' }
       - name: Archive unsigned app and service build evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

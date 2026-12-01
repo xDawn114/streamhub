@@ -38,7 +38,7 @@ internal sealed class SessionNoticeWindow : Window
         ShowInTaskbar = false; ShowActivated = false; Topmost = true;
         var row = new Grid(); row.ColumnDefinitions.Add(new()); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var text = new StackPanel();
-        var heading = new TextBlock { Text = "我控制 | iControl · 正在被远程控制", FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) };
+        var heading = new TextBlock { Text = "我控制 | InPalm · 正在被远程控制", FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) };
         heading.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
         _identity.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
         text.Children.Add(heading);

@@ -64,7 +64,7 @@ var trace = new InstallTrace(id, 169, 1234, "entry", now, now, 0);
 File.WriteAllText(log, JsonSerializer.Serialize(trace with { Phase = "untrusted arbitrary message" }));
 Check(InstallTrace.Read(log, id, 169, now) is null, "unrecognized status cannot inject progress text");
 File.WriteAllText(log, "broken json"); Check(InstallTrace.Read(log, id, 169, now) is null, "interrupted trace does not break the update page");
-var mutexName = "Local\\iControl-install-test-" + Guid.NewGuid().ToString("N");
+var mutexName = "Local\\InPalm-install-test-" + Guid.NewGuid().ToString("N");
 using (var existing = new Mutex(false, mutexName))
 {
     using (var acquired = InstallTransactionLock.TryAcquire(mutexName))

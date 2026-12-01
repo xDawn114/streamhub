@@ -7,7 +7,7 @@ namespace StreamHub.Service;
 // No additional window, focus, input handler or lifetime is introduced.
 internal static class PrivacyScreenBrand
 {
-    internal const string Title = "我控制 | iControl";
+    internal const string Title = "我控制 | InPalm";
     internal const string Message = "本机已开启黑屏防护，当前正在被远程控制。";
     internal const string Recovery = "按 Ctrl+Alt+F12 立即恢复本机屏幕";
     private static readonly Lazy<IntPtr> Icon = new(() =>

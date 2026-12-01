@@ -1,4 +1,4 @@
-name: iControl Windows source
+name: InPalm Windows source
 queries:
   - uses: security-extended
 # Manual compilation scopes extraction to host/service/installer and their linked

@@ -1,4 +1,4 @@
-name: iControl Android Java source
+name: InPalm Android Java source
 queries:
   - uses: security-extended
 paths:

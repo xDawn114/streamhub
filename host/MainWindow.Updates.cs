@@ -324,7 +324,7 @@ public partial class MainWindow
         }
         return new(() => Process.Start(start) ?? throw new IOException("Windows 未返回安装进程。"), packageLock, action =>
         {
-            var worker = new Thread(() => action()) { IsBackground = true, Name = "iControl installer launch" };
+            var worker = new Thread(() => action()) { IsBackground = true, Name = "InPalm installer launch" };
             worker.SetApartmentState(ApartmentState.STA);
             worker.Start();
         }, Observe);

@@ -1,4 +1,4 @@
-name: iControl modified Sunshine source
+name: InPalm modified Sunshine source
 queries:
   - uses: security-extended
 # Standalone config for a MANUAL build of the complete, hash-verified modified
