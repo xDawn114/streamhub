@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>我控制 | iControl 下载</title>
+<title>InPalm 下载</title>
 <style>
   body{font:16px/1.75 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;max-width:46rem;margin:2.5rem auto;padding:0 1.2rem;color:#1b1f24;background:#fff}
   a{color:#2f70e0}
@@ -10,26 +10,24 @@
   .hint{background:#fff7e6;border:1px solid #f0d9a8;border-radius:6px;padding:.85rem 1rem;margin:1rem 0}
   .meta{color:#5b6572;font-size:.92em}
 </style>
-<h1>我控制 | iControl</h1>
-<p>手动安装版 <strong>0.8.48 / 190</strong> · 2026-11-30</p>
+<h1>InPalm</h1>
+<p>手动安装版 <strong>0.8.49 / 191</strong> · 2026-12-06</p>
 <p>
-  <a href="https://github.com/xDawn114/streamhub/releases/download/v0.8.48-source.190/iControl-Windows-0.8.48-190-UNSIGNED.exe">下载 Windows 安装包</a>
+  <a href="https://github.com/xDawn114/streamhub/releases/download/v0.8.49-bin.191/InPalm-Windows-Setup.exe">下载 Windows 安装包</a>
   ·
-  <a href="https://github.com/xDawn114/streamhub/releases/download/v0.8.48-source.190/iControl-Android-0.8.48-190.apk">下载 Android 安装包</a>
+  <a href="packages/internal/0.8.49-191/2b5592fa220936fc44a844531389ece6c9e26a088b49a530dfce74df9562acf4/android.apk">下载 Android 安装包</a>
   ·
-  <a href="https://github.com/xDawn114/streamhub/releases/tag/v0.8.48-source.190">全部文件与 SHA256</a>
-  ·
-  <a href="https://github.com/xDawn114/streamhub/tree/v0.8.48-source.190">源码</a>
+  <a href="https://github.com/xDawn114/streamhub/releases">全部文件与 SHA256</a>
 </p>
 <div class="hint">
-  Windows 安装器未取得可信代码签名，文件名标为 <strong>UNSIGNED</strong>。首次运行会提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可，这不是文件损坏。
+  Windows 安装器未取得可信代码签名。首次运行会提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可，不是文件损坏。
 </div>
-<p>本版<strong>不支持应用内自动更新</strong>，请手动下载后覆盖安装。应用内更新仍只查询版本，不下载、也不安装。</p>
+<p>本版<strong>不支持应用内自动更新</strong>，请手动下载覆盖安装。191 起应用内检查改用新的 v2 清单。</p>
 <p class="meta">
-  Windows SHA256：<code>AC01531A0C6FAA855ACEBA9E5D6F7782A60CFBE26B59AF04C6173CF3E89A3FD2</code><br>
-  Android SHA256：<code>923405EC68B2A67D897C81A0B06D44F97B22646FB05D81015073B28FAF0F1A81</code><br>
-  核对：<code>Get-FileHash -Algorithm SHA256 -LiteralPath '.\iControl-Windows-0.8.48-190-UNSIGNED.exe'</code>。哈希一致只说明与清单相符，不等同于数字签名或安全扫描通过。
+  Windows SHA256：<code>44ACC6CEE4E009F5EB076D80EB25515D820F56BFE4AB531A9ED9FE53AAA35ED6</code><br>
+  Android SHA256：<code>2B5592FA220936FC44A844531389ECE6C9E26A088B49A530DFCE74DF9562ACF4</code><br>
+  核对：<code>Get-FileHash -Algorithm SHA256 -LiteralPath '.\InPalm-Windows-Setup.exe'</code>
 </p>
-<p class="meta">Android 沿用原发布签名，安装确认由系统处理。平板与手机版本号可能与电脑端不同，升级请分别核对。远程协助功能仍在冻结，正式界面不显示入口。</p>
-<p class="meta">本项目已向 SignPath Foundation 申请代码签名，尚未获批；当前不提供任何可信 Windows 签名。</p>
+<p class="meta">本版修复锁屏密码自动填入（Winlogon 安全桌面注入失败），品牌更名为 InPalm。远程协助仍在冻结，正式入口不显示。</p>
+<p class="meta">本项目已向 SignPath Foundation 申请代码签名，尚未获批。</p>
 </html>
