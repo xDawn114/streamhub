@@ -21,5 +21,12 @@ public static class PrivacyScreenPolicy
         !enabled ? "远控隐私保护已关闭" : active ? "远控隐私保护已开启，本机显示黑屏" :
         authenticatedStream && remoteEngineRunning ? "正在开启本机隐私黑屏" : "已开启，等待远控串流出画";
 
+    public static string CoverageMessage(bool? locked) => locked switch
+    {
+        true => "远控隐私保护已开启，但无法遮挡 Windows 锁屏界面",
+        false => Message(true, true, true, true),
+        null => "远控隐私保护已开启，但暂时无法确认本机是否已遮挡"
+    };
+
     public static string RetryLimitMessage() => "隐私黑屏助手连续失败，已停止自动重试；请关闭后重新开启隐私保护。";
 }

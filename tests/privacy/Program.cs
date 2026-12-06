@@ -44,6 +44,9 @@ Check(!PrivacyScreenPolicy.ShouldRetry(PrivacyScreenPolicy.MaxConsecutiveFailure
 Check(PrivacyScreenPolicy.RetryLimitMessage().Contains("停止自动重试"), "达到隐私黑屏失败上限时应给出恢复提示。");
 Check(PrivacyScreenPolicy.Message(true, false, false, true).Contains("等待"), "未出画时应显示等待状态。");
 Check(PrivacyScreenPolicy.Message(true, true, true, true).Contains("黑屏"), "激活时应显示黑屏状态。");
+Check(PrivacyScreenPolicy.CoverageMessage(true).Contains("无法遮挡 Windows 锁屏界面"), "助手存活不代表锁屏界面已被遮挡。");
+Check(PrivacyScreenPolicy.CoverageMessage(null).Contains("无法确认"), "锁屏状态未知时不得宣称遮挡有效。");
+Check(PrivacyScreenPolicy.CoverageMessage(false).Contains("本机显示黑屏"), "解锁回到普通桌面后恢复报告遮挡。");
 Console.WriteLine("PrivacyScreenPolicy checks passed.");
 
 using (var first = PrivacyScreenLifetime.Create())
@@ -72,6 +75,26 @@ foreach (var invalid in new[] { "", "StreamHub.PrivacyStop.test", @"Global\Strea
     catch (ArgumentException) { }
 }
 Console.WriteLine("PrivacyScreenLifetime wakeup and isolation checks passed.");
+
+using (var lifetime = PrivacyScreenLifetime.Create())
+using (var normal = PrivacyScreenLifetime.OpenHeartbeat(lifetime.Name))
+{
+    lifetime.Heartbeat(6000);
+    Check(normal.WaitOne(0), "Existing overlay must still receive bounded heartbeats on its original event.");
+    lifetime.EnableNegotiatedHeartbeat();
+    using var fast = PrivacyScreenLifetime.OpenNegotiatedHeartbeat(lifetime.Name, false);
+    using var bounded = PrivacyScreenLifetime.OpenNegotiatedHeartbeat(lifetime.Name, true);
+    lifetime.Heartbeat(12000);
+    Check(fast.WaitOne(0) && !normal.WaitOne(0) && !bounded.WaitOne(0), "A fast heartbeat must keep its 12-second budget.");
+    lifetime.Heartbeat(6000);
+    Check(bounded.WaitOne(0) && !normal.WaitOne(0) && !fast.WaitOne(0), "A bounded heartbeat must keep its 6-second budget.");
+    lifetime.Heartbeat(25000);
+    Check(normal.WaitOne(0) && !fast.WaitOne(0) && !bounded.WaitOne(0), "Legacy heartbeat must retain its original budget.");
+    Check(!lifetime.IsStopping, "Opening recovery events must not request recovery.");
+    lifetime.RequestStop();
+    Check(lifetime.IsStopping, "Status must distinguish display restoration from active privacy.");
+}
+Console.WriteLine("Privacy display heartbeat channels and restore status checks passed.");
 
 if (args.Length == 1 && args[0] == "--job-object-recovery")
 {

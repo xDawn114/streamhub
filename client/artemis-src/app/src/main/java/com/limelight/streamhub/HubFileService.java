@@ -130,7 +130,7 @@ public final class HubFileService extends Service {
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
-                .setContentTitle("我控制 · 文件传输")
+                .setContentTitle("InPalm · 文件传输")
                 .setContentText(message)
                 .setContentIntent(open)
                 .setOngoing(true)

@@ -20,9 +20,9 @@ public static class SessionNotificationPolicy
         // Informational toasts are captured with the main desktop. The host's
         // live status/tray remains visible; permission and security alerts use other paths.
         if (current is "both-streaming" or "remote-streaming" or "remote-verifying") return null;
-        if (current is "tablet-streaming" or "tablet-verifying") return new("我控制 · 平板副屏已连接", "电脑正在使用平板作为副屏。");
+        if (current is "tablet-streaming" or "tablet-verifying") return new("InPalm · 平板副屏已连接", "电脑正在使用平板作为副屏。");
         if (previous is "remote-streaming" or "remote-verifying" or "tablet-streaming" or "tablet-verifying" or "both-streaming")
-            return new("我控制 · 串流已结束", "当前远程画面已断开，电脑显示状态正在收尾。");
+            return new("InPalm · 串流已结束", "当前远程画面已断开，电脑显示状态正在收尾。");
         return null;
     }
 }

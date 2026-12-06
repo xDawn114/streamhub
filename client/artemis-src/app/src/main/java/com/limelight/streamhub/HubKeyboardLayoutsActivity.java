@@ -42,7 +42,7 @@ public final class HubKeyboardLayoutsActivity extends HubSecondaryActivity {
         action(box,"导出当前布局",false,()->{
             try {pendingExport=exportJson(getSharedPreferences(layout(),MODE_PRIVATE));
                 Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
-                intent.putExtra(Intent.EXTRA_TITLE,"我控制-键盘布局.json");choose(intent,EXPORT);
+                intent.putExtra(Intent.EXTRA_TITLE,"InPalm-键盘布局.json");choose(intent,EXPORT);
             }catch(Exception error){message("无法导出布局："+error.getMessage());}
         });
         LinearLayout shortcuts=card(content,"自定义快捷键");
@@ -51,7 +51,7 @@ public final class HubKeyboardLayoutsActivity extends HubSecondaryActivity {
         action(shortcuts,"导出快捷键文件",false,()->{
             pendingExport=getSharedPreferences(HubShortcutBindings.PREFS,MODE_PRIVATE).getString(HubShortcutBindings.KEY,"{\"data\":[]}");
             Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
-            intent.putExtra(Intent.EXTRA_TITLE,"我控制-快捷键.json");choose(intent,EXPORT_SHORTCUTS);
+            intent.putExtra(Intent.EXTRA_TITLE,"InPalm-快捷键.json");choose(intent,EXPORT_SHORTCUTS);
         });
         LinearLayout danger=card(content,"");
         Button reset=action(danger,"还原当前布局",false,()->HubStreamUi.hubDialog(this).setTitle("还原当前键盘布局？")

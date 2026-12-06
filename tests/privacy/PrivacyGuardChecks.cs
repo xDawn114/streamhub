@@ -64,6 +64,23 @@ internal static class PrivacyGuardChecks
             }
             finally { Stop(engine); Stop(owner); }
         }
+        using (var engine = Fixture())
+        using (var owner = Fixture())
+        {
+            try
+            {
+                var path = Environment.GetEnvironmentVariable("ComSpec") ?? Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                var session = (uint)engine.SessionId;
+                using var guard = PrivacyScreenGuard.Open(engine.Id, engine.StartTime.ToFileTimeUtc(),
+                    owner.Id, owner.StartTime.ToFileTimeUtc(), 25000, Environment.TickCount64 + 25000, session, path);
+                Check(!guard.NeedsRecovery(true, session, 6000), "The first bounded heartbeat must keep the healthy stream.");
+                Check(!guard.NeedsRecovery(true, session, 25000), "A queued legacy heartbeat must not widen the bounded deadline.");
+                await Task.Delay(6200);
+                Check(guard.NeedsRecovery(false, session), "First-frame heartbeat did not shorten the preparation window to the negotiated budget.");
+                Check(guard.EndRemoteBeforeReveal(), "Negotiated timeout did not stop the original engine.");
+            }
+            finally { Stop(engine); Stop(owner); }
+        }
         Console.WriteLine("Privacy deadline boundaries, legacy compatibility, generation isolation and five guard faults passed.");
     }
 }

@@ -14,6 +14,16 @@ import java.util.function.IntSupplier;
 public final class HubGamePanelBridge {
     private HubGamePanelBridge() {}
 
+    public static boolean compatibleTouch(Context context) {
+        return context.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE)
+                .getBoolean("touch_compatibility", false);
+    }
+
+    public static int inputMode(Context context) {
+        return context.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE)
+                .getInt("input_mode", compatibleTouch(context) ? 0 : 1);
+    }
+
     public static void diagnostics(Activity activity, HubStreamPage page, String summary) {
         page.add(HubStreamUi.diagnosticsContent(activity, summary, true));
     }
@@ -70,9 +80,7 @@ public final class HubGamePanelBridge {
             Runnable changed) {
         releaseTouches.run();
         String[] choices = {"桌面兼容触控（锁屏自动适配）", "原生多点触控（标题栏自动适配）", "触控板鼠标"};
-        boolean compat =
-                activity.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE)
-                        .getBoolean("touch_compatibility", true);
+        boolean compat = compatibleTouch(activity);
         int selected = trackpad ? 2 : compat ? 0 : 1;
         return HubStreamPage.choiceList(
                 HubStreamUi.context(activity),

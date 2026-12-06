@@ -148,7 +148,7 @@ internal sealed partial class RollbackCatalog
             && document.RootElement.TryGetProperty("productId", out var product)
             && product.ValueKind == JsonValueKind.String && product.GetString() == Product) return document;
         document.Dispose();
-        throw new IOException("备份不属于我控制。");
+        throw new IOException("备份不属于InPalm。");
     }
 
     private bool MarkerMatchesInstall(JsonDocument marker) => marker.RootElement.TryGetProperty("root", out var root)

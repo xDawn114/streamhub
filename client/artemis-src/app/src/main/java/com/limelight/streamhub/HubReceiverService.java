@@ -267,7 +267,7 @@ public final class HubReceiverService extends Service {
                         ? new Notification.Builder(this, CHANNEL)
                         : new Notification.Builder(this);
         builder.setSmallIcon(android.R.drawable.ic_menu_share)
-                .setContentTitle(request == null ? "我控制 · 等待电脑副屏请求" : "电脑请求使用此设备作为副屏")
+                .setContentTitle(request == null ? "InPalm · 等待电脑副屏请求" : "电脑请求使用此设备作为副屏")
                 .setContentText(request == null ? "点此打开；可在连接页关闭接收" : "点按接受，或选择拒绝")
                 .setContentIntent(content)
                 .setOngoing(true)

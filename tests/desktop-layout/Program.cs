@@ -169,7 +169,7 @@ internal static class Program
     var row=N<ItemsControl>("BoundDevicesList").Items.Cast<object>().Single(r=>(string)P(r,"Id")=="active-device-123456");
     Check((string)P(row,"Name")=="宿舍平板"&&((string)P(row,"LastContact")).Contains("最后联系")&&(string)P(row,"TypeText")=="平板","alias, type and genuine contact shown");
     Check(!(bool)P(row,"CanConnect")&&(bool)P(row,"CanOpenFiles"),"file shortcut remains reachable while receiver is unconfirmed");
-    Check(w.FindName("BrandVersion")==null&&w.Title=="我控制","titlebar retains just the product name");
+    Check(w.FindName("BrandVersion")==null&&w.Title=="InPalm","titlebar retains just the product name");
     Check(w.FindName("FileEmptySendButton")==null,"empty state does not duplicate the primary send button");
     Check(N<TextBlock>("HomeSummaryText").Text.Contains("接受连接")&&N<TextBlock>("HomePrivacyText").Visibility==Visibility.Collapsed,"home exposes acceptance without false privacy claim");
     Check(!N<Button>("SendFileButton").IsEnabled&&N<TextBlock>("FileTasksEmptyText").Visibility==Visibility.Visible&&N<ListBox>("FileTaskList").Visibility==Visibility.Collapsed,"disabled transfers show empty state and disable sending");
@@ -261,8 +261,10 @@ internal static class Program
     Invoke("OpenDevices_Click");Pump();
     Check(N<Grid>("BindingDialog").Visibility==Visibility.Visible&&N<TextBlock>("BindingCodeText").Text=="123456"&&N<TextBlock>("BindingCountdownText").Text.Contains("有效期剩余"),"binding modal preserves six-digit code and countdown");
     typeof(MainWindow).GetField("_addresses",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(w,new[]{"192.168.1.8","100.89.1.2","172.20.10.3"});
-    Async("RefreshLocalBindingAsync");
-    var bindingAddresses = N<TextBlock>("BindingAddressText").Text.Split(Environment.NewLine)
+    // The fixture completes synchronously. Do not pump the live refresh timer between injection and assertion.
+    ((Task)typeof(MainWindow).GetMethod("RefreshLocalBindingAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+        .Invoke(w, null)!).GetAwaiter().GetResult();
+    var bindingAddresses = N<TextBlock>("BindingAddressText").Text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
         .Select(line => line.Split('：', 2)).ToArray();
     Check(bindingAddresses.Length == 2 && bindingAddresses.All(parts => parts.Length == 2 && !string.IsNullOrWhiteSpace(parts[0])) &&
         bindingAddresses.Select(parts => parts[1]).ToHashSet().SetEquals(new[] { "192.168.1.8", "172.20.10.3" }),

@@ -21,7 +21,7 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
         {
-            MessageBox.Show("安装或卸载需要管理员权限，请允许 Windows 的权限确认。", "我控制", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show("安装或卸载需要管理员权限，请允许 Windows 的权限确认。", "InPalm", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 5;
         }
         if (!options.VerifyOnly)
@@ -36,7 +36,7 @@ internal static class Program
         using var transaction = InstallTransactionLock.TryAcquire(@"Global\StreamHub.InstallTransaction");
         if (transaction is null)
         {
-            if (!options.Quiet) MessageBox.Show("另一项安装或恢复正在进行，请等待它完成。", "我控制");
+            if (!options.Quiet) MessageBox.Show("另一项安装或恢复正在进行，请等待它完成。", "InPalm");
             return 16;
         }
         options.OwnsTransaction = true;
@@ -89,7 +89,7 @@ internal sealed class InstallWindow : Form
         _options = options;
         _existing = InstallationLocation.Read();
         options.InstallRoot = _existing.SelectRoot(options.InstallRoot, options.InstallRootExplicit);
-        Text = options.Rollback ? "恢复我控制上个版本" : options.Uninstall ? "卸载我控制" : "我控制 · 电脑端安装";
+        Text = options.Rollback ? "恢复InPalm上个版本" : options.Uninstall ? "卸载InPalm" : "InPalm · 电脑端安装";
         ClientSize = new Size(650, 580);
         MinimumSize = new Size(666, 619);
         StartPosition = FormStartPosition.CenterScreen;
@@ -100,7 +100,7 @@ internal sealed class InstallWindow : Form
         var locationLabel = new Label { Text = "安装位置", AutoSize = true, Location = new Point(30, 112) };
         _directory = new TextBox { Text = options.InstallRoot, Location = new Point(30, 140), Size = new Size(482, 30), ReadOnly = options.Uninstall || options.Rollback, AccessibleName = "安装位置", Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         _browse = new Button { Text = "选择位置", Location = new Point(524, 138), Size = new Size(98, 34), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-        _browse.Click += (_, _) => { using var picker = new FolderBrowserDialog { Description = "选择我控制的安装文件夹", SelectedPath = _directory.Text }; if (picker.ShowDialog(this) == DialogResult.OK) _directory.Text = picker.SelectedPath; };
+        _browse.Click += (_, _) => { using var picker = new FolderBrowserDialog { Description = "选择InPalm的安装文件夹", SelectedPath = _directory.Text }; if (picker.ShowDialog(this) == DialogResult.OK) _directory.Text = picker.SelectedPath; };
         _locationStatus = new Label { AutoSize = true, MaximumSize = new Size(592, 0), Location = new Point(30, 182), AccessibleName = "安装位置状态" };
         _useExisting = new LinkLabel { Text = "使用原位置修复", AutoSize = true, Location = new Point(30, 213), LinkColor = Color.FromArgb(47, 89, 214), ActiveLinkColor = Color.FromArgb(35, 67, 170) };
         _useExisting.LinkClicked += (_, _) => UseExistingLocation();
@@ -131,7 +131,7 @@ internal sealed class InstallWindow : Form
         _showUseExisting = false;
         _locationStatus.ForeColor = Color.FromArgb(87, 97, 112);
         var repair = _existing.CanRepair && InstallationLocation.Same(_directory.Text, _existing.Root!);
-        _title.Text = _options.Rollback ? "恢复上个版本" : _options.Uninstall ? "卸载我控制" : _existing.CanRepair ? "更新或修复我控制" : "安装我控制";
+        _title.Text = _options.Rollback ? "恢复上个版本" : _options.Uninstall ? "卸载InPalm" : _existing.CanRepair ? "更新或修复InPalm" : "安装InPalm";
         if (!_completed) _execute.Text = _options.Rollback ? "恢复上个版本" : _options.Uninstall ? "开始卸载" : _existing.CanRepair ? "更新 / 修复" : "开始安装";
         try
         {
@@ -201,7 +201,7 @@ internal sealed class InstallWindow : Form
                 var deployment = new Deployment(_options, message => BeginInvoke(() => _log.AppendText(message + Environment.NewLine)));
                 if (_options.Rollback) deployment.Rollback(); else if (_options.Uninstall) deployment.Uninstall(); else deployment.Install();
             });
-            _log.AppendText((_options.Rollback ? "上个版本已恢复。请重新打开我控制。" : _options.Uninstall ? "卸载完成。配置与共享驱动已保留。" : "安装完成，请从桌面或开始菜单打开我控制。") + Environment.NewLine);
+            _log.AppendText((_options.Rollback ? "上个版本已恢复。请重新打开InPalm。" : _options.Uninstall ? "卸载完成。配置与共享驱动已保留。" : "安装完成，请从桌面或开始菜单打开InPalm。") + Environment.NewLine);
             _completed = true;
             _execute.Text = "完成";
             new Deployment(_options, _ => { }).Stage("complete", 0);

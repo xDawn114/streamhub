@@ -116,7 +116,7 @@ public partial class MainWindow
             if (!manual && _updateNotifiedCode != _availableUpdate.VersionCode && System.Windows.Application.Current is App app)
             {
                 _updateNotifiedCode = _availableUpdate.VersionCode;
-                app.ShowSessionNotification("发现我控制新版本", $"{_availableUpdate.Version} / {_availableUpdate.VersionCode}，请在设置 → 版本与更新查看。");
+                app.ShowSessionNotification("发现InPalm新版本", $"{_availableUpdate.Version} / {_availableUpdate.VersionCode}，请在设置 → 版本与更新查看。");
             }
         }
         catch (NoNewUpdateException)
@@ -251,7 +251,7 @@ public partial class MainWindow
             var pointer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "StreamHub", "installer", "latest-rollback.json");
             if (!File.Exists(pointer)) throw new IOException("尚无可用的升级备份。首次安装不能恢复上版。");
             if (MessageBox.Show(this, "恢复上次升级前的程序？\n绑定和个人设置保留。请先结束串流和当前文件操作。", "恢复上个版本", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
-            var launch = LaunchUpdate(Path.Combine(AppContext.BaseDirectory, "卸载串流中心.exe"), ["--rollback", "--require-idle"]);
+            var launch = LaunchUpdate(Path.Combine(AppContext.BaseDirectory, "InPalm.Uninstall.exe"), ["--rollback", "--require-idle"]);
             _installerInFlight = true; _installerHasProcess = false; RenderUpdateActions();
             _installerWork = TrackInstallerAsync(launch, null);
             try { await _installerWork.WaitAsync(TimeSpan.FromSeconds(45), _closing.Token); }
@@ -292,7 +292,7 @@ public partial class MainWindow
             Remember("exited", installer.Id, installer.ExitCode);
             UpdateStateText.Text = installer.ExitCode switch
             {
-                0 => attempt is null ? "恢复向导已退出，请重新打开我控制确认版本。" : "安装器已退出，请重新打开我控制确认新版本。",
+                0 => attempt is null ? "恢复向导已退出，请重新打开InPalm确认版本。" : "安装器已退出，请重新打开InPalm确认新版本。",
                 16 => "另一项安装或恢复正在进行，请等待它完成。",
                 17 => "恢复程序等待上个进程退出超时，可稍后重试。",
                 _ => "安装未完成，请查看安装记录后重试。"

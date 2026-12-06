@@ -9,7 +9,7 @@ if($PublisherSha256.Count -lt 1 -or $PublisherSha256.Count -gt 8 -or
     @($PublisherSha256 | Where-Object {$_ -notmatch '^[A-Fa-f0-9]{64}$'}).Count){throw '签名服务必须固定真实发布者SHA256，不能从服务回复接受新身份。'}
 $provider=(Resolve-Path -LiteralPath $ProviderScript).Path
 if([IO.Path]::GetExtension($provider) -ne '.ps1'){throw '签名适配器必须为本机PowerShell脚本。'}
-$allowed=@('我控制.exe','串流中心后台.exe','卸载串流中心.exe','我控制-电脑端安装.exe','串流中心安装.exe')
+$allowed=@('InPalm.exe','InPalm.Service.exe','InPalm.Uninstall.exe','InPalm-Windows-Setup.exe','InPalm.Setup.exe')
 $resolved=@(foreach($file in $Files){
     $item=Get-Item -LiteralPath $file
     if($item.PSIsContainer -or $item.Name -cnotin $allowed){throw "不属于产品自有签名范围：$file"}

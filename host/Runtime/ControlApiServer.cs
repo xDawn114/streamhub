@@ -256,7 +256,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         }
         catch
         {
-            LastError = "设备绑定接口启动失败，请确认 49199 端口未被占用，或重新打开我控制。";
+            LastError = "设备绑定接口启动失败，请确认 49199 端口未被占用，或重新打开InPalm。";
             if (_server is not null) { await _server.DisposeAsync().ConfigureAwait(false); _server = null; }
             throw new InvalidOperationException(LastError);
         }
@@ -864,7 +864,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
     private async Task<RuntimeStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
         var response = await runtime.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        if (!response.Success || response.Status is null) throw new ApiError(503, "电脑后台尚未就绪，请在电脑端打开我控制检查。");
+        if (!response.Success || response.Status is null) throw new ApiError(503, "电脑后台尚未就绪，请在电脑端打开InPalm检查。");
         return response.Status;
     }
 

@@ -21,7 +21,7 @@ if (-not $version.installerSigningPending) { throw '待签包没有保留安装�
 
 $steps = @(
     [ordered]@{ order = 1; name = '冻结来源'; action = '记录 SourceRevision、候选清单 SHA256 和磁盘空间；冻结后不改输入' },
-    [ordered]@{ order = 2; name = '自有程序签名'; action = '上传我控制.exe、串流中心后台.exe、卸载串流中心.exe，等待人工批准' },
+    [ordered]@{ order = 2; name = '自有程序签名'; action = '上传InPalm.exe、InPalm.Service.exe、InPalm.Uninstall.exe，等待人工批准' },
     [ordered]@{ order = 3; name = '自有程序校验'; action = '校验 Authenticode、时间戳、发布者指纹、版本和目录中只有三个文件' },
     [ordered]@{ order = 4; name = '重新打包'; action = '用已签程序重新生成载荷、组件清单和安装器，不能沿用旧安装器' },
     [ordered]@{ order = 5; name = '安装器签名'; action = '上传新生成的安装器，等待第二次人工批准' },
@@ -48,7 +48,7 @@ if ($Mode -eq 'Verify') {
     & (Join-Path $PSScriptRoot 'Test-WindowsSignedArtifacts.ps1') -Directory $SignedOwnedRoot -Kind Owned | Out-Null
     $verification = Join-Path $output 'payload-check'
     New-Item -ItemType Directory -Force -Path $verification | Out-Null
-    & dotnet run --project (Join-Path $PSScriptRoot 'ResourceVerifier/ResourceVerifier.csproj') -c Release -- (Join-Path $SignedInstallerRoot '我控制-电脑端安装.exe') payload $verification
+    & dotnet run --project (Join-Path $PSScriptRoot 'ResourceVerifier/ResourceVerifier.csproj') -c Release -- (Join-Path $SignedInstallerRoot 'InPalm-Windows-Setup.exe') payload $verification
     if ($LASTEXITCODE -ne 0) { throw '安装器载荷校验失败。' }
     & (Join-Path $PSScriptRoot 'Test-WindowsSignedArtifacts.ps1') -Directory $SignedInstallerRoot -Kind Installer | Out-Null
     $record.ready = $true

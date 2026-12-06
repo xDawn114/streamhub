@@ -81,6 +81,14 @@ internal static class Program
             catch (Exception) { Environment.ExitCode = 1; }
             return;
         }
+        if (args.Length == 6 && args[0] == "--privacy-display")
+        {
+            try { Environment.ExitCode = PrivacyDisplayRecovery.Run(args); }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException or OverflowException or
+                System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+            { Environment.ExitCode = PrivacyDisplayRecovery.StartupFailed; }
+            return;
+        }
         if (args.Length is 2 or 8 && args[0] == "--privacy-screen")
         {
             // Fixed helper entry point. The service starts it only after an

@@ -15,7 +15,7 @@ internal static class Program
         Directory.CreateDirectory(root);
         Directory.CreateDirectory(evidence);
         File.WriteAllText(Path.Combine(root, ".streamhub-install.json"), "{\"productId\":\"StreamHub.PC.0b1e5f94\"}");
-        var assembly = Assembly.Load("串流中心安装");
+        var assembly = Assembly.Load("InPalm.Setup");
         var deploymentType = assembly.GetType("StreamHub.Installer.Deployment", true)!;
         var cleanupExecutable = Path.Combine(fixture, "cleanup", "helper.exe");
         var cleanupStart = (System.Diagnostics.ProcessStartInfo)deploymentType.GetMethod("CreateCleanupStartInfo",

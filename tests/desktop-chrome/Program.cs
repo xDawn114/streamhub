@@ -16,8 +16,10 @@ internal static class Program
     [STAThread] static int Main(string[] args)
     {
         var root = Path.GetFullPath(args[0]);
-        if (!System.Text.RegularExpressions.Regex.IsMatch(root, @"^D:\\Deepseek\\build\\stage\d+-tests\\desktop\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        var allowed = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(root, "^" + System.Text.RegularExpressions.Regex.Escape(allowed) + @"stage\d+-tests[\\/]desktop[\\/]", System.Text.RegularExpressions.RegexOptions.IgnoreCase) || root.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Isolated preview directory required.");
+        if (Directory.Exists(root)) throw new IOException("Choose a fresh fixture directory.");
         Directory.CreateDirectory(root);
         bool interactive = args.Contains("--interactive");
         string mode = "streaming";
@@ -83,7 +85,7 @@ internal static class Program
                     var title = (FrameworkElement)window.FindName("TitleBar");
                     var icon = (FrameworkElement)window.FindName("SoftwareIcon");
                     var brand = (StackPanel)icon.Parent;
-                    Check(brand.Children.OfType<TextBlock>().SingleOrDefault()?.Text == "我控制",
+                    Check(brand.Children.OfType<TextBlock>().SingleOrDefault()?.Text == "InPalm",
                         "title bar should show the product name once");
                     var captions = (FrameworkElement)window.FindName("CaptionButtons");
                     var headerActions = (FrameworkElement)((FrameworkElement)window.FindName("AcceptanceButton")).Parent;

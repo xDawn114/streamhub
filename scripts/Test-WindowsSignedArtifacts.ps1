@@ -12,8 +12,8 @@ if ($publishers.Count -lt 1 -or $publishers.Count -gt 8 -or
     throw 'Configure the independently verified Windows publisher before accepting signed artifacts.'
 }
 $version = & (Join-Path $PSScriptRoot '读取产品版本.ps1') -SourceRoot $SourceRoot
-$expected = if ($Kind -eq 'Owned') { @('我控制.exe','串流中心后台.exe','卸载串流中心.exe') }
-    else { @('我控制-电脑端安装.exe') }
+$expected = if ($Kind -eq 'Owned') { @('InPalm.exe','InPalm.Service.exe','InPalm.Uninstall.exe') }
+    else { @('InPalm-Windows-Setup.exe') }
 $root = Get-Item -LiteralPath $Directory -Force
 if (-not $root.PSIsContainer -or $root.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid signed artifact directory.' }
 $items = @(Get-ChildItem -LiteralPath $root.FullName -Force)

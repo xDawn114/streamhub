@@ -13,9 +13,9 @@ $version = & (Join-Path $PSScriptRoot '读取产品版本.ps1') -SourceRoot $sou
 $unsigned = Join-Path $output 'unsigned-owned'
 New-Item -ItemType Directory -Path $unsigned -Force | Out-Null
 $projects = @(
-    @{ project = 'host/StreamHub.Host.csproj'; name = '我控制.exe'; input = '我控制.exe'; extra = @() },
-    @{ project = 'service/StreamHub.Service.csproj'; name = '串流中心后台.exe'; input = '串流中心后台.exe'; extra = @() },
-    @{ project = 'installer/StreamHub.Installer.csproj'; name = '卸载串流中心.exe'; input = '串流中心安装.exe'; extra = @('-p:PayloadMode=Uninstaller','-p:PayloadArchive=') }
+    @{ project = 'host/StreamHub.Host.csproj'; name = 'InPalm.exe'; input = 'InPalm.exe'; extra = @() },
+    @{ project = 'service/StreamHub.Service.csproj'; name = 'InPalm.Service.exe'; input = 'InPalm.Service.exe'; extra = @() },
+    @{ project = 'installer/StreamHub.Installer.csproj'; name = 'InPalm.Uninstall.exe'; input = 'InPalm.Setup.exe'; extra = @('-p:PayloadMode=Uninstaller','-p:PayloadArchive=') }
 )
 foreach ($project in $projects) {
     $publish = Join-Path $output ('publish/' + $project.name)
@@ -25,7 +25,7 @@ foreach ($project in $projects) {
     if ($LASTEXITCODE -ne 0) { throw "Owned program publish failed: $($project.project)" }
     Copy-Item -LiteralPath (Join-Path $publish $project.input) -Destination (Join-Path $unsigned $project.name)
 }
-& dotnet run --project (Join-Path $source 'scripts/ResourceVerifier/ResourceVerifier.csproj') -c Release -- (Join-Path $unsigned '卸载串流中心.exe') none
+& dotnet run --project (Join-Path $source 'scripts/ResourceVerifier/ResourceVerifier.csproj') -c Release -- (Join-Path $unsigned 'InPalm.Uninstall.exe') none
 if ($LASTEXITCODE -ne 0) { throw 'Prepared uninstaller contains an unexpected payload.' }
 $files = @(Get-ChildItem -LiteralPath $unsigned -File | ForEach-Object {
     [ordered]@{ file = $_.Name; size = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }

@@ -53,11 +53,13 @@ public partial class MainWindow : Window
         SizeChanged += WindowGeometry_Changed;
         StateChanged += WindowGeometry_Changed;
         InitializeDesktopFeedback();
-        Title = "我控制";
+        Title = "InPalm";
         InitializeUpdates();
         ComputerNameText.Text = Environment.MachineName;
         AutoStartCheck.IsChecked = GetAutoStart();
         _timer.Tick += async (_, _) => { if (IsVisible) await RefreshStatusAsync(); };
+        _networkLoginTimer.Tick += async (_, _) => await RefreshNetworkCardAsync();
+        Activated += async (_, _) => await RefreshNetworkCardAsync();
         Loaded += async (_, _) => {
             // Navigation's two-way selection bindings can clear the implicit
             // first-tab selection during initialization. Establish it explicitly.
@@ -71,7 +73,7 @@ public partial class MainWindow : Window
     public async void RecoverPrivacyScreenFromTray() => await RecoverPrivacyScreenAsync();
     public async void DisconnectSessionFromTray() => await RunAction(async () =>
         await CommandAsync(new("session-disconnect")));
-    public void DisposeWindow() { _bindingCountdown.Stop(); _feedbackTimer.Stop(); CloseTransientPopovers(); _timer.Stop(); _updateTimer.Stop(); _updateOperation?.Cancel(); _closing.Cancel(); _closing.Dispose(); }
+    public void DisposeWindow() { _bindingCountdown.Stop(); _feedbackTimer.Stop(); CloseTransientPopovers(); _timer.Stop(); _networkLoginTimer.Stop(); _updateTimer.Stop(); _updateOperation?.Cancel(); _closing.Cancel(); _closing.Dispose(); }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
@@ -125,6 +127,7 @@ public partial class MainWindow : Window
             _ = RefreshLocalBindingAsync();
             if (!_detailsRefreshing && DateTimeOffset.UtcNow - _lastDetailsRefresh >= TimeSpan.FromSeconds(10))
                 _ = RefreshDetailsAsync();
+            _ = RefreshNetworkCardAsync();
             var first = _addresses.FirstOrDefault() ?? "电脑IPv4地址";
             ConnectionHelpText.Text = $"远程主屏  {first}:48989\n平板副屏  {first}:49089";
             DiagnosticsText.Text = BuildDiagnostics(local, result);
@@ -144,16 +147,13 @@ public partial class MainWindow : Window
         {
             if (_status is not null)
             {
-                await RefreshFilesAsync();
-                await ReadControlDevicesAsync();
                 var configResult = await _runtime.SendAsync(new("network-config"), _closing.Token);
                 if (configResult.Success && configResult.PayloadJson is not null)
                     RenderTransport(JsonSerializer.Deserialize<TransportSettings>(configResult.PayloadJson, RuntimeProtocol.JsonOptions));
                 else { _transportConfig = null; ClearLoginUrl(); RemoteNetworkActions.IsEnabled = false; ProviderSavedText.Text = configResult.Message; ProviderSavedText.Visibility = Visibility.Visible; }
-                var networkResult = await _runtime.SendAsync(new("network-status"), _closing.Token);
-                _network = !string.IsNullOrEmpty(networkResult.PayloadJson)
-                    ? JsonSerializer.Deserialize<NetworkStatus>(networkResult.PayloadJson, RuntimeProtocol.JsonOptions) : null;
-                RenderNetwork(networkResult);
+                _ = RefreshNetworkCardAsync();
+                await RefreshFilesAsync();
+                await ReadControlDevicesAsync();
                 await RefreshReceiversAsync();
             }
             var control = (System.Windows.Application.Current as App)?.ControlApi;
@@ -188,7 +188,7 @@ public partial class MainWindow : Window
         ClearLoginUrl();
         if (!string.IsNullOrWhiteSpace(_network?.BrowseUrl)) SetLoginUrl(_network.BrowseUrl);
         RefreshNetworkLoginButton();
-        if (!_networkLoginInProgress && _network?.LoggedIn == true && _network.State == "Running")
+        if (_networkOperation is null && _network?.LoggedIn == true && _network.State == "Running")
             NetworkLoginProgressText.Visibility = Visibility.Collapsed;
         RenderAssistanceNetwork();
     }
@@ -281,30 +281,25 @@ public partial class MainWindow : Window
     private async Task EnableNetworkAsync()
     {
         OpenAccount_Click(this, new RoutedEventArgs());
-        await RunAction(LoginNetworkAsync);
+        await LoginNetworkAsync();
     }
-    private async void NetworkRestore_Click(object sender, RoutedEventArgs e) => await RunAction(() => CommandAsync(new("network-restore")));
-    private async void NetworkLogin_Click(object sender, RoutedEventArgs e) => await RunAction(LoginNetworkAsync);
+    private async void NetworkRestore_Click(object sender, RoutedEventArgs e) => await RunNetworkCommandAsync("network-restore");
+    private async void NetworkLogin_Click(object sender, RoutedEventArgs e) => await LoginNetworkAsync();
     private Task LoginNetworkAsync() => RunNetworkLoginAsync(NetworkHandover.IsLegacyRunning, () =>
         MessageBox.Show(this, "登录需要切换到内置连接，当前 Tailscale 连接会中断。是否继续？", "切换连接",
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
 
-    private bool _networkLoginInProgress;
     private async Task RunNetworkLoginAsync(Func<bool> takeoverRequired, Func<bool> confirmTakeover)
     {
-        if (_networkLoginInProgress) return;
-        _networkLoginInProgress = true;
-        ClearLoginUrl();
-        try
+        await RunNetworkOperationAsync("正在准备连接…", async token =>
         {
-            SetNetworkLoginProgress("正在准备连接…");
-            var config = await _runtime.SendAsync(new("network-config"), _closing.Token);
+            var config = await _runtime.SendAsync(new("network-config"), token);
             if (!config.Success) { SetNetworkLoginProgress(config.Message, error: true); return; }
             var settings = JsonSerializer.Deserialize<TransportSettings>(config.PayloadJson ?? "null", RuntimeProtocol.JsonOptions);
             if (settings is null) { SetNetworkLoginProgress("未能读取连接方式，请重试。", error: true); return; }
             RenderTransport(settings);
             if (!settings.Transport.UsesAccount) { SetNetworkLoginProgress("当前连接方式无需登录账号。"); return; }
-            var current = await _runtime.GetStatusAsync(_closing.Token);
+            var current = await _runtime.GetStatusAsync(token);
             if (!current.Success || current.Status is null) { SetNetworkLoginProgress(current.Message, error: true); return; }
             _status = current.Status;
             if (!current.Status.Network.Running)
@@ -313,24 +308,24 @@ public partial class MainWindow : Window
                 bool takeover = takeoverRequired();
                 if (takeover && !confirmTakeover()) { SetNetworkLoginProgress("已取消登录。"); return; }
                 SetNetworkLoginProgress("正在启动内置连接…");
-                var started = await _runtime.SendAsync(new(takeover ? "network-takeover" : "network-start"), _closing.Token);
+                var started = await _runtime.SendAsync(new(takeover ? "network-takeover" : "network-start"), token);
                 if (!started.Success) { SetNetworkLoginProgress(started.Message, error: true); return; }
             }
             SetNetworkLoginProgress("正在获取登录链接…");
-            var response = await _runtime.SendAsync(new("network-login"), _closing.Token);
+            var response = await _runtime.SendAsync(new("network-login"), token);
+            token.ThrowIfCancellationRequested();
             if (!response.Success) { SetNetworkLoginProgress(response.Message, error: true); return; }
             var status = JsonSerializer.Deserialize<NetworkStatus>(response.PayloadJson ?? "null", RuntimeProtocol.JsonOptions);
             if (status is null) { SetNetworkLoginProgress("未能取得登录链接，请重试。", error: true); return; }
             _network = status;
-            if (status.LoggedIn && status.State == "Running") { SetNetworkLoginProgress("当前账号已登录。"); return; }
+            if (status.LoggedIn && status.State == "Running") { RenderNetwork(response); SetNetworkLoginProgress("当前账号已登录。"); return; }
             if (string.IsNullOrWhiteSpace(status.BrowseUrl)) { SetNetworkLoginProgress("暂时无法获取登录链接，请稍后重试。", error: true); return; }
             if (!SetLoginUrl(status.BrowseUrl)) { SetNetworkLoginProgress("登录链接与当前连接方式不匹配，请重试。", error: true); return; }
+            _awaitingBrowserUntil = DateTimeOffset.UtcNow.AddMinutes(2);
+            _networkLoginTimer.Start();
             OpenTarget(LoginUrlBox.Text);
             SetNetworkLoginProgress("等待浏览器完成登录。");
-        }
-        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
-        catch (Exception error) { SetNetworkLoginProgress("登录未完成：" + error.Message, error: true); }
-        finally { _networkLoginInProgress = false; RefreshNetworkLoginButton(); }
+        });
     }
     private void SetNetworkLoginProgress(string message, bool error = false)
     {
@@ -358,10 +353,13 @@ public partial class MainWindow : Window
     {
         bool loggedIn = _transportConfig?.Transport.UsesAccount == true && _network?.LoggedIn == true &&
             _network.State == "Running";
-        NetworkLoginButton.Content = _networkLoginInProgress ? "正在连接…" : loggedIn ? "已登录" :
+        bool pending = _networkOperation is not null || _networkLoginTimer.IsEnabled;
+        NetworkLoginButton.Content = pending ? "正在连接…" : loggedIn ? "已登录" :
             _status?.Network.Running != true ? "启用异地连接" : _network?.LoggedIn == true ? "重新连接" : "登录账号";
-        NetworkLoginButton.Visibility = loggedIn && !_networkLoginInProgress ? Visibility.Collapsed : Visibility.Visible;
-        NetworkLoginButton.IsEnabled = !_networkLoginInProgress && !loggedIn && _transportConfig?.Transport.UsesAccount == true;
+        NetworkLoginButton.Visibility = loggedIn && !pending ? Visibility.Collapsed : Visibility.Visible;
+        NetworkLoginButton.IsEnabled = !pending && !loggedIn && _transportConfig?.Transport.UsesAccount == true;
+        NetworkSetupActions.IsEnabled = !pending;
+        NetworkCancelButton.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
     }
     private bool SetLoginUrl(string url)
     {
@@ -408,7 +406,8 @@ public partial class MainWindow : Window
     private static bool GetAutoStart()
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-        return key?.GetValue("我控制") is string || key?.GetValue("梨子控制") is string || key?.GetValue("串流中心") is string;
+        return key?.GetValue("InPalm") is string || key?.GetValue("我控制") is string ||
+            key?.GetValue("梨子控制") is string || key?.GetValue("串流中心") is string;
     }
     private void AutoStart_Click(object sender, RoutedEventArgs e)
     {
@@ -418,8 +417,9 @@ public partial class MainWindow : Window
             key.DeleteValue("StreamHub", false);
             key.DeleteValue("串流中心", false);
             key.DeleteValue("梨子控制", false);
-            if (AutoStartCheck.IsChecked == true) key.SetValue("我控制", "\"" + Environment.ProcessPath + "\" --background");
-            else key.DeleteValue("我控制", false);
+            key.DeleteValue("我控制", false);
+            if (AutoStartCheck.IsChecked == true) key.SetValue("InPalm", "\"" + Environment.ProcessPath + "\" --background");
+            else key.DeleteValue("InPalm", false);
             ShowFeedback(AutoStartCheck.IsChecked == true ? "下次登录 Windows 后将显示托盘入口。" : "已关闭托盘自启，后台服务仍随系统启动。");
         }
         catch (Exception ex) { AutoStartCheck.IsChecked = GetAutoStart(); ShowFeedback("无法保存启动设置：" + ex.Message, error: true); }
@@ -450,7 +450,7 @@ public partial class MainWindow : Window
 
     private string BuildDiagnostics(LocalLink[] links, RuntimeResponse result)
     {
-        var lines = new List<string> { $"我控制 · 检查时间 {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}", "安装位置：" + InstallRoot,
+        var lines = new List<string> { $"InPalm · 检查时间 {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}", "安装位置：" + InstallRoot,
             "后台服务：" + (_status is null ? result.Message : "运行中，版本 " + _status.Version),
             "主屏串流文件：" + (File.Exists(Path.Combine(InstallRoot, "components", "streaming", "remote", "sunshine.exe")) ? "存在" : "缺失"),
             "副屏串流文件：" + (File.Exists(Path.Combine(InstallRoot, "components", "streaming", "tablet", "sunshine.exe")) ? "存在" : "缺失"),
@@ -464,7 +464,7 @@ public partial class MainWindow : Window
     }
     private void ExportDiagnostics_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new SaveFileDialog { Title = "保存诊断摘要", FileName = "我控制-诊断-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt", Filter = "文本文件|*.txt" };
+        var dialog = new SaveFileDialog { Title = "保存诊断摘要", FileName = "InPalm-诊断-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt", Filter = "文本文件|*.txt" };
         if (dialog.ShowDialog(this) != true) return;
         try { File.WriteAllText(dialog.FileName, DiagnosticsText.Text, new UTF8Encoding(true)); ShowFeedback("诊断摘要已保存到所选位置。"); }
         catch (Exception ex) { ShowFeedback("保存失败：" + ex.Message, error: true); }

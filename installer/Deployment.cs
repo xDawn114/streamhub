@@ -35,7 +35,7 @@ internal sealed partial class Deployment
         if (_root.Any(character => character > 127))
             throw new IOException("内置串流引擎需要英文安装路径，请使用 C:\\Program Files\\StreamHub 或其他英文文件夹。软件入口和界面仍为中文。");
         using var payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("StreamHub.Payload.zip")
-            ?? throw new InvalidOperationException("此文件为卸载程序，不包含安装资源。请运行“我控制-电脑端安装.exe”。");
+            ?? throw new InvalidOperationException("此文件为卸载程序，不包含安装资源。请运行“InPalm-Windows-Setup.exe”。");
         var location = InstallationLocation.Read();
         location.ValidateDestination(_root);
         var existing = location.CanRepair || InstallationLocation.HasProductMarker(_root);
@@ -54,6 +54,7 @@ internal sealed partial class Deployment
         Stage("payload-ready");
         using var maintenance = _options.RequireIdle ? AcquireMaintenance() : null;
         var serviceWasRunning = ServiceRunning();
+        var startupWasEnabled = IsStartupRegistered();
         var committed = false;
         var filesTouched = false;
         var canRollback = false;
@@ -61,7 +62,7 @@ internal sealed partial class Deployment
         RollbackRecord? rollbackRecord = null;
         try
         {
-            Log("正在更新我控制程序……");
+            Log("正在更新InPalm程序……");
             Stage("stopping");
             StopOwnedProcesses();
             Stage("backup");
@@ -78,7 +79,7 @@ internal sealed partial class Deployment
             RegisterShortcuts();
             RegisterUninstall();
             if (_options.InstallDriver) EnsureDriver();
-            Log("正在启动我控制后台……");
+            Log("正在启动InPalm后台……");
             Stage("starting");
             using (var service = new ServiceController(ServiceName))
             {
@@ -101,7 +102,13 @@ internal sealed partial class Deployment
                 if (filesTouched) files.Restore();
                 if (existing)
                 {
-                    if (complete && filesTouched) RegisterService();
+                    if (complete && filesTouched)
+                    {
+                        RegisterService();
+                        ConfigureStartup(startupWasEnabled);
+                        RegisterShortcuts();
+                        RegisterUninstall();
+                    }
                     RestoreUpgradeFirewall();
                     if (serviceWasRunning && !ServiceRunning()) using (var service = new ServiceController(ServiceName)) service.Start();
                 }
@@ -130,9 +137,9 @@ internal sealed partial class Deployment
         ValidateExisting(true);
         using (var registered = Registry.LocalMachine.OpenSubKey(UninstallKey))
             if (!string.Equals(registered?.GetValue("InstallLocation") as string, _root, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("此位置不是已登记的我控制安装目录，卸载已停止。");
+                throw new IOException("此位置不是已登记的InPalm安装目录，卸载已停止。");
         ValidateServiceOwnership();
-        Log("正在停止我控制后台……");
+        Log("正在停止InPalm后台……");
         StopOwnedProcesses();
         RestoreLegacyNetwork();
         Run("sc.exe", ["delete", ServiceName], [0, 1060, 1072]);
@@ -168,7 +175,7 @@ internal sealed partial class Deployment
         if (File.Exists(marker))
         {
             using var json = JsonDocument.Parse(File.ReadAllText(marker));
-            if (json.RootElement.GetProperty("productId").GetString() != ProductId) throw new IOException("此文件夹不属于我控制，操作已停止。");
+            if (json.RootElement.GetProperty("productId").GetString() != ProductId) throw new IOException("此文件夹不属于InPalm，操作已停止。");
         }
         else if (mustExist || (Directory.Exists(_root) && Directory.EnumerateFileSystemEntries(_root).Any()))
             throw new IOException("请选择空文件夹或原安装目录。当前选择：" + _root);
@@ -197,13 +204,22 @@ internal sealed partial class Deployment
 
     private void RegisterService()
     {
-        var exe = Path.Combine(_root, "service", "串流中心后台.exe");
+        var exe = ProductExecutable("service/InPalm.Service.exe", "service/串流中心后台.exe");
         if (!File.Exists(exe)) throw new FileNotFoundException("安装资源缺少后台服务。", exe);
         using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + ServiceName);
         var command = "\"" + exe + "\" --root \"" + _root + "\" --data \"" + _dataRoot + "\"";
-        Run("sc.exe", [key is null ? "create" : "config", ServiceName, "binPath=", command, "start=", "auto", "DisplayName=", "我控制后台"]);
+        Run("sc.exe", [key is null ? "create" : "config", ServiceName, "binPath=", command, "start=", "auto", "DisplayName=", "InPalm后台"]);
         Run("sc.exe", ["description", ServiceName, "管理内置串流、远程连接与平板副屏；关闭界面后继续待机。"]);
         Run("sc.exe", ["failure", ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/15000/restart/60000"]);
+    }
+
+    private string DesktopExecutable => ProductExecutable("InPalm.exe", "我控制.exe");
+    private string UninstallExecutable => ProductExecutable("InPalm.Uninstall.exe", "卸载串流中心.exe");
+    private string ProductExecutable(string current, string legacy)
+    {
+        var path = Path.GetFullPath(Path.Combine(_root, current));
+        var fallback = Path.GetFullPath(Path.Combine(_root, legacy));
+        return File.Exists(path) || !File.Exists(fallback) ? path : fallback;
     }
 
     private bool ServiceRunning()
@@ -226,6 +242,7 @@ internal sealed partial class Deployment
         catch (InvalidOperationException) { }
         var ownedExecutables = new[]
         {
+            Path.Combine(_root, "InPalm.exe"),
             Path.Combine(_root, "我控制.exe"),
             Path.Combine(_root, "梨子控制.exe"),
             Path.Combine(_root, "串流中心.exe"),
@@ -251,28 +268,30 @@ internal sealed partial class Deployment
         }
     }
 
+    private static readonly string[] StartupNames = ["InPalm", "我控制", "梨子控制", "串流中心", "StreamHub"];
+    private bool IsStartupRegistered()
+    {
+        using var key = Registry.Users.OpenSubKey(_ownerSid + @"\SOFTWARE\Microsoft\Windows\CurrentVersion\Run");
+        return StartupNames.Any(name => key?.GetValue(name) is string);
+    }
+
     private void ConfigureStartup(bool enabled)
     {
         using (var machine = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true))
         {
-            machine?.DeleteValue("我控制", false);
-            machine?.DeleteValue("梨子控制", false);
-            machine?.DeleteValue("串流中心", false);
+            foreach (var name in StartupNames) machine?.DeleteValue(name, false);
         }
         using var registered = Registry.LocalMachine.OpenSubKey(UninstallKey);
         var previousSid = registered?.GetValue("StartupUserSid") as string;
         foreach (var sid in new[] { _ownerSid, previousSid }.Where(s => !string.IsNullOrEmpty(s)).Distinct())
         {
             using var run = Registry.Users.OpenSubKey(sid + @"\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
-            run?.DeleteValue("我控制", false);
-            run?.DeleteValue("梨子控制", false);
-            run?.DeleteValue("串流中心", false);
-            run?.DeleteValue("StreamHub", false);
+            foreach (var name in StartupNames) run?.DeleteValue(name, false);
         }
         if (enabled)
         {
             using var key = Registry.Users.CreateSubKey(_ownerSid + @"\SOFTWARE\Microsoft\Windows\CurrentVersion\Run");
-            key.SetValue("我控制", "\"" + Path.Combine(_root, "我控制.exe") + "\" --background");
+            key.SetValue(Path.GetFileNameWithoutExtension(DesktopExecutable), "\"" + DesktopExecutable + "\" --background");
         }
     }
 
@@ -310,43 +329,39 @@ internal sealed partial class Deployment
 
     private void RegisterShortcuts()
     {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "我控制");
+        DeleteShortcuts();
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "InPalm");
         Directory.CreateDirectory(folder);
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
-        dynamic shortcut = shell.CreateShortcut(Path.Combine(folder, "我控制.lnk"));
-        shortcut.TargetPath = Path.Combine(_root, "我控制.exe");
+        dynamic shortcut = shell.CreateShortcut(Path.Combine(folder, "InPalm.lnk"));
+        shortcut.TargetPath = DesktopExecutable;
         shortcut.WorkingDirectory = _root;
         shortcut.Description = "远程控制、串流与平板副屏";
         shortcut.Save();
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        foreach (var oldName in new[] { "串流中心.lnk", "梨子控制.lnk" })
-        {
-            var oldPath = Path.Combine(desktop, oldName);
-            if (File.Exists(oldPath)) File.Delete(oldPath);
-        }
-        dynamic desktopShortcut = shell.CreateShortcut(Path.Combine(desktop, "我控制.lnk"));
-        desktopShortcut.TargetPath = Path.Combine(_root, "我控制.exe");
+        dynamic desktopShortcut = shell.CreateShortcut(Path.Combine(desktop, "InPalm.lnk"));
+        desktopShortcut.TargetPath = DesktopExecutable;
         desktopShortcut.WorkingDirectory = _root;
-        desktopShortcut.IconLocation = Path.Combine(_root, "我控制.exe") + ",0";
+        desktopShortcut.IconLocation = DesktopExecutable + ",0";
         desktopShortcut.Description = "远程控制、串流与平板副屏";
         desktopShortcut.Save();
-        dynamic uninstall = shell.CreateShortcut(Path.Combine(folder, "卸载我控制.lnk"));
-        uninstall.TargetPath = Path.Combine(_root, "卸载串流中心.exe");
+        dynamic uninstall = shell.CreateShortcut(Path.Combine(folder, "卸载InPalm.lnk"));
+        uninstall.TargetPath = UninstallExecutable;
         uninstall.Arguments = "--uninstall --install-dir \"" + _root + "\"";
         uninstall.Save();
     }
 
     private static void DeleteShortcuts()
     {
-        foreach (var folderName in new[] { "我控制", "串流中心" })
+        foreach (var folderName in new[] { "InPalm", "我控制", "串流中心", "梨子控制" })
         {
             var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), folderName);
-            foreach (var file in new[] { "我控制.lnk", "卸载我控制.lnk", "串流中心.lnk", "卸载串流中心.lnk" })
+            foreach (var file in new[] { "InPalm.lnk", "卸载InPalm.lnk", "我控制.lnk", "卸载我控制.lnk", "串流中心.lnk", "卸载串流中心.lnk", "梨子控制.lnk", "卸载梨子控制.lnk" })
             { var path = Path.Combine(folder, file); if (File.Exists(path)) File.Delete(path); }
             if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
         }
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        foreach (var file in new[] { "我控制.lnk", "梨子控制.lnk", "串流中心.lnk" })
+        foreach (var file in new[] { "InPalm.lnk", "我控制.lnk", "梨子控制.lnk", "串流中心.lnk" })
         {
             var path = Path.Combine(desktop, file);
             if (File.Exists(path)) File.Delete(path);
@@ -356,15 +371,15 @@ internal sealed partial class Deployment
     private void RegisterUninstall()
     {
         using var key = Registry.LocalMachine.CreateSubKey(UninstallKey);
-        key.SetValue("DisplayName", "我控制");
+        key.SetValue("DisplayName", "InPalm");
         using var installed = JsonDocument.Parse(File.ReadAllText(Path.Combine(_root, Marker)));
         key.SetValue("DisplayVersion", installed.RootElement.GetProperty("version").GetString() ?? ProductVersion.Name);
-        key.SetValue("Publisher", "我控制");
+        key.SetValue("Publisher", "InPalm");
         key.SetValue("InstallLocation", _root);
         key.SetValue("StartupUserSid", _ownerSid);
-        key.SetValue("DisplayIcon", Path.Combine(_root, "我控制.exe"));
-        key.SetValue("UninstallString", "\"" + Path.Combine(_root, "卸载串流中心.exe") + "\" --uninstall --install-dir \"" + _root + "\"");
-        key.SetValue("QuietUninstallString", "\"" + Path.Combine(_root, "卸载串流中心.exe") + "\" --quiet --uninstall --install-dir \"" + _root + "\"");
+        key.SetValue("DisplayIcon", DesktopExecutable);
+        key.SetValue("UninstallString", "\"" + UninstallExecutable + "\" --uninstall --install-dir \"" + _root + "\"");
+        key.SetValue("QuietUninstallString", "\"" + UninstallExecutable + "\" --quiet --uninstall --install-dir \"" + _root + "\"");
         key.SetValue("NoModify", 1, RegistryValueKind.DWord);
         key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
         key.SetValue("EstimatedSize", (int)(Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length) / 1024), RegistryValueKind.DWord);

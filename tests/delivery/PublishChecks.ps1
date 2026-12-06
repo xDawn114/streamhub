@@ -7,7 +7,9 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($ArtifactRoot)
-if($root -notmatch '^D:\\Deepseek\\build\\stage\d+-tests\\'){throw '隔离测试目录必填。'}
+$allowed=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) 'inpalm-host-tests')).TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
+if($root -notmatch ('(?i)^'+[regex]::Escape($allowed)+'stage\d+-tests[\\/]') -or $root -match '(?i)[\\/]product-source'){throw '隔离测试目录必填。'}
+if(Test-Path -LiteralPath $root){throw 'Choose a fresh test directory; existing evidence will not be overwritten.'}
 $fixture=Join-Path $root 'source';$keyPath=Join-Path $root 'fixture-key.pem'
 foreach($directory in @($root,(Join-Path $fixture 'client/artemis-src/app/src/main/res/raw'),(Join-Path $fixture 'common/Updates'))){New-Item -ItemType Directory -Force -Path $directory | Out-Null}
 Copy-Item -LiteralPath (Join-Path $SourceRoot 'client/artemis-src/version.properties') -Destination (Join-Path $fixture 'client/artemis-src/version.properties') -Force

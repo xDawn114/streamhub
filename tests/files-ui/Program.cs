@@ -14,7 +14,9 @@ internal static class Program
     [STAThread] static void Main(string[] args)
     {
         var root=Path.GetFullPath(args.Single());
-        if(!System.Text.RegularExpressions.Regex.IsMatch(root,@"^D:\\Deepseek\\build\\stage\d+-tests\\desktop\\",System.Text.RegularExpressions.RegexOptions.IgnoreCase))throw new IOException("Isolated fixture required.");
+        var allowed = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if(!System.Text.RegularExpressions.Regex.IsMatch(root,"^" + System.Text.RegularExpressions.Regex.Escape(allowed) + @"stage\d+-tests[\\/]desktop[\\/]",System.Text.RegularExpressions.RegexOptions.IgnoreCase) || root.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase))throw new IOException("Isolated fixture required.");
+        if (Directory.Exists(root)) throw new IOException("Choose a fresh fixture directory.");
         Directory.CreateDirectory(root);
         var app=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
         var snapshot=new TransferSnapshot(new(true,Path.Combine(root,"receive"),true,[new("one","下载",Path.Combine(root,"示例目录","下载"),"fixture-owner")]),

@@ -23,7 +23,9 @@ if($version -notmatch '^\d+\.\d+\.\d+$' -or $revision.versionCode -notmatch '^[1
     $channel -cnotin @('internal','stable')){throw '源码版本、构建序号或渠道无效。'}
 if(($modern -or $sourceRevision) -and $sourceRevision -notmatch '^[a-fA-F0-9]{40}$'){throw '源码提交标识无效。'}
 $hashes=@(Get-Content -LiteralPath (Join-Path $selected 'SHA256.json') -Raw | ConvertFrom-Json)
-$required=@('windows/我控制-电脑端安装.exe','windows/我控制-电脑端源码.zip','android/我控制-安卓端.apk','android/我控制-安卓端源码.zip')
+$current=@('windows/InPalm-Windows-Setup.exe','windows/InPalm-Windows-Source.zip','android/InPalm-Android.apk','android/InPalm-Android-Source.zip')
+$legacy=@('windows/我控制-电脑端安装.exe','windows/我控制-电脑端源码.zip','android/我控制-安卓端.apk','android/我控制-安卓端源码.zip')
+$required=if ($hashes.file -ccontains $legacy[0]) { $legacy } else { $current }
 if($modern -or @($hashes | Where-Object file -CEQ 'source-review/product-source.zip').Count){$required+='source-review/product-source.zip'}
 if($hashes.Count -ne $required.Count -or @($hashes.file | Sort-Object -Unique).Count -ne $required.Count){throw '候选哈希清单必须逐项覆盖双端安装包、源码及声明的完整产品源码。'}
 $verified=@(foreach($relative in $required){
@@ -44,8 +46,8 @@ $catalog=@(foreach($dir in Get-ChildItem -LiteralPath $root -Directory | Sort-Ob
     # Only immediate package names are checked; historical backups are never selected for installation.
     $files=@(foreach($sub in @('', 'windows','android')){Get-ChildItem -LiteralPath (Join-Path $dir.FullName $sub) -File -ErrorAction SilentlyContinue})
     [ordered]@{directory=$dir.Name;role=if($dir.Name -ceq $Candidate){'selected-artifacts-verified-installation-not-assessed'}else{'not-selected'};
-        windows=@($files | Where-Object Name -EQ '我控制-电脑端安装.exe' | ForEach-Object {[IO.Path]::GetRelativePath($dir.FullName,$_.FullName)});
-        android=@($files | Where-Object Name -EQ '我控制-安卓端.apk' | ForEach-Object {[IO.Path]::GetRelativePath($dir.FullName,$_.FullName)})}
+        windows=@($files | Where-Object { $_.Name -in 'InPalm-Windows-Setup.exe','我控制-电脑端安装.exe' } | ForEach-Object {[IO.Path]::GetRelativePath($dir.FullName,$_.FullName)});
+        android=@($files | Where-Object { $_.Name -in 'InPalm-Android.apk','我控制-安卓端.apk' } | ForEach-Object {[IO.Path]::GetRelativePath($dir.FullName,$_.FullName)})}
 })
 $report=[ordered]@{checkedUtc=[DateTimeOffset]::UtcNow.ToString('o');releaseRoot=$root;selected=$Candidate;version=$version;versionCode=$revision.versionCode;channel=$channel;sourceRevision=$sourceRevision;
     artifactChecksPassed=$true;installed=$revision.installed;deviceAcceptance=$revision.deviceAcceptance;files=$verified;directories=$catalog;

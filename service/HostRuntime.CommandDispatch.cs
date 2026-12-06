@@ -90,7 +90,9 @@ internal sealed partial class HostRuntime
                 }
                 else if (authorized && request?.Command is "files-status" or "files-configure" or "files-grant" or "files-remove" or "files-cancel" or "files-clear" or "files-root-add" or "files-root-remove" or "files-permissions")
                     response = await HandleFilesAsync(request, timeout.Token);
-                else response = !authorized ? new RuntimeResponse(false, "此 Windows 账号未获授权管理我控制。请使用安装者账号，或以管理员身份打开。") :
+                else if (authorized && request?.Command is "network-start" or "network-takeover" or "network-login")
+                    response = await HandleCancellableNetworkAsync(request, reader, timeout.Token);
+                else response = !authorized ? new RuntimeResponse(false, "此 Windows 账号未获授权管理InPalm。请使用安装者账号，或以管理员身份打开。") :
                     request is null ? new RuntimeResponse(false, "操作请求无效。") : await HandleAsync(request, timeout.Token);
                 var options = request?.Command?.StartsWith("clipboard-", StringComparison.Ordinal) == true
                     ? ClipboardPolicy.WireJsonOptions : RuntimeProtocol.JsonOptions;
@@ -101,17 +103,36 @@ internal sealed partial class HostRuntime
         }
     }
 
+    private async Task<RuntimeResponse> HandleCancellableNetworkAsync(RuntimeRequest request, StreamReader reader, CancellationToken stopping)
+    {
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        // This pipe carries one request. EOF means the caller is no longer waiting.
+        var disconnected = reader.ReadAsync(new char[1].AsMemory(), operation.Token).AsTask();
+        var result = HandleAsync(request, operation.Token);
+        try
+        {
+            if (await Task.WhenAny(result, disconnected) == disconnected) operation.Cancel();
+            return await result;
+        }
+        finally
+        {
+            operation.Cancel();
+            try { await disconnected; }
+            catch (Exception error) when (error is IOException or OperationCanceledException) { }
+        }
+    }
+
     private SecurityIdentifier ReadOwnerSid()
     {
         var path = Path.Combine(_data, "owner.sid");
-        if (!File.Exists(path)) throw new InvalidOperationException("产品所有者尚未登记，请重新运行我控制安装程序修复。");
+        if (!File.Exists(path)) throw new InvalidOperationException("产品所有者尚未登记，请重新运行InPalm安装程序修复。");
         try
         {
             return new SecurityIdentifier(File.ReadAllText(path).Trim());
         }
         catch (ArgumentException ex)
         {
-            throw new InvalidOperationException("产品所有者记录无效，请重新运行我控制安装程序修复。", ex);
+            throw new InvalidOperationException("产品所有者记录无效，请重新运行InPalm安装程序修复。", ex);
         }
     }
 
@@ -146,7 +167,7 @@ internal sealed partial class HostRuntime
                     DateTimeOffset.UtcNow, request.FastPrivacyHeartbeat == true, request.BoundedPrivacyHeartbeat == true,
                     lifetime?.Generation == _remoteSession.Generation);
                 if (principal is not null) _remoteController = Controller(request, principal);
-                if (request.StreamReady == true && lifetime?.Generation == generation) lifetime.Heartbeat();
+                if (request.StreamReady == true && lifetime?.Generation == generation) lifetime.Heartbeat(_remoteSession.PrivacyTimeoutMs);
                 return new(true, "会话状态已更新。");
             }
             catch (UnauthorizedAccessException) { return new(false, "设备接口授权已撤销或权限不足。", ErrorStatus: 403); }
@@ -183,6 +204,9 @@ internal sealed partial class HostRuntime
                 return await HandleHostPolicyAsync(request, cancellationToken);
             if (_connectionsPaused && command is "remote-prepare" or "tablet-prepare" or "start" or "restart" or "pair" or "tablet-request" or "media-identity")
                 throw new InvalidOperationException("电脑已暂停接受连接，请在电脑顶栏恢复后重试。");
+            if ((command is "tablet-prepare" or "tablet-configure" or "configure" ||
+                request.Profile == "tablet" && command is ("start" or "restart")) && PrivacyDisplayBusy())
+                throw new InvalidOperationException("锁屏隐私正在使用虚拟显示输出，请结束远控并等待本机屏幕恢复。");
             if (command is "connections-pause" or "connections-resume")
             {
                 bool pause = command == "connections-pause";
@@ -259,7 +283,7 @@ internal sealed partial class HostRuntime
                 payload = JsonSerializer.Serialize(new ControlApiStatus(running,
                     File.Exists(ControlApiIdentity.PathFor(ControlIdentityDirectory)),
                     running && _controlApi!.LegacyBindingAllowed ? _controlApi.GetInvitation() : null,
-                    running ? null : _controlApiError ?? "请先用安装者账号打开一次我控制，完成设备绑定接口初始化。"), RuntimeProtocol.JsonOptions);
+                    running ? null : _controlApiError ?? "请先用安装者账号打开一次InPalm，完成设备绑定接口初始化。"), RuntimeProtocol.JsonOptions);
                 message = running ? "后台设备接口已就绪，退出电脑界面后仍可连接。" : "设备绑定接口正在等待初始化。";
             }
             else if (command is "binding-start" or "binding-status" or "binding-approve" or "binding-reject" or "binding-cancel")
@@ -289,6 +313,16 @@ internal sealed partial class HostRuntime
                     _remoteBackendRelease.EnsureCanPrepare(request.LeaseId, request.ClientId);
                     if (!await StopExpiredPrivacyStreamAsync(cancellationToken))
                         throw new InvalidOperationException("正在安全结束上一条隐私保护连接，请稍后重试。");
+                    if (PrivacyDisplayBusy())
+                    {
+                        if (_privacyUsesVirtualOutput && _privacyScreenStop is { IsReady: true, IsStopping: false } && _privacyScreen?.Running == true &&
+                            _privacyScreen.SessionId == SessionLauncher.ActiveSession &&
+                            _remoteSession.OwnsLease(request.LeaseId, request.ClientId, DateTimeOffset.UtcNow))
+                            return new(true, "当前会话的锁屏隐私已准备。");
+                        throw new InvalidOperationException("正在使用或恢复本机隐私屏，请稍后重试。");
+                    }
+                    // The experimental display switch cannot verify coverage on the secure desktop.
+                    // Keep desktop privacy on its authenticated ready-heartbeat path.
                     _remoteSession.Prepare(request.LeaseId, request.ClientId, DateTimeOffset.UtcNow);
                     await PrepareEncoderProbeAsync(_remote, request.EncoderProbe, cancellationToken);
                     _remoteController = Controller(request, controllerPrincipal);
@@ -476,7 +510,13 @@ internal sealed partial class HostRuntime
                     var login = observed.Login;
                     payload=JsonSerializer.Serialize(new {desktop=_desktopInputState,login,
                         lockOnExit=_lockOnExitEnabled,policy=HostPolicy()},RuntimeProtocol.JsonOptions);
-                    return new(true,fill?login.Filled?"密码已填写，请确认电脑登录结果。":"未填写密码；请点选 Windows 密码框，或改为手动输入。":"桌面输入状态已读取。",PayloadJson:payload);
+                    var detail = !fill ? "桌面输入状态已读取。" : login.State switch
+                    {
+                        "not-configured" => "未填写凭据：请在电脑上保存 Windows 密码或 PIN。",
+                        "disabled-on-host" => "未填写凭据：电脑未开启自动填写。",
+                        _ => login.Filled ? "凭据已填写，请确认电脑登录结果。" : "未填写凭据；请点选 Windows 登录输入框，或改为手动输入。"
+                    };
+                    return new(true, detail, PayloadJson: payload);
                 } else message=_lockOnExitEnabled?"退出锁屏已开启":"退出锁屏已关闭";
             }
             else if (command is "remote-privacy" or "remote-privacy-recover")
@@ -485,12 +525,15 @@ internal sealed partial class HostRuntime
                     throw new InvalidOperationException("请先连接主屏远控，再调整隐私保护。");
                 if (command == "remote-privacy-recover")
                 {
+                    var wasVirtual = _privacyUsesVirtualOutput;
                     _privacySuppressedLease = request.LeaseId;
                     await ReconcilePrivacyScreenAsync(cancellationToken);
+                    if (wasVirtual)
+                        return new(true, ReadPrivacyCoverageMessage(), await SnapshotAsync(cancellationToken));
                 }
                 else if (request.PrivacyEnabled is not null)
                     throw new InvalidOperationException("隐私屏策略只能在电脑设置中修改。");
-                message = command == "remote-privacy-recover" ? "本次远控已恢复本机屏幕；电脑隐私策略未更改。" : _privacyScreenMessage;
+                message = command == "remote-privacy-recover" ? "本次远控已恢复本机屏幕；电脑隐私策略未更改。" : ReadPrivacyCoverageMessage();
             }
             else if (command == "privacy-set")
             {
@@ -503,7 +546,7 @@ internal sealed partial class HostRuntime
                 await SaveDesiredAsync(cancellationToken);
                 await ReconcilePrivacyScreenAsync(cancellationToken);
                 message = enabled
-                    ? _privacyScreen?.Running == true ? "远控隐私保护已开启。" : _privacyScreenMessage
+                    ? ReadPrivacyCoverageMessage()
                     : "远控隐私保护已关闭。";
             }
             else if (command == "privacy-recover")
@@ -513,6 +556,7 @@ internal sealed partial class HostRuntime
                 _privacyScreenRetryAt = default;
                 await StopPrivacyScreenAsync(cancellationToken);
                 await SaveDesiredAsync(cancellationToken);
+                if (_privacyUsesVirtualOutput) return new(true, ReadPrivacyCoverageMessage(), await SnapshotAsync(cancellationToken));
                 _privacyScreenMessage = "本机屏幕已恢复，远控隐私保护已关闭";
                 message = "本机屏幕已恢复，远控隐私保护已关闭。";
             }
@@ -579,7 +623,7 @@ internal sealed partial class HostRuntime
                 }
                 finally { PublishNetworkStatus(); _networkGate.Release(); }
             }
-            else throw new ArgumentException("无法识别此操作，请更新我控制。");
+            else throw new ArgumentException("无法识别此操作，请更新InPalm。");
             if (command is "clipboard-authorize" or "clipboard-claim") return new(true, message);
             return new(true, message, await SnapshotAsync(cancellationToken), payload, TimingsMs: timings);
         }

@@ -38,7 +38,7 @@ public final class EmbeddedVpnService extends VpnService implements IPNService {
     }
     @Override public String id() { return identity; }
     @Override public VPNServiceBuilder newBuilder() {
-        Builder builder = new Builder().setSession("我控制 · 异地连接").allowFamily(OsConstants.AF_INET).allowFamily(OsConstants.AF_INET6);
+        Builder builder = new Builder().setSession("InPalm · 异地连接").allowFamily(OsConstants.AF_INET).allowFamily(OsConstants.AF_INET6);
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
         if (launch != null) builder.setConfigureIntent(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         // Only this product uses the overlay. Other apps retain their normal routes.
@@ -58,7 +58,7 @@ public final class EmbeddedVpnService extends VpnService implements IPNService {
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(new NotificationChannel(CHANNEL, "异地连接", NotificationManager.IMPORTANCE_LOW));
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
-        builder.setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle("我控制").setContentText("内置异地连接正在运行").setOngoing(true);
+        builder.setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle("InPalm").setContentText("内置异地连接正在运行").setOngoing(true);
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
         if (launch != null) builder.setContentIntent(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         startForeground(47021, builder.build());

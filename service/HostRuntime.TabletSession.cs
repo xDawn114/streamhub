@@ -291,6 +291,7 @@ internal sealed partial class HostRuntime
 
     private async Task TryCleanupDisplayAsync(CancellationToken cancellationToken)
     {
+        if (PrivacyDisplayBusy()) return;
         if (_tablet.Process?.Running == true)
         {
             var idleWarm = TabletWarmActive(DateTimeOffset.UtcNow);

@@ -53,7 +53,7 @@ public sealed record FirewallTunnel(string InterfaceId, string InterfaceName, st
 
 public sealed record ProductFirewallRule(string Name, string Description, string ApplicationName,
     int Protocol, string LocalPorts, string RemoteAddresses, int Profiles,
-    string LocalAddresses = "*", string[]? Interfaces = null, string Grouping = "我控制",
+    string LocalAddresses = "*", string[]? Interfaces = null, string Grouping = "InPalm",
     int Direction = 1, int Action = 1, bool Enabled = true, string RemotePorts = "*",
     string InterfaceTypes = "All", string ServiceName = "", bool EdgeTraversal = false);
 
@@ -77,6 +77,7 @@ public static class NetworkAccessPolicy
     public const int DomainPrivate = 3;
     public const int AllProfiles = 7;
     private const string Prefix = "StreamHub-Access-";
+    private const string ServiceProgram = "service/InPalm.Service.exe", LegacyServiceProgram = "service/串流中心后台.exe";
     private sealed record Endpoint(string Id, string Title, string RelativeProgram, int Protocol, string Ports);
     private static readonly Endpoint[] Endpoints =
     [
@@ -84,9 +85,9 @@ public static class NetworkAccessPolicy
         new("Remote-UDP", "远程主屏音视频", "components/streaming/remote/sunshine.exe", 17, "48998-49000,49002,49010"),
         new("Tablet-TCP", "平板副屏控制", "components/streaming/tablet/sunshine.exe", 6, "49084,49089,49110"),
         new("Tablet-UDP", "平板副屏音视频", "components/streaming/tablet/sunshine.exe", 17, "49098-49100,49102,49110"),
-        new("Control-TCP", "可信设备连接", "service/串流中心后台.exe", 6, "48980"),
-        new("Product-Control-TCP", "设备绑定与副屏请求", "service/串流中心后台.exe", 6, "49199"),
-        new("Discovery-UDP", "附近电脑发现", "service/串流中心后台.exe", 17, "5353"),
+        new("Control-TCP", "可信设备连接", ServiceProgram, 6, "48980"),
+        new("Product-Control-TCP", "设备绑定与副屏请求", ServiceProgram, 6, "49199"),
+        new("Discovery-UDP", "附近电脑发现", ServiceProgram, 17, "5353"),
         new("Network-UDP", "异地直连", "components/network/tailscaled.exe", 17, "41641")
     ];
 
@@ -121,17 +122,20 @@ public static class NetworkAccessPolicy
         IReadOnlyList<FirewallTunnel> tunnels)
     {
         var result = new List<ProductFirewallRule>();
+        var servicePath = ProgramPath(root, ServiceProgram);
+        var legacyServicePath = ProgramPath(root, LegacyServiceProgram);
+        if (!File.Exists(servicePath) && File.Exists(legacyServicePath)) servicePath = legacyServicePath;
         foreach (var endpoint in Endpoints)
         {
-            string program = ProgramPath(root, endpoint.RelativeProgram);
+            string program = endpoint.RelativeProgram == ServiceProgram ? servicePath : ProgramPath(root, endpoint.RelativeProgram);
             if (endpoint.Id == "Network-UDP")
             {
                 // Outer encrypted transport, not a control/API permission. Keep UDP hole punching.
-                result.Add(new(Prefix + "Outer-" + endpoint.Id, "我控制 · 异地直连（外层传输）", program,
+                result.Add(new(Prefix + "Outer-" + endpoint.Id, "InPalm · 异地直连（外层传输）", program,
                     endpoint.Protocol, endpoint.Ports, "*", AllProfiles));
                 continue;
             }
-            result.Add(new(Prefix + "LAN-" + endpoint.Id, "我控制 · " + endpoint.Title + "（局域网）", program,
+            result.Add(new(Prefix + "LAN-" + endpoint.Id, "InPalm · " + endpoint.Title + "（局域网）", program,
                 endpoint.Protocol, endpoint.Ports, "LocalSubnet", configuration.AllowPublicLan ? AllProfiles : DomainPrivate));
             if (endpoint.Id == "Discovery-UDP") continue; // Discovery is LAN only.
             foreach (var tunnel in tunnels.Distinct())
@@ -141,7 +145,7 @@ public static class NetworkAccessPolicy
                 string key = tunnel.InterfaceId.ToUpperInvariant() + "|" + tunnel.InterfaceName.ToUpperInvariant() + "|" + tunnel.LocalAddress;
                 string suffix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16];
                 result.Add(new(Prefix + "VPN-" + endpoint.Id + "-" + suffix,
-                    "我控制 · " + endpoint.Title + "（已核实隧道）", program, endpoint.Protocol, endpoint.Ports,
+                    "InPalm · " + endpoint.Title + "（已核实隧道）", program, endpoint.Protocol, endpoint.Ports,
                     "100.64.0.0/10", AllProfiles, tunnel.LocalAddress, [tunnel.InterfaceName]));
             }
         }
@@ -158,8 +162,10 @@ public static class NetworkAccessPolicy
     {
         try
         {
+            var actual = Path.GetFullPath(rule.ApplicationName);
             if (Endpoints.Any(endpoint => IsEndpointName(rule.Name, endpoint.Id, endpoint.Title) &&
-                Path.GetFullPath(rule.ApplicationName).Equals(ProgramPath(root, endpoint.RelativeProgram), StringComparison.OrdinalIgnoreCase))) return true;
+                (actual.Equals(ProgramPath(root, endpoint.RelativeProgram), StringComparison.OrdinalIgnoreCase) ||
+                 endpoint.RelativeProgram == ServiceProgram && actual.Equals(ProgramPath(root, LegacyServiceProgram), StringComparison.OrdinalIgnoreCase)))) return true;
             return IsObsoleteName(rule.Name) && Path.GetFullPath(rule.ApplicationName).Equals(
                 ProgramPath(root, "components/streaming/sunshine.exe"), StringComparison.OrdinalIgnoreCase);
         }

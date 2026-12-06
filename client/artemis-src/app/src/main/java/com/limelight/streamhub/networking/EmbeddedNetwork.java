@@ -75,11 +75,14 @@ public final class EmbeddedNetwork {
     private static volatile EmbeddedNetwork instance;
     private final Context context;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService observations = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final NetworkAppContext appContext;
     private final SharedPreferences runtime;
     private final HubStore store;
     private final HubNetworkProviderSession providerSession = new HubNetworkProviderSession(this::call);
+    private final HubNetworkProviderSession statusSession = new HubNetworkProviderSession(
+            (method, endpoint, body) -> call(1200, method, endpoint, body));
     private boolean resumeInFlight;
     private Application backend;
     private EmbeddedNetwork(Context context) {
@@ -103,7 +106,10 @@ public final class EmbeddedNetwork {
         return backend;
     }
     private JSONObject call(String method, String endpoint, String body) throws Exception {
-        LocalAPIResponse response = backend().callLocalAPI(15000, method, "http://local-tailscaled.sock/localapi/v0/" + endpoint, body == null ? null : new Body(body));
+        return call(15000, method, endpoint, body);
+    }
+    private JSONObject call(int timeoutMs, String method, String endpoint, String body) throws Exception {
+        LocalAPIResponse response = backend().callLocalAPI(timeoutMs, method, "http://local-tailscaled.sock/localapi/v0/" + endpoint, body == null ? null : new Body(body));
         byte[] bytes = response.bodyBytes();
         if (response.statusCode() >= 400) throw new IllegalStateException("内置连接操作失败（" + response.statusCode() + "）。");
         if (bytes == null || bytes.length == 0) return new JSONObject();
@@ -112,7 +118,10 @@ public final class EmbeddedNetwork {
     }
     private interface Action { Status run() throws Exception; }
     private void run(Action action, Callback callback) {
-        worker.execute(() -> {
+        run(worker, action, callback);
+    }
+    private void run(ExecutorService executor, Action action, Callback callback) {
+        executor.execute(() -> {
             Status result = null; String error = null;
             try { result = action.run(); } catch (Throwable ex) { error = "内置连接暂不可用：" + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage()); }
             Status finalResult = result; String finalError = error;
@@ -120,10 +129,14 @@ public final class EmbeddedNetwork {
         });
     }
     private Status readStatus() throws Exception {
-        HubTransports.Settings settings = store.transport();
-        return new Status(settings.transport().usesAccount() ? providerSession.status(settings) : new JSONObject().put("BackendState", "Local"), settings, store.get("transportRevision", ""));
+        return readStatus(providerSession);
     }
-    public void status(Callback callback) { run(this::readStatus, callback); }
+    private Status readStatus(HubNetworkProviderSession session) throws Exception {
+        String revision = store.get("transportRevision", "");
+        HubTransports.Settings settings = store.transport();
+        return new Status(settings.transport().usesAccount() ? session.status(settings) : new JSONObject().put("BackendState", "Local"), settings, revision);
+    }
+    public void status(Callback callback) { run(observations, () -> readStatus(statusSession), callback); }
     public void configure(HubTransports.Settings settings, Callback callback) {
         run(() -> {
             if (com.limelight.streamhub.HubSessionLease.active() || com.limelight.streamhub.HubFileService.busy()) throw new IllegalStateException("请先结束串流和文件传输，再切换通道。");
@@ -134,8 +147,9 @@ public final class EmbeddedNetwork {
             return readStatus();
         }, callback);
     }
-    public void login(Callback callback) {
+    public void login(java.util.function.BooleanSupplier cancelled, Callback callback) {
         run(() -> {
+            if (cancelled.getAsBoolean()) return null;
             providerSession.requireCurrent(store.transport());
             startService(EmbeddedVpnService.ACTION_LOGIN);
             call("POST", "start", "{}");
@@ -143,8 +157,10 @@ public final class EmbeddedNetwork {
             Status existing = readStatus();
             if (existing.loggedIn()) return existing;
             call("POST", "login-interactive", null);
-            for (int attempt = 0; attempt < 30; attempt++) {
-                Status status = readStatus();
+            long deadline = android.os.SystemClock.elapsedRealtime() + 15000;
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                if (cancelled.getAsBoolean()) return null;
+                Status status = readStatus(statusSession);
                 if (!status.authorizationUrl.isEmpty() || status.loggedIn()) return status;
                 Thread.sleep(500);
             }
@@ -154,9 +170,14 @@ public final class EmbeddedNetwork {
     public Intent prepareVpn() { return VpnService.prepare(context); }
     /** Call only after prepareVpn returned null or its activity returned RESULT_OK. */
     public void connect(Callback callback) {
-        if (prepareVpn() != null) { if (callback != null) main.post(() -> callback.complete(null, "请先允许我控制建立VPN连接。")); return; }
+        connect(() -> false, callback);
+    }
+    public void connect(java.util.function.BooleanSupplier cancelled, Callback callback) {
+        if (prepareVpn() != null) { if (callback != null) main.post(() -> callback.complete(null, "请先允许InPalm建立VPN连接。")); return; }
         run(() -> {
+            if (cancelled.getAsBoolean()) return null;
             providerSession.requireCurrent(store.transport());
+            if (cancelled.getAsBoolean()) return null;
             runtime.edit().putBoolean("autoConnect", true).apply();
             startService(EmbeddedVpnService.ACTION_CONNECT);
             return readStatus();

@@ -4,7 +4,7 @@ using StreamHub.Host.Runtime;
 namespace StreamHub.Host.Display;
 
 /// <summary>Operates only on a dedicated extended MTT1337 display in this interactive session.</summary>
-public static class DisplayController
+public static partial class DisplayController
 {
     private const uint Attached = 1, Primary = 4, Mirroring = 8;
     private const uint SdcUseSuppliedDisplayConfig = 0x20, SdcValidate = 0x40, SdcApply = 0x80;
@@ -171,16 +171,16 @@ public static class DisplayController
         return ToSnapshot(name, mode);
     }
     private static Snapshot ToSnapshot(string name, Mode mode) => new(name, mode.Width, mode.Height, mode.Frequency, mode.Orientation, mode.X, mode.Y, mode.Bits, mode.Flags, mode.FixedOutput);
-    private static ConfigSnapshot ReadConfig()
+    private static ConfigSnapshot ReadConfig(uint flags = 1)
     {
         // ALL_PATHS is needed to name one currently detached MTT target. Keep the
         // complete original modes, including target timings, byte-for-byte.
         for (int attempt = 0; attempt < 4; attempt++)
         {
-            var result = GetDisplayConfigBufferSizes(1, out var pathCount, out var modeCount);
+            var result = GetDisplayConfigBufferSizes(flags, out var pathCount, out var modeCount);
             if (result != 0) throw new InvalidOperationException($"无法读取显示拓扑大小（{result}）。");
             var paths = new ConfigPath[pathCount]; var modes = new ConfigMode[modeCount];
-            result = QueryDisplayConfig(1, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+            result = QueryDisplayConfig(flags, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
             if (result == 122) continue;
             if (result != 0) throw new InvalidOperationException($"无法读取显示拓扑（{result}）。");
             return new(paths.Take((int)pathCount).ToArray(), modes.Take((int)modeCount).ToArray());
@@ -255,6 +255,65 @@ public static class DisplayController
     }
     private static bool SameConfigMode(ConfigMode[] before, uint a, ConfigMode[] after, uint b) =>
         a == uint.MaxValue ? b == uint.MaxValue : a < before.Length && b < after.Length && before[a].Equals(after[b]);
+
+    internal sealed class PrivacyOutput
+    {
+        private readonly ConfigSnapshot _original, _virtual;
+        private readonly string _monitor;
+
+        private PrivacyOutput(ConfigSnapshot original, ConfigSnapshot virtualOnly, string monitor) =>
+            (_original, _virtual, _monitor) = (original, virtualOnly, monitor);
+
+        internal static PrivacyOutput Prepare()
+        {
+            var target = FindTarget(false);
+            var monitor = target.Tablet.Monitors.Single().Id;
+            var current = ReadConfig();
+            var active = current.Paths.Where(path => (path.Flags & 1) != 0).ToArray();
+            if (active.Length != 1 || IsAttached(target.Tablet) ||
+                !string.Equals(SourceName(active[0]), target.Primary.Device.Name, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("锁屏隐私需要单独启用的实体主屏；请先结束副屏或多屏配置。");
+            var paths = current.Paths.Where(path => path.Target.Available != 0 &&
+                string.Equals(TargetName(path), monitor, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(SourceName(path), target.Tablet.Device.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (paths.Length != 1)
+                throw new InvalidOperationException("无法确认唯一的 MTT 虚拟显示输出。");
+
+            var path = paths[0];
+            if ((path.Flags & 1) != 0) throw new InvalidOperationException("MTT 虚拟显示输出已被占用。");
+            var preferred = FindPreferred(target.Tablet.Device.Name);
+            var mode = new ConfigMode { Type = 1, Id = path.Source.Id, Adapter = path.Source.Adapter,
+                Width = preferred.Width, Height = preferred.Height, PixelFormat = 4 };
+            path.Flags = 1;
+            path.Source.ModeIndex = 0;
+            path.Target.ModeIndex = uint.MaxValue;
+            path.Target.Rotation = path.Target.Scaling = path.Target.ScanLine = 1;
+            path.Target.Refresh = new() { Numerator = preferred.Frequency, Denominator = 1 };
+            var original = new ConfigSnapshot(active, current.Modes);
+            var virtualOnly = new ConfigSnapshot([path], [mode]);
+            ValidateConfig(original.Paths, original.Modes);
+            ValidateConfig(virtualOnly.Paths, virtualOnly.Modes);
+            return new(original, virtualOnly, monitor);
+        }
+
+        internal void Apply()
+        {
+            VerifyPreservedConfig(_original, 1);
+            ApplyConfig(_virtual.Paths, _virtual.Modes);
+        }
+
+        internal bool IsVirtualOnly()
+        {
+            var paths = ReadConfig(2).Paths; // QDC_ONLY_ACTIVE_PATHS
+            return paths.Length == 1 && string.Equals(TargetName(paths[0]), _monitor, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal void Restore()
+        {
+            ApplyConfig(_original.Paths, _original.Modes);
+            VerifyPreservedConfig(_original, 1);
+        }
+    }
     private static ConfigSnapshot PlanDetach(DisplayTarget target)
     {
         var original = ReadConfig();

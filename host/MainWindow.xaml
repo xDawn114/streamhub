@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="clr-namespace:StreamHub.Host" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="StreamHub.Host.MainWindow" local:FocusInput.Track="True" Title="我控制" Width="1080" Height="760" MinWidth="940" MinHeight="660" WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen" Background="{DynamicResource Surface}" FontFamily="{DynamicResource DesktopFont}" FontSize="14" Foreground="{DynamicResource TextPrimary}" Loaded="ThemeWindow_Loaded" Closed="ThemeWindow_Closed" StateChanged="ChromeState_Changed" SourceInitialized="ChromeSource_Initialized">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="clr-namespace:StreamHub.Host" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="StreamHub.Host.MainWindow" local:FocusInput.Track="True" Title="InPalm" Width="1080" Height="760" MinWidth="940" MinHeight="660" WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen" Background="{DynamicResource Surface}" FontFamily="{DynamicResource DesktopFont}" FontSize="14" Foreground="{DynamicResource TextPrimary}" Loaded="ThemeWindow_Loaded" Closed="ThemeWindow_Closed" StateChanged="ChromeState_Changed" SourceInitialized="ChromeSource_Initialized">
  <ToolTipService.IsEnabled>False</ToolTipService.IsEnabled>
  <shell:WindowChrome.WindowChrome>
   <shell:WindowChrome CaptionHeight="48" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="8" UseAeroCaptionButtons="False" />
@@ -424,8 +424,8 @@
     <ColumnDefinition Width="138" />
    </Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,16,0">
-    <Image x:Name="SoftwareIcon" Source="Assets/我控制.png" Width="24" Height="24" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="我控制图标"/>
-    <TextBlock Text="我控制" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+    <Image x:Name="SoftwareIcon" Source="Assets/InPalm.png" Width="24" Height="24" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="InPalm图标"/>
+    <TextBlock Text="InPalm" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
    </StackPanel>
    <StackPanel x:Name="CaptionButtons" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch" shell:WindowChrome.IsHitTestVisibleInChrome="True">
     <Button Style="{StaticResource CaptionButton}" Click="MinimizeWindow_Click" AutomationProperties.Name="最小化窗口">
@@ -486,7 +486,7 @@
        <Button x:Name="DeviceDetailsButton" Grid.Column="2" Content="本机详情" Style="{StaticResource HeaderAction}" Click="OpenDeviceDetails_Click" AutomationProperties.Name="本机详情"/>
       </Grid></local:OpticalGlass>
       <Button x:Name="ReadinessReasonButton" local:MotionState.Reveal="True" Content="查看原因" Click="OpenReadinessReason_Click" Style="{StaticResource HeaderAction}" Visibility="Collapsed"/>
-      <TextBlock x:Name="HomePrivacyText" local:MotionState.Reveal="True" Text="" Margin="0,0,0,18" Foreground="{DynamicResource WarningText}" Visibility="Collapsed"/>
+      <TextBlock x:Name="HomePrivacyText" local:MotionState.Reveal="True" Text="" TextWrapping="Wrap" Margin="0,0,0,18" Foreground="{DynamicResource WarningText}" Visibility="Collapsed"/>
       <Grid Margin="0,0,0,10"><TextBlock Text="我的设备" Style="{StaticResource Heading}" Margin="0" VerticalAlignment="Center"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="RefreshDeviceCardsButton" Content="刷新" Click="RefreshDeviceCards_Click" AutomationProperties.Name="刷新设备" Height="32" MinHeight="32" Padding="12,4" VerticalAlignment="Center" Margin="0,0,8,0"/><Button Content="+ 绑定设备" Style="{StaticResource Primary}" Click="OpenDevices_Click" AutomationProperties.Name="绑定设备" Height="32" MinHeight="32" Padding="12,4" VerticalAlignment="Center"/></StackPanel></Grid>
       <TextBlock x:Name="BoundDevicesEmptyText" local:MotionState.Reveal="True" Text="还没有绑定设备，点右侧“+ 绑定设备”添加" Style="{StaticResource Caption}" Margin="0,8,0,16"/>
       <ItemsControl x:Name="BoundDevicesList" ItemTemplate="{StaticResource UnifiedDeviceTemplate}" Focusable="False" IsTabStop="False" FocusVisualStyle="{x:Null}"/>
@@ -818,6 +818,7 @@
         <TextBlock x:Name="NetworkDetailText" Style="{StaticResource Caption}" />
         <StackPanel x:Name="RemoteNetworkActions" Margin="0,16,0,0">
          <Button x:Name="NetworkLoginButton" Content="登录账号" Style="{StaticResource Primary}" Click="NetworkLogin_Click" AutomationProperties.Name="登录连接账号"/>
+         <Button x:Name="NetworkCancelButton" Content="取消连接操作" Click="NetworkCancel_Click" Visibility="Collapsed" Margin="0,8,0,0"/>
          <TextBlock x:Name="NetworkLoginProgressText" Style="{StaticResource Caption}" Visibility="Collapsed" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite"/>
          <WrapPanel x:Name="NetworkSetupActions" Margin="0,12,0,0">
           <Button Content="恢复原网络" Click="NetworkRestore_Click" Margin="0,0,8,8" />

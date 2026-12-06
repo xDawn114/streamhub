@@ -103,7 +103,8 @@ foreach ($name in $metadataFiles) {
 Add-SourceTree $metadata '.github' 'security-metadata' -Override
 
 $required = @('LICENSE','NOTICE','THIRD_PARTY_NOTICES.md','README.md','Directory.Build.props',
-    'host/StreamHub.Host.csproj','service/StreamHub.Service.csproj','installer/StreamHub.Installer.csproj',
+    'host/StreamHub.Host.csproj','host/MainWindow.xaml','host/MainWindow.SecuritySettings.cs',
+    'service/StreamHub.Service.csproj','installer/StreamHub.Installer.csproj',
     'client/artemis-src/version.properties','native/Sunshine.build.json','scripts/构建电脑端.ps1') + $metadataFiles + @(
     '.github/dependabot.yml','.github/workflows/source-checks.yml','.github/workflows/codeql.yml',
     '.github/codeql/csharp.yml','.github/codeql/java.yml','.github/codeql/cpp.yml')

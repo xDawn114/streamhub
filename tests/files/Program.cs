@@ -5,7 +5,9 @@ using Microsoft.AspNetCore.Http;
 using StreamHub.Host.Runtime;
 
 var root = Path.GetFullPath(args.Single());
-if (!System.Text.RegularExpressions.Regex.IsMatch(root,@"^D:\\Deepseek\\build\\stage\d+-tests\\files\\",System.Text.RegularExpressions.RegexOptions.IgnoreCase)) throw new Exception("Use an isolated stageN files fixture.");
+var allowed = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+if (!System.Text.RegularExpressions.Regex.IsMatch(root,"^" + System.Text.RegularExpressions.Regex.Escape(allowed) + @"stage\d+-tests[\\/]files[\\/]",System.Text.RegularExpressions.RegexOptions.IgnoreCase) || root.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase)) throw new Exception("Use an isolated stageN files fixture.");
+if (Directory.Exists(root)) throw new IOException("Choose a fresh fixture directory.");
 Directory.CreateDirectory(root);
 var shared = Path.Combine(root, "shared"); Directory.CreateDirectory(Path.Combine(shared, "中文 子目录"));
 var content = Encoding.UTF8.GetBytes("离线文件访问，不启动远控 😀");

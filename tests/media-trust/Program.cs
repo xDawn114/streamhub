@@ -11,10 +11,12 @@ using StreamHub.Host.Runtime;
 using StreamHub.Service;
 
 var artifacts = Path.GetFullPath(args.Single());
+var allowed = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 if (!System.Text.RegularExpressions.Regex.IsMatch(artifacts,
-    @"^D:\\Deepseek\\build\\stage\d+-tests\\media-trust(?:\\|$)",
-    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+    "^" + System.Text.RegularExpressions.Regex.Escape(allowed) + @"stage\d+-tests[\\/]media-trust(?:[\\/]|$)",
+    System.Text.RegularExpressions.RegexOptions.IgnoreCase) || artifacts.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase))
     throw new Exception("Use an isolated stageN-tests media-trust directory.");
+if (Directory.Exists(artifacts)) throw new IOException("Choose a fresh fixture directory.");
 Directory.CreateDirectory(artifacts);
 using var key = RSA.Create(2048);
 X509Certificate2 Certificate(string name) => new CertificateRequest("CN=" + name, key, HashAlgorithmName.SHA256,
@@ -199,20 +201,27 @@ async Task<(int Status, string Body)> HttpJson(string path, object body, bool au
 Check((await Http(encoded, false)).Status == 401 && ipc.Calls == 0, "HTTP identity endpoint rejects missing binding bearer before IPC");
 var bindingRegistry=new LocalBindingRegistry(new string('A',64));
 typeof(ControlApiServer).GetField("_localBinding",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(api,bindingRegistry);
+typeof(ControlApiServer).GetField("_certificate",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(api,remote);
 var window=bindingRegistry.Start();var localRequest=new {code=window.Code,clientId="fixture-client",name="中文平板",nonce=new string('B',64)};
 foreach(var source in new[]{"8.8.8.8","100.89.1.2","127.0.0.1"})
  Check((await HttpJson("/v1/binding/request",localRequest,false,source)).Status==403,"short-code enrollment excludes public/Tailscale/loopback source");
 var begin=await HttpJson("/v1/binding/request",localRequest,false,"192.168.1.44");
 using(var result=JsonDocument.Parse(begin.Body))
 {
- Check(begin.Status==200&&result.RootElement.GetProperty("result").GetProperty("state").GetString()=="pending"&&!begin.Body.Contains("fixture-invitation"),"LAN request reaches owner approval without an existing bearer");
- var id=result.RootElement.GetProperty("result").GetProperty("requestId").GetString()!;
+ var pending=result.RootElement.GetProperty("result");
+ Check(begin.Status==200&&pending.GetProperty("state").GetString()=="pending"&&pending.GetProperty("invitation").ValueKind==JsonValueKind.Null,"LAN request remains pending without receiving a credential");
+ var id=pending.GetProperty("requestId").GetString()!;
  Check((await HttpJson("/v1/binding/poll",new {requestId=id,nonce=new string('C',64)},false,"192.168.1.44")).Status==409,"another nonce cannot poll device confirmation");
  bindingRegistry.Decide(id,true);
- typeof(ControlApiServer).GetField("_invitation",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(api,"fixture-invitation");
  typeof(ControlApiServer).GetProperty("IsRunning")!.SetValue(api,true);
  var grant=await HttpJson("/v1/binding/poll",new {requestId=id,nonce=new string('B',64)},false,"192.168.1.44");
- Check(grant.Status==200&&grant.Body.Contains("fixture-invitation"),"exact approved local poll receives its invitation once");
+ using var response=JsonDocument.Parse(grant.Body);
+ var invitation=response.RootElement.GetProperty("result").GetProperty("invitation").GetString()!.Replace('-','+').Replace('_','/');
+ using var wire=JsonDocument.Parse(Convert.FromBase64String(invitation.PadRight((invitation.Length+3)/4*4,'=')));
+ var registry=(ControlDeviceRegistry)typeof(ControlApiServer).GetField("_devices",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(api)!;
+ var device=registry.Authenticate("Bearer "+wire.RootElement.GetProperty("token").GetString(),[]);
+ Check(grant.Status==200&&device?.ClientId=="fixture-client"&&
+     wire.RootElement.GetProperty("pin").GetString()==Convert.ToHexString(SHA256.HashData(remote.RawData)),"approved poll issues a distinct device credential pinned to the test host");
  Check((await HttpJson("/v1/binding/poll",new {requestId=id,nonce=new string('B',64)},false,"192.168.1.44")).Status==409,"HTTP replay cannot retrieve credentials again");
 }
 Check((await Http("invalid")).Status == 400 && ipc.Calls == 0, "HTTP identity endpoint validates public certificate before IPC");
@@ -231,10 +240,11 @@ var sessionStatus = new RuntimeStatus("fixture", "fixture", new("remote",true,tr
     PrivacyScreenEnabled:true, PrivacyScreenActive:true);
 ipc.Dispatch = (request, _) => Task.FromResult(request.Command == "remote-privacy" && request.LeaseId == "lease-owner" && request.ClientId == "client-owner"
     ? new RuntimeResponse(true,"privacy fixture",sessionStatus) : new RuntimeResponse(false,"not current lease",ErrorStatus:409));
-var privacyBody = new {mode="remote",leaseId="lease-owner",clientId="client-owner",enabled=true};
+var privacyBody = new {mode="remote",leaseId="lease-owner",clientId="client-owner"};
 Check((await HttpJson("/v1/session/privacy", privacyBody, false)).Status == 401, "privacy endpoint requires binding bearer");
 Check((await HttpJson("/v1/session/privacy", new {mode="tablet",leaseId="lease-owner",clientId="client-owner",enabled=true})).Status==400,"secondary display cannot enable physical privacy overlay");
-Check((await HttpJson("/v1/session/privacy", new {mode="remote",leaseId="lease-other",clientId="client-owner",enabled=true})).Status==409,"stale privacy lease rejection reaches HTTP caller");
+Check((await HttpJson("/v1/session/privacy", new {mode="remote",leaseId="lease-owner",clientId="client-owner",enabled=true})).Status==403,"receiver cannot override host privacy policy");
+Check((await HttpJson("/v1/session/privacy", new {mode="remote",leaseId="lease-other",clientId="client-owner"})).Status==409,"stale privacy lease rejection reaches HTTP caller");
 var privacyResult=await HttpJson("/v1/session/privacy",privacyBody);
 using(var json=JsonDocument.Parse(privacyResult.Body)) Check(privacyResult.Status==200 && json.RootElement.GetProperty("active").GetBoolean(),"privacy UI reads actual host activation state");
 // Reconfiguration preserves a running lease but must re-authorize its exact owner before bypassing BUSY.
@@ -287,7 +297,7 @@ using (var f = New(Row(a)))
     var config = profile.ConfigFor("tablet");
     var state = await File.ReadAllBytesAsync(Path.Combine(profile.DirectoryFor("tablet"), "state.json"));
     var certificate = await File.ReadAllBytesAsync(profile.CertificateFor("tablet"));
-    await File.WriteAllTextAsync(config, "sunshine_name = 我控制 · 平板副屏\ndd_configuration_option = ensure_active\ndd_config_revert_on_disconnect = enabled\ndd_manual_resolution = 2064x3096\ndd_manual_refresh_rate = 90\ncustom_option = keep\n");
+    await File.WriteAllTextAsync(config, "sunshine_name = InPalm · 平板副屏\ndd_configuration_option = ensure_active\ndd_config_revert_on_disconnect = enabled\ndd_manual_resolution = 2064x3096\ndd_manual_refresh_rate = 90\ncustom_option = keep\n");
     await profile.EnsureAsync("tablet", default);
     var migrated = await File.ReadAllTextAsync(config);
     Check(migrated.Contains("dd_configuration_option = disabled") && migrated.Contains("dd_config_revert_on_disconnect = disabled"), "existing generated tablet profile stops competing for display ownership");

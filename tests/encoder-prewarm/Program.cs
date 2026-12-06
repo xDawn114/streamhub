@@ -39,6 +39,18 @@ foreach (var name in new[] { "remote", "tablet" })
     Check(migrated.Replace("\r\n", "\n").StartsWith(legacy) && migrated.Contains("streamhub_persist_probe = enabled"), "upgrade retains encoder, output and custom values " + name);
     await old.PrepareEncoderCacheAsync(name, default);
     Check(await File.ReadAllTextAsync(old.ConfigFor(name)) == migrated, "upgrade does not rewrite an already prepared identity " + name);
+    var label = name == "remote" ? "远程主屏" : "平板副屏";
+    var generated = await Profile(name, $"sunshine_name = 我控制 · {label}\nencoder = nvenc\n");
+    var statePath = Path.Combine(generated.DirectoryFor(name), "state.json");
+    var stateBefore = await File.ReadAllBytesAsync(statePath);
+    await generated.EnsureAsync(name, default);
+    var branded = await File.ReadAllTextAsync(generated.ConfigFor(name));
+    Check(branded.Contains($"sunshine_name = InPalm · {label}") && branded.Contains("encoder = nvenc") &&
+        stateBefore.SequenceEqual(await File.ReadAllBytesAsync(statePath)), "branding preserves existing encoder and pairing state " + name);
+    var named = await Profile(name, "sunshine_name = Custom host\nencoder = nvenc\n");
+    var customBefore = await File.ReadAllBytesAsync(named.ConfigFor(name));
+    await named.EnsureAsync(name, default);
+    Check(customBefore.SequenceEqual(await File.ReadAllBytesAsync(named.ConfigFor(name))), "custom host name is untouched " + name);
     foreach (var plan in new[] { "full", "sdr-hevc", "sdr-h264", "sdr-av1" })
     {
         var explicitSettings = $"streamhub_probe_plan = {plan}\nstreamhub_persist_probe = disabled\nencoder = nvenc\n";

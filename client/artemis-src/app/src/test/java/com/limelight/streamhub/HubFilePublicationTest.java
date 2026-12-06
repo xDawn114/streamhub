@@ -103,7 +103,7 @@ public class HubFilePublicationTest {
         for (boolean temporary : Arrays.asList(false, true)) {
             FakeDocuments docs = new FakeDocuments(); FakeJournal journal = new FakeJournal(); JSONObject task = task();
             String id = task.getString("id");
-            String existing = temporary ? ".我控制-" + id + ".part" : "file (我控制 " + id.substring(0, 8) + ").txt";
+            String existing = temporary ? ".InPalm-" + id + ".part" : "file (InPalm " + id.substring(0, 8) + ").txt";
             String uri = docs.create(existing); docs.items.get(uri).data = new byte[]{42};
             try { HubFilePublication.publish(task, spool(), journal, docs, () -> { }); fail("collision accepted"); }
             catch (IOException expected) { assertTrue(expected.getMessage().contains("同名")); }

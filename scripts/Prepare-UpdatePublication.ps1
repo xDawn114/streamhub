@@ -42,8 +42,8 @@ function Archived-Trust([string]$Archive,[string]$Entry){
         try{return $reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}
     }finally{$zip.Dispose()}
 }
-$archiveWindows=Archived-Trust (Join-Path $candidate 'windows/我控制-电脑端源码.zip') 'common/Updates/update-trust.json'
-$archiveAndroid=Archived-Trust (Join-Path $candidate 'android/我控制-安卓端源码.zip') 'app/src/main/res/raw/streamhub_update_trust.json'
+$archiveWindows=Archived-Trust (Join-Path $candidate 'windows/InPalm-Windows-Source.zip') 'common/Updates/update-trust.json'
+$archiveAndroid=Archived-Trust (Join-Path $candidate 'android/InPalm-Android-Source.zip') 'app/src/main/res/raw/streamhub_update_trust.json'
 $trustMatches=$windows.feed -ceq $archiveWindows.feed -and $windows.manifestPublicKey -ceq $archiveWindows.manifestPublicKey -and
     (@($windows.publisherSha256|ForEach-Object {$_.ToUpperInvariant()}) -join ',') -ceq (@($archiveWindows.publisherSha256|ForEach-Object {$_.ToUpperInvariant()}) -join ',') -and
     $android.feed -ceq $archiveAndroid.feed -and $android.manifestPublicKey -ceq $archiveAndroid.manifestPublicKey
@@ -89,7 +89,7 @@ $site=Join-Path $work 'site'
 New-Item -ItemType Directory -Path $site -Force|Out-Null
 $packages=@();$feeds=@()
 foreach($platform in @('windows','android')){
-    $entry=@($catalog.files|Where-Object {$_.file -eq $(if($platform -eq 'windows'){'windows/我控制-电脑端安装.exe'}else{'android/我控制-安卓端.apk'})})[0]
+    $entry=@($catalog.files|Where-Object {$_.file -eq $(if($platform -eq 'windows'){'windows/InPalm-Windows-Setup.exe'}else{'android/InPalm-Android.apk'})})[0]
     $extension=if($platform -eq 'windows'){'exe'}else{'apk'}
     $packageRoot=if($PackageBaseUrl){$PackageBaseUrl.TrimEnd('/')}else{([Uri]$windows.feed).GetLeftPart([UriPartial]::Authority)+'/packages'}
     $packageOrigin=[Uri]$packageRoot
@@ -122,7 +122,7 @@ if ($sourceCompanion) {
     $pageTarget = Join-Path $site $pagePath
     New-Item -ItemType Directory -Path (Split-Path $pageTarget -Parent) -Force | Out-Null
     $pageHtml = Get-Content -LiteralPath (Join-Path $candidate 'windows/download.html') -Raw
-    $pageHtml.Replace([Uri]::EscapeDataString('我控制-电脑端安装.exe'), $packages[0].url) |
+    $pageHtml.Replace([Uri]::EscapeDataString('InPalm-Windows-Setup.exe'), $packages[0].url) |
         Set-Content -LiteralPath $pageTarget -Encoding utf8NoBOM
     $sourceTarget = Join-Path (Split-Path $pageTarget -Parent) $sourceCompanion.archive
     Copy-Item -LiteralPath (Join-Path $candidate ('windows/' + $sourceCompanion.archive)) -Destination $sourceTarget

@@ -7,7 +7,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.ToggleButton;
 import com.limelight.binding.input.KeyboardTranslator;
-import com.limelight.nvstream.input.MouseButtonPacket;
 
 import static com.limelight.streamhub.HubStreamUi.*;
 
@@ -70,6 +69,18 @@ final class HubToolbarPages {
                         false);
         modes.addView(directTouch);
         modes.addView(trackpadTouch);
+        LinearLayout inputHelp = toolbar.controlGroup(input);
+        toolbar.addInline(
+                inputHelp, "触控与鼠标模式", () -> callbacks.mouseModes(toolbar::refreshQuickState));
+        if (callbacks.remoteDesktop()) {
+            Switch mouse = new HubSwitch(activity, true);
+            mouse.setText("悬浮鼠标");
+            mouse.setTextColor(TEXT);
+            mouse.setMinHeight(toolbar.dp(48));
+            mouse.setChecked(toolbar.floatingMouseEnabled());
+            mouse.setOnCheckedChangeListener((button, enabled) -> toolbar.setFloatingMouseEnabled(enabled));
+            toolbar.addWide(input, mouse);
+        }
         toolbar.sectionHeading(input, "文字与键盘");
         LinearLayout keyboards = new LinearLayout(activity);
         toolbar.addRowControl(
@@ -102,32 +113,9 @@ final class HubToolbarPages {
         toolbar.plainKey(plainKeys, "End", KeyboardTranslator.VK_END);
         toolbar.plainKey(plainKeys, "删除", 0x2E);
 
-        toolbar.sectionHeading(input, "虚拟鼠标");
-        HubToolbarGrid mouseButtons = toolbar.grid(input, 96, 3, 0);
-        mouseButtons.addView(
-                toolbar.action(
-                        "左键",
-                        () -> callbacks.sendMouseButton(MouseButtonPacket.BUTTON_LEFT),
-                        false));
-        mouseButtons.addView(
-                toolbar.action(
-                        "右键",
-                        () -> callbacks.sendMouseButton(MouseButtonPacket.BUTTON_RIGHT),
-                        false));
-        mouseButtons.addView(
-                toolbar.action(
-                        "中键",
-                        () -> callbacks.sendMouseButton(MouseButtonPacket.BUTTON_MIDDLE),
-                        false));
-        mouseButtons.addView(
-                toolbar.action("滚轮上", () -> callbacks.sendMouseScroll((byte) 1), false));
-        mouseButtons.addView(
-                toolbar.action("滚轮下", () -> callbacks.sendMouseScroll((byte) -1), false));
-        LinearLayout inputHelp = toolbar.controlGroup(input);
+        LinearLayout gestureHelp = toolbar.controlGroup(input);
         toolbar.addInline(
-                inputHelp, "触控与鼠标模式", () -> callbacks.mouseModes(toolbar::refreshQuickState));
-        toolbar.addInline(
-                inputHelp,
+                gestureHelp,
                 "手势说明",
                 () ->
                         HubStreamPage.note(

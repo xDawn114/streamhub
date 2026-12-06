@@ -2,13 +2,11 @@ using StreamHub.Host.Runtime;
 
 int checks=0;
 void Check(bool value,string message){if(!value)throw new Exception(message);checks++;}
-Check(DesktopInputPolicy.CanFill(true,true,true,true,true,true,"密码"),"Current user's focused Windows password permits filling.");
-Check(DesktopInputPolicy.CanFill(true,true,true,true,true,true,"Password"),"English password control permits filling.");
-foreach(string name in new[]{"PIN","Windows Hello PIN","用户名","","Other"})
-    Check(!DesktopInputPolicy.CanFill(true,true,true,true,true,true,name),"Unsupported credential controls are rejected.");
+Check(DesktopInputPolicy.CanFill(true,true,true,true,true,true),"Current user's focused Windows password-type control permits filling regardless of its localized label.");
+Check(!DesktopInputPolicy.CanFill(true,true,true,true,false,true),"Focused non-password controls, including username inputs, do not receive credentials.");
 for(int denied=0;denied<6;denied++) {
     bool[] states=Enumerable.Repeat(true,6).ToArray();states[denied]=false;
-    Check(!DesktopInputPolicy.CanFill(states[0],states[1],states[2],states[3],states[4],states[5],"密码"),"Each independent desktop/focus/identity guard denies input.");
+    Check(!DesktopInputPolicy.CanFill(states[0],states[1],states[2],states[3],states[4],states[5]),"Each independent desktop/focus/identity guard denies input.");
 }
 foreach(string? invalid in new[]{null,"","a\nb","a\rb","a\0b",new string('a',257)}) {
     bool rejected=false;try{DesktopInputPolicy.ValidatePassword(invalid);}catch(ArgumentException){rejected=true;}
@@ -24,6 +22,12 @@ if(args.Length==1) {
     var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
     var assembly=System.Reflection.Assembly.LoadFrom(args[0]);
     var probeType=assembly.GetType("StreamHub.Service.DesktopInputProbe",true)!;
+    var accessFlags=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;
+    var statusAccess=(uint)probeType.GetField("StatusDesktopAccess",accessFlags)!.GetRawConstantValue()!;
+    var fillAccess=(uint)probeType.GetField("FillDesktopAccess",accessFlags)!.GetRawConstantValue()!;
+    Check((fillAccess & 0x0020)!=0,"Winlogon input handle includes DESKTOP_JOURNALPLAYBACK, required by the real SYSTEM probe.");
+    Check(statusAccess==0x0083 && (fillAccess & ~0x0020u)==statusAccess,"Only fill requests add playback access; status keeps its existing desktop rights.");
+    Console.WriteLine("2 desktop handle access checks passed; status privileges unchanged.");
     var taskbars=(Array)probeType.GetMethod("TaskbarRegions",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!.Invoke(null,null)!;
     Check(taskbars.Length<=1,"Only the captured primary taskbar is reported.");
     foreach(var bar in taskbars) {

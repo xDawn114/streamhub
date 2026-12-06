@@ -146,7 +146,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
                     _preventSleepMode = PowerAwakePolicy.Normalize(desired.PreventSleepMode);
                     _lockOnExitEnabled = desired.LockOnExit;
                     _automaticLoginEnabled = desired.AutomaticLoginEnabled;
-                    _automaticLoginSubmit = desired.AutomaticLoginSubmit;
+                    _automaticLoginSubmit = desired.AutomaticLoginEnabled && desired.AutomaticLoginSubmit;
                     _policyRevision = Math.Max(0, desired.PolicyRevision);
                     _connectionsPaused = desired.ConnectionsPaused;
                     if (_connectionsPaused) _remote.Desired = false;
@@ -195,7 +195,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
                 await ReconcileAssistanceAsync(CancellationToken.None);
                 await StopEngineAsync(_assistanceEngine, CancellationToken.None);
                 await StopEngineAsync(_tablet, CancellationToken.None);
-                try { await DisableDisplayAsync(CancellationToken.None); }
+                try { if (!PrivacyDisplayBusy()) await DisableDisplayAsync(CancellationToken.None); }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
                 { Log("服务退出时停用副屏提示：" + ex.Message); }
                 await StopPrivacyScreenAsync(CancellationToken.None);
@@ -237,7 +237,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
     private async Task LockDesktopAsync(CancellationToken token)
     {
         if (LockDesktopRequest is not null) { await LockDesktopRequest(token); return; }
-        var executable=Path.Combine(_root,"service","串流中心后台.exe");
+        var executable=Path.Combine(_root,"service","InPalm.Service.exe");
         using var helper=SessionLauncher.Start(executable,["--lock-desktop"],_root,_interactive,
             _ownerSid?.Value ?? throw new InvalidOperationException("授权的 Windows 用户不可用。"));
         await helper.Process.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(4),token);
@@ -246,6 +246,12 @@ internal sealed partial class HostRuntime : IAsyncDisposable
 
     private async Task ReconcilePrivacyScreenAsync(CancellationToken cancellationToken)
     {
+        if (_privacyUsesVirtualOutput)
+        {
+            await ReconcilePrivacyDisplayAsync(cancellationToken);
+            return;
+        }
+        if (PrivacyDisplayBusy()) return;
         if (!await StopExpiredPrivacyStreamAsync(cancellationToken)) return;
         var now = DateTimeOffset.UtcNow;
         var remoteRunning = _remote.Process?.Running == true;
@@ -354,6 +360,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
     // Keep the overlay until the owned engine has actually exited.
     private async Task<bool> StopExpiredPrivacyStreamAsync(CancellationToken cancellationToken)
     {
+        if (_privacyUsesVirtualOutput) return true; // The independent helper ends the engine before rollback.
         if (_privacyScreen?.Running != true || !_remoteSession.PrivacyHeartbeatExpired(DateTimeOffset.UtcNow)) return true;
         var engine = _remote.Process;
         if (engine is not null && _remoteBackendRelease is { } release)
@@ -417,6 +424,11 @@ internal sealed partial class HostRuntime : IAsyncDisposable
 
     private async Task StopPrivacyScreenAsync(CancellationToken cancellationToken)
     {
+        if (_privacyUsesVirtualOutput)
+        {
+            await StopPrivacyDisplayAsync(cancellationToken);
+            return;
+        }
         var helper = _privacyScreen;
         var stop = _privacyScreenStop;
         _privacyScreen = null;
@@ -488,15 +500,28 @@ internal sealed partial class HostRuntime : IAsyncDisposable
     {
         var remote = await GetEngineStatusAsync(_remote, cancellationToken);
         var tablet = await GetEngineStatusAsync(_tablet, cancellationToken);
-        var privacyActive = _privacyScreen?.Running == true;
+        var privacyActive = _privacyScreen?.Running == true && (!_privacyUsesVirtualOutput ||
+            _privacyScreenStop is { IsReady: true, IsStopping: false });
         ReconcilePowerAwake();
         return new(_deviceId, Environment.MachineName, remote, tablet, Volatile.Read(ref _networkSnapshot),
             ProductVersion.Name, _data, _startedAt, _privacyScreenEnabled, privacyActive,
-            privacyActive ? PrivacyScreenPolicy.Message(true, true, _remoteSession.IsStreaming(DateTimeOffset.UtcNow), remote.Running)
-                : _privacyScreenMessage, _preventSleepMode, _powerAwake.Active,
+            ReadPrivacyCoverageMessage(), _preventSleepMode, _powerAwake.Active,
             PowerAwakePolicy.Describe(_preventSleepMode, _powerAwake.Active, _powerAwake.Failed), HostPolicy(),
             remote.Streaming ? _remoteController : tablet.Streaming ? _tabletController : null, _connectionsPaused,
             AssistanceStatus());
+    }
+
+    private string ReadPrivacyCoverageMessage()
+    {
+        if (_privacyUsesVirtualOutput && _privacyScreen?.Running == true &&
+            _privacyScreenStop is { IsReady: true, IsStopping: false })
+            return "锁屏隐私已开启：本机物理屏无显示输出";
+        if (_privacyUsesVirtualOutput) return _privacyScreenMessage;
+        if (PrivacyDisplayBusy()) return "正在恢复上一次锁屏隐私的显示布局";
+        if (_privacyScreen is not { Running: true } helper) return _privacyScreenMessage;
+        bool? locked = helper.SessionId == SessionLauncher.ActiveSession
+            ? DesktopInputProbe.ReadSessionLock(helper.SessionId) : null;
+        return PrivacyScreenPolicy.CoverageMessage(locked);
     }
 
     private void ReconcilePowerAwake()

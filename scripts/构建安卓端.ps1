@@ -1,10 +1,11 @@
 #Requires -Version 7.0
+# 公开副本需替换为自己的构建根。
 param(
-    [string]$AndroidBuildRoot = 'D:\Deepseek\build\android-unified',
-    [string]$ReleaseRoot = 'D:\Deepseek\release\android',
+    [string]$AndroidBuildRoot = '<build-root>\android-unified',
+    [string]$ReleaseRoot = '<release-root>\android',
     [string]$SdkRoot = 'C:\Android\Sdk',
     [string]$JavaHome = 'C:\Program Files\Microsoft\jdk-21.0.13.21-hotspot',
-    [string]$SigningRoot = 'C:\StreamHubDev\signing\android',
+    [string]$SigningRoot = '<build-root>\signing\android',
     [string]$SourceRoot = (Split-Path $PSScriptRoot -Parent),
     [switch]$OfflineBuildTree
 )
@@ -61,7 +62,10 @@ if (-not (Test-Path -LiteralPath $keyStore) -or -not (Test-Path -LiteralPath $se
 try {
     Push-Location $buildSource
     try {
-        $buildArgs = if ($OfflineBuildTree) { @('--offline', '--max-workers=2') } else { @('--no-daemon') }
+        # Keep this an explicit array: a single-element if-expression collapses to a
+        # scalar, and splatting a scalar passes it character by character ("Task '-'").
+        $buildArgs = @()
+        if ($OfflineBuildTree) { $buildArgs += @('--offline', '--max-workers=2') } else { $buildArgs += '--no-daemon' }
         # Use the validated JDK directly; a machine's cmd.exe/batch association
         # must not decide which Java installation signs a release build.
         & (Join-Path $JavaHome 'bin\java.exe') '-Xmx64m' '-Xms64m' '-Dorg.gradle.appname=gradlew' `
@@ -93,7 +97,7 @@ try {
     if ($badging[0] -notmatch "versionCode='$VersionCode'" -or $badging[0] -notmatch "versionName='$VersionName'") {
         throw 'APK 元信息与唯一版本源不一致，停止交付。'
     }
-    $output = Join-Path $ReleaseRoot '我控制-安卓端.apk'
+    $output = Join-Path $ReleaseRoot 'InPalm-Android.apk'
     Copy-Item -LiteralPath $signed -Destination $output -Force
     $verification | Set-Content -LiteralPath (Join-Path $ReleaseRoot '签名验证.txt') -Encoding utf8
     $badging | Set-Content -LiteralPath (Join-Path $ReleaseRoot '安装包信息.txt') -Encoding utf8
@@ -108,12 +112,12 @@ try {
     Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $ReleaseRoot '构建安卓端.ps1') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Export-AndroidSource.ps1') -Destination $ReleaseRoot -Force
     @'
-我控制安卓端基于 Artemis / Moonlight 修改，保留 GNU GPL v3 许可与上游归属。
+InPalm安卓端基于 Artemis / Moonlight 修改，保留 GNU GPL v3 许可与上游归属。
 版本渠道见安卓构建结果.json中的 releaseChannel 字段；internal 表示内测，不代表已完成正式发布门。
 发布包名：com.streamhub.client；不会覆盖 com.limelight、com.limelight.noir 或调试包。
 源码归档对应本次构建快照；构建需要 Windows、PowerShell 7、JDK 21、Android SDK 36、
 NDK 27.0.12077973、Gradle 8.13（项目 wrapper）、AGP 8.12。
-签名密钥不在源码或APK旁分发；在电脑 C:\StreamHubDev\signing\android 保留。
+签名密钥不在源码或APK旁分发；在电脑 <build-root>\signing\android 保留。
 以后更新必须沿用同一密钥、包名并增加 versionCode；不能通过重新生成密钥升级。
 原始项目：https://github.com/ClassicOldSong/moonlight-android
 底层串流库：https://github.com/moonlight-stream/moonlight-common-c

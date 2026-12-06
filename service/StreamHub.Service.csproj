@@ -4,12 +4,12 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>串流中心后台</AssemblyName>
+    <AssemblyName>InPalm.Service</AssemblyName>
     <RootNamespace>StreamHub.Service</RootNamespace>
-    <Product>我控制</Product>
+    <Product>InPalm</Product>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../host/Assets/我控制.ico" LogicalName="StreamHub.BrandIcon.ico" />
+    <EmbeddedResource Include="../host/Assets/InPalm.ico" LogicalName="StreamHub.BrandIcon.ico" />
     <InternalsVisibleTo Include="HostPolicyChecks" />
     <InternalsVisibleTo Include="AssistanceChecks" />
     <InternalsVisibleTo Include="DeviceGrantChecks" />

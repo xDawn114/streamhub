@@ -7,9 +7,11 @@ internal sealed class PrivacyScreenLifetime : IDisposable
     private readonly EventWaitHandle _stop;
     private readonly EventWaitHandle _ready;
     private readonly EventWaitHandle _heartbeat;
+    private EventWaitHandle? _fastHeartbeat, _boundedHeartbeat;
     public string Name { get; }
     public long Generation { get; private set; }
     public bool IsReady => _ready.WaitOne(0);
+    public bool IsStopping => _stop.WaitOne(0);
 
     private PrivacyScreenLifetime(string name, EventWaitHandle stop, EventWaitHandle ready, EventWaitHandle heartbeat) =>
         (Name, _stop, _ready, _heartbeat) = (name, stop, ready, heartbeat);
@@ -58,10 +60,28 @@ internal sealed class PrivacyScreenLifetime : IDisposable
         if (!IsValidName(name)) throw new ArgumentException("隐私黑屏心跳事件无效。", nameof(name));
         return EventWaitHandle.OpenExisting(name + ".Heartbeat");
     }
-    public void Heartbeat()
+
+    public void EnableNegotiatedHeartbeat()
     {
-        try { _heartbeat.Set(); }
+        _fastHeartbeat = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".Fast");
+        _boundedHeartbeat = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".Bounded");
+    }
+
+    public static EventWaitHandle OpenNegotiatedHeartbeat(string name, bool bounded)
+    {
+        if (!IsValidName(name)) throw new ArgumentException("隐私黑屏心跳事件无效。", nameof(name));
+        return EventWaitHandle.OpenExisting(name + (bounded ? ".Bounded" : ".Fast"));
+    }
+
+    public void Heartbeat(int timeoutMs = 25000)
+    {
+        var channel = timeoutMs == 6000 ? _boundedHeartbeat : timeoutMs == 12000 ? _fastHeartbeat : null;
+        try { (channel ?? _heartbeat).Set(); }
         catch (ObjectDisposedException) { /* The retiring helper must not break a valid receiver heartbeat. */ }
     }
-    public void Dispose() { _heartbeat.Dispose(); _ready.Dispose(); _stop.Dispose(); }
+    public void Dispose()
+    {
+        _fastHeartbeat?.Dispose(); _boundedHeartbeat?.Dispose();
+        _heartbeat.Dispose(); _ready.Dispose(); _stop.Dispose();
+    }
 }

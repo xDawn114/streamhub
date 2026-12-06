@@ -58,7 +58,7 @@ Check (-not ((& $readyScript @valid | ConvertFrom-Json).ready)) 'malformed publi
 Trust @('A' * 64)
 $owned = Join-Path $root 'owned'
 New-Item -ItemType Directory -Path $owned | Out-Null
-foreach ($name in @('我控制.exe','串流中心后台.exe','卸载串流中心.exe')) {
+foreach ($name in @('InPalm.exe','InPalm.Service.exe','InPalm.Uninstall.exe')) {
     [IO.File]::WriteAllText((Join-Path $owned $name),'unsigned signing fixture')
 }
 $verify = Join-Path $source 'scripts/Test-WindowsSignedArtifacts.ps1'

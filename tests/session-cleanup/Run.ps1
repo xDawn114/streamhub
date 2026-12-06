@@ -1,23 +1,25 @@
-param([string]$ScratchRoot = 'D:\Deepseek\work\.tmp\stage129\host-tests')
+param([string]$ScratchRoot = (Join-Path ([IO.Path]::GetTempPath()) 'inpalm-host-tests\stage129\host-tests'))
 $ErrorActionPreference = 'Stop'
 $scratch = [IO.Path]::GetFullPath($ScratchRoot)
-$allowed = 'D:\Deepseek\work\.tmp\stage129\'
+$allowed = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) 'inpalm-host-tests\stage129')).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
 if (-not $scratch.StartsWith($allowed, [StringComparison]::OrdinalIgnoreCase) -or
-    $scratch.StartsWith(($allowed + 'product-source'), [StringComparison]::OrdinalIgnoreCase)) {
+    $scratch.StartsWith(($allowed + 'product-source'), [StringComparison]::OrdinalIgnoreCase) -or
+    $scratch -match '(?i)[\\/]product-source') {
     throw 'Host test outputs must stay in a separate stage129 scratch tree.'
 }
-New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+if (Test-Path -LiteralPath $scratch) { throw 'Choose a fresh test directory; existing evidence will not be overwritten.' }
+New-Item -ItemType Directory -Path $scratch | Out-Null
 $artifacts = Join-Path $scratch 'artifacts'
-# The overlay omits the binary icon. Borrow the existing source snapshot's icon
-# read-only and substitute it only in this scratch build, never in product files.
+# Use the canonical public source icon read-only, without requiring an older
+# private source snapshot or changing product resources.
 $icon = Join-Path $scratch 'brand.ico'
-Copy-Item -LiteralPath 'D:\Deepseek\work\.tmp\stage129\product-source\host\Assets\我控制.ico' -Destination $icon -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\host\Assets\InPalm.ico') -Destination $icon
 $targets = Join-Path $scratch 'HostTestResources.targets'
 $override = @'
 <Project>
   <Target Name="UseHostTestResources" BeforeTargets="PrepareForBuild" Condition="'$(MSBuildProjectName)' == 'StreamHub.Service'">
     <ItemGroup>
-      <EmbeddedResource Remove="../host/Assets/我控制.ico" />
+      <EmbeddedResource Remove="../host/Assets/InPalm.ico" />
       <EmbeddedResource Include="__ICON__" LogicalName="StreamHub.BrandIcon.ico" />
     </ItemGroup>
   </Target>

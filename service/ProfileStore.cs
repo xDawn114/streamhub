@@ -165,7 +165,7 @@ internal sealed class ProfileStore(string root, string data)
         {
             var settings = new Dictionary<string, string>
             {
-                ["sunshine_name"] = profile == "remote" ? "我控制 · 远程主屏" : "我控制 · 平板副屏",
+                ["sunshine_name"] = "InPalm · " + ProfileLabel(profile),
                 ["port"] = Port(profile).ToString(),
                 ["file_apps"] = Path.Combine(directory, "apps.json"),
                 ["file_state"] = Path.Combine(directory, "state.json"),
@@ -260,8 +260,8 @@ internal sealed class ProfileStore(string root, string data)
         // default from an explicit user choice, so preserve every nonempty
         // encoder, including nvenc. Automatic selection is represented by an
         // absent key, never a whitespace value.
-        var suffix = profile == "remote" ? "远程主屏" : "平板副屏";
-        var expectedNames = new[] { "我控制", "串流中心", "梨子控制" }.Select(name => name + " · " + suffix);
+        var suffix = ProfileLabel(profile);
+        var expectedNames = new[] { "InPalm", "我控制", "串流中心", "梨子控制" }.Select(name => name + " · " + suffix);
         if (!lines.Any(line => expectedNames.Any(name => Regex.IsMatch(line,
             @"^\s*sunshine_name\s*=\s*" + Regex.Escape(name) + @"\s*$", RegexOptions.IgnoreCase)))) return;
         var changed = lines.RemoveAll(line => Regex.IsMatch(line, @"^\s*encoder\s*=\s*$", RegexOptions.IgnoreCase)) != 0;
@@ -273,6 +273,9 @@ internal sealed class ProfileStore(string root, string data)
             if (index < 0) { lines.Add(line); changed = true; }
             else if (lines[index] != line) { lines[index] = line; changed = true; }
         }
+        // An ambiguous or custom host name is not an owned branding value.
+        if (lines.Count(line => Regex.IsMatch(line, @"^\s*sunshine_name\s*=", RegexOptions.IgnoreCase)) == 1)
+            Set("sunshine_name", "InPalm · " + suffix);
         Set("stream_audio", profile == "remote" ? "enabled" : "disabled");
         Set("install_steam_audio_drivers", "disabled");
         if (profile == "tablet")
@@ -288,6 +291,8 @@ internal sealed class ProfileStore(string root, string data)
         await File.WriteAllLinesAsync(temporary, lines, new UTF8Encoding(false), cancellationToken);
         File.Move(temporary, path, true);
     }
+
+    private static string ProfileLabel(string profile) => profile == "remote" ? "远程主屏" : "平板副屏";
 
     private static async Task DiscardOutputAsync(StreamReader reader)
     {
@@ -351,6 +356,12 @@ internal sealed class ProfileStore(string root, string data)
     public async Task<BackendCredentials> ReadCredentialsAsync(string profile, CancellationToken cancellationToken) =>
         JsonSerializer.Deserialize<BackendCredentials>(await File.ReadAllTextAsync(Path.Combine(DirectoryFor(profile), "admin.json"), cancellationToken))
         ?? throw new InvalidOperationException("串流认证配置不完整，请修复安装。");
+
+    internal async Task<bool> HasPinnedRemoteOutputAsync(CancellationToken token)
+    {
+        var lines = await File.ReadAllLinesAsync(ConfigFor("remote"), token);
+        return lines.Any(line => Regex.IsMatch(line, @"^\s*output_name\s*=\s*[^\s#;]"));
+    }
 
     // Called only after a future interactive-session mapping has resolved an
     // active physical display to its unique Sunshine output identifier.

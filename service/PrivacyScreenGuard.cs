@@ -12,7 +12,7 @@ internal sealed class PrivacyScreenGuard : IDisposable
     public const int PollMs = 100;
     public const int EngineExitBudgetMs = 1000;
     private readonly SafeProcessHandle _engine, _owner;
-    private readonly int _timeoutMs;
+    private int _timeoutMs;
     private readonly uint _session;
     private long _deadline;
     private bool _recovering;
@@ -47,10 +47,14 @@ internal sealed class PrivacyScreenGuard : IDisposable
         return handle;
     }
 
-    public bool NeedsRecovery(bool heartbeat, uint activeSession)
+    public bool NeedsRecovery(bool heartbeat, uint activeSession, int? negotiatedTimeoutMs = null)
     {
         var now = Environment.TickCount64;
-        if (!_recovering && heartbeat && now < _deadline) _deadline = now + _timeoutMs;
+        if (!_recovering && heartbeat && now < _deadline)
+        {
+            if (negotiatedTimeoutMs is 6000 or 12000 or 25000) _timeoutMs = Math.Min(_timeoutMs, negotiatedTimeoutMs.Value);
+            _deadline = now + _timeoutMs;
+        }
         _recovering |= now >= _deadline || activeSession != _session ||
             WaitForSingleObject(_owner, 0) == 0 || WaitForSingleObject(_engine, 0) == 0;
         return _recovering;

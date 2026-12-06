@@ -49,6 +49,15 @@ internal static class PrivacyScreenWindow
     private static readonly IntPtr BLACK_BRUSH = GetStockObject(4);
     private static readonly WndProc WindowProcedure = WindowProc;
 
+    internal static bool RegisterThreadRecoveryHotkey() =>
+        RegisterHotKey(IntPtr.Zero, RecoveryHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F12);
+
+    internal static void UnregisterThreadRecoveryHotkey() => UnregisterHotKey(IntPtr.Zero, RecoveryHotkeyId);
+
+    internal static bool PollThreadRecoveryHotkey() =>
+        PeekMessage(out var message, new IntPtr(-1), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) &&
+        message.WParam == new IntPtr(RecoveryHotkeyId);
+
     public static int Run(string stopEventName, PrivacyScreenGuard? guard = null)
     {
         if (!IsSupportedWindowsBuild()) return 2;

@@ -84,6 +84,9 @@ internal static class Program
                 var toggle = F<CheckBox>("_hostPolicyLock");
                 toggle.IsChecked = true; toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(policy.LockOnExit && toggle.IsChecked == true, "policy switch applies without save button");
+                var lockChange = requests.Last(request => request.Command == "host-policy-save");
+                Check(lockChange.LockOnExit == true && lockChange.AutomaticLoginEnabled is null && lockChange.LoginSubmit is null,
+                    "changing exit lock does not send a stale auto-fill or submit setting");
                 failPolicy = true; toggle.IsChecked = false; toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(policy.LockOnExit && toggle.IsChecked == true, "failed policy change reverts to confirmed state");
                 Check(N<TextBlock>("FeedbackText").Text.Contains("模拟策略冲突"), "failed policy change remains visible");
@@ -100,7 +103,9 @@ internal static class Program
                 Check(N<TextBlock>("FeedbackText").Text.Contains("模拟网络应用失败"), "network failure remains visible");
                 var peer = FrameworkElementAutomationPeer.CreatePeerForElement(tabs)!;
                 var tabPeers = peer.GetChildren().Where(p => p.GetAutomationControlType() == AutomationControlType.TabItem).ToList();
-                Check(tabPeers.Count == 6, "six tabs exposed to UI Automation");
+                Check(tabPeers.Select(p => p.GetName()).ToHashSet().SetEquals(
+                    new[] { "常规", "外观", "安全与权限", "输入", "网络", "副屏", "更新与维护" }) && tabPeers.Count == 7,
+                    "all seven settings tabs are exposed to UI Automation");
                 foreach (var tabPeer in tabPeers)
                 {
                     Check(!string.IsNullOrWhiteSpace(tabPeer.GetName()), "accessible tab has a name");

@@ -42,9 +42,10 @@ foreach (var local in new[] { lan, manual })
     Check(!local.Transport.UsesAccount && HubTransports.AuthorizationUrl(local, "https://login.tailscale.com/a").Length == 0, "local providers have no cloud login");
 
 var testRoot = Path.GetFullPath(args.Single());
+var allowed = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 if (!System.Text.RegularExpressions.Regex.IsMatch(testRoot,
-    @"^D:\\Deepseek\\build\\stage\d+-tests(?:\\|$)",
-    System.Text.RegularExpressions.RegexOptions.IgnoreCase)) throw new Exception("Unexpected test root");
+    "^" + System.Text.RegularExpressions.Regex.Escape(allowed) + @"stage\d+-tests[\\/]providers(?:[\\/]|$)",
+    System.Text.RegularExpressions.RegexOptions.IgnoreCase) || testRoot.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase)) throw new Exception("Unexpected test root");
 var storeRoot = Path.Combine(testRoot, "preferences");
 var store = new TransportSettingsStore(storeRoot);
 Check(store.Load() == official && !Directory.Exists(storeRoot), "default load makes no disk writes");

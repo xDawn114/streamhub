@@ -45,16 +45,16 @@ foreach ($file in $files) {
 $installedManifestPath = Join-Path $installed '组件清单.json'
 $installedManifest = Get-Content -LiteralPath $installedManifestPath -Raw | ConvertFrom-Json
 $manifestMatches = (Get-FileHash -LiteralPath $installedManifestPath).Hash -ceq (Get-FileHash -LiteralPath $manifestPath).Hash
-$signatures = foreach ($relative in @('我控制.exe', 'service/串流中心后台.exe', '卸载串流中心.exe')) {
+$signatures = foreach ($relative in @('InPalm.exe', 'service/InPalm.Service.exe', 'InPalm.Uninstall.exe')) {
     $path = Installed-File $relative
     $signature = Get-AuthenticodeSignature -LiteralPath $path
     $fingerprint = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) } else { $null }
     [ordered]@{ file = $relative; status = [string]$signature.Status; publisherSha256 = $fingerprint; allowlisted = ($null -ne $fingerprint -and $fingerprint -in @($trust.publisherSha256)) }
 }
-$installerPath = Join-Path $candidate 'windows/我控制-电脑端安装.exe'
+$installerPath = Join-Path $candidate 'windows/InPalm-Windows-Setup.exe'
 $installerSignature = Get-AuthenticodeSignature -LiteralPath $installerPath
 $installerFingerprint = if ($installerSignature.SignerCertificate) { $installerSignature.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) } else { $null }
-$signatures += [ordered]@{ file = 'candidate/windows/我控制-电脑端安装.exe'; status = [string]$installerSignature.Status; publisherSha256 = $installerFingerprint; allowlisted = ($null -ne $installerFingerprint -and $installerFingerprint -in @($trust.publisherSha256)) }
+$signatures += [ordered]@{ file = 'candidate/windows/InPalm-Windows-Setup.exe'; status = [string]$installerSignature.Status; publisherSha256 = $installerFingerprint; allowlisted = ($null -ne $installerFingerprint -and $installerFingerprint -in @($trust.publisherSha256)) }
 
 $clientPath = Join-Path $source 'common/Updates/UpdateClient.cs'
 $clientSource = Get-Content -LiteralPath $clientPath -Raw

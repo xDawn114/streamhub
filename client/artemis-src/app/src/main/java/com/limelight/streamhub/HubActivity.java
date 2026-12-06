@@ -58,6 +58,7 @@ public final class HubActivity extends Activity {
     }
 
     private static final int REQUEST_AUTO_VPN = 83;
+    private static final int REQUEST_LOGIN_VPN = 84;
     private int ACCENT, ACCENT_DARK, TEXT, MUTED, BACKGROUND, SURFACE, BORDER, FIELD;
     private int SELECTED, SUCCESS, WARNING, DANGER, ON_ACCENT, RIPPLE;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -118,6 +119,13 @@ public final class HubActivity extends Activity {
     private final List<View> modeActions = new ArrayList<>();
     private String authorizationUrl = "";
     private EmbeddedNetwork network;
+    private java.util.concurrent.atomic.AtomicBoolean loginRequest;
+    private java.util.concurrent.atomic.AtomicBoolean loginConnectRequest;
+    private String browserLoginRevision;
+    private boolean loginVpnConsent, loginTunnelStarting, loginPollInFlight;
+    private long loginPollUntil;
+    private final Runnable loginPoll = this::pollBrowserLogin;
+    private Button cancelNetworkLoginButton;
     private volatile FallbackWait pendingFallback;
     private boolean revealNetworkDetails, showOfflinePeers;
     private EmbeddedNetwork.Status lastNetworkState;
@@ -229,6 +237,9 @@ public final class HubActivity extends Activity {
         if (state != null) {
             currentPage = state.getInt("hubPage", 0);
             accountParentPage = state.getInt("hubAccountParent", 0);
+            browserLoginRevision = state.getString("hubBrowserLoginRevision");
+            loginVpnConsent = state.getBoolean("hubLoginVpnConsent");
+            loginTunnelStarting = state.getBoolean("hubLoginTunnelStarting");
         }
         build();
         if (HubReceiverService.isEnabled(this) && store.bound())
@@ -328,7 +339,11 @@ public final class HubActivity extends Activity {
             if (!hosts.hasFocus()) hosts.setText(bindingAddresses());
         }
         // Restore only a tunnel the user previously enabled; manual disconnect clears this flag.
-        network.resumeIfNeeded(this::renderNetwork);
+        if (browserLoginRevision != null) {
+            loginPollUntil = android.os.SystemClock.elapsedRealtime() + 25000;
+            main.removeCallbacks(loginPoll);
+            main.post(loginPoll);
+        } else network.resumeIfNeeded(this::renderNetwork);
         main.removeCallbacks(checkAppUpdates);
         main.postDelayed(checkAppUpdates, 15000);
     }
@@ -344,6 +359,7 @@ public final class HubActivity extends Activity {
     @Override
     protected void onPause() {
         foreground = false;
+        main.removeCallbacks(loginPoll);
         cancelLocalBinding.set(true);
         if (localBinding != null) localBinding.cancel();
         if (presenceCoordinator != null) presenceCoordinator.cancel();
@@ -355,6 +371,8 @@ public final class HubActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (loginRequest != null) loginRequest.set(true);
+        main.removeCallbacks(loginPoll);
         if (Build.VERSION.SDK_INT >= 33 && pageBack != null) Api33Back.unregister(this, pageBack);
         main.removeCallbacks(checkAppUpdates);
         HubUpdates.setPreparing(false);
@@ -373,6 +391,9 @@ public final class HubActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         state.putInt("hubPage", currentPage);
         state.putInt("hubAccountParent", accountParentPage);
+        state.putString("hubBrowserLoginRevision", browserLoginRevision);
+        state.putBoolean("hubLoginVpnConsent", loginVpnConsent);
+        state.putBoolean("hubLoginTunnelStarting", loginTunnelStarting);
         super.onSaveInstanceState(state);
     }
 
@@ -1192,6 +1213,9 @@ public final class HubActivity extends Activity {
         remoteAccount = column();
         account.addView(remoteAccount);
         loginAccountButton = button(remoteAccount, "登录连接账号", false, v -> loginAccount());
+        cancelNetworkLoginButton = button(remoteAccount, "取消等待授权", false, v -> {
+            endBrowserLogin("已取消等待。已保存的连接账号不受影响。");
+        });
         authorizationButton = button(remoteAccount, "打开账号授权页", false, v -> openAuthorization());
         copyAuthorizationButton =
                 button(
@@ -1205,7 +1229,7 @@ public final class HubActivity extends Activity {
                             }
                             ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
                                     .setPrimaryClip(
-                                            ClipData.newPlainText("我控制账号授权", authorizationUrl));
+                                            ClipData.newPlainText("InPalm账号授权", authorizationUrl));
                             showProgress("授权链接已复制。");
                         });
         connectNetworkButton =
@@ -1223,7 +1247,7 @@ public final class HubActivity extends Activity {
                         remoteAccount,
                         "断开异地网络",
                         false,
-                        v -> network.disconnect(this::renderNetwork));
+                        v -> { endBrowserLogin(null); network.disconnect(this::renderNetwork); });
         logoutAccountButton =
                 button(
                         account,
@@ -1237,6 +1261,7 @@ public final class HubActivity extends Activity {
                                         .setPositiveButton(
                                                 "退出并切换",
                                                 (dialog, which) -> {
+                                                    endBrowserLogin(null);
                                                     authorizationUrl = "";
                                                     network.logout(this::renderNetwork);
                                                 })
@@ -1343,7 +1368,7 @@ public final class HubActivity extends Activity {
                                         .show()
                                         .getButton(AlertDialog.BUTTON_POSITIVE)
                                         .setTextColor(DANGER));
-        settings.addView(label("我控制 · InPalm — Control stays in your palm.", 13, MUTED));
+        settings.addView(label("InPalm — Control stays in your palm.", 13, MUTED));
     }
 
     private void buildAudioVideoPage(LinearLayout advancedPage) {
@@ -1560,7 +1585,7 @@ public final class HubActivity extends Activity {
     }
 
     private void loginAccount() {
-        if (busy) return;
+        if (busy || loginRequest != null || browserLoginRevision != null) return;
         try {
             if (!store.transport().transport().usesAccount()) {
                 showProgress("当前通道无需登录账号。");
@@ -1574,28 +1599,106 @@ public final class HubActivity extends Activity {
             showProgress(error.getMessage());
             return;
         }
-        setBusy(true);
-        loginAccountButton.setText("正在获取授权…");
-        showProgress("正在获取账号授权地址…");
-        network.login(
+        java.util.concurrent.atomic.AtomicBoolean request = new java.util.concurrent.atomic.AtomicBoolean();
+        loginRequest = request;
+        String revision = store.get("transportRevision", "");
+        renderLoginActions();
+        networkStatus.setText("正在获取账号授权地址…");
+        network.login(request::get,
                 (state, error) -> {
-                    if (isDestroyed()) return;
-                    setBusy(false);
-                    loginAccountButton.setText("登录连接账号");
+                    if (isDestroyed() || request != loginRequest || request.get()) return;
+                    loginRequest = null;
+                    renderLoginActions();
+                    if (!revision.equals(store.get("transportRevision", ""))) return;
                     renderNetwork(state, error);
-                    if (error != null) {
-                        showProgress(error);
-                        return;
-                    }
+                    if (error != null) return;
                     if (state == null) {
-                        showProgress("未取得账号状态，请重试。");
+                        networkStatus.setText("未取得账号状态，请重试。");
                         return;
                     }
-                    if (!authorizationUrl.isEmpty()) {
-                        showProgress("请在浏览器完成账号授权。");
-                        openAuthorization();
-                    } else showProgress(state.loggedIn() ? "账号已登录。" : "未取得授权链接，请重试。");
+                    if (state.loggedIn()) {
+                        beginBrowserWait();
+                        if (foreground) pollBrowserLogin();
+                    } else if (!authorizationUrl.isEmpty() && foreground) openAuthorization();
                 });
+    }
+
+    private void beginBrowserWait() {
+        browserLoginRevision = store.get("transportRevision", "");
+        loginPollUntil = android.os.SystemClock.elapsedRealtime() + 25000;
+        renderLoginActions();
+    }
+
+    private boolean liveBrowserLogin() {
+        return browserLoginRevision != null && browserLoginRevision.equals(store.get("transportRevision", ""));
+    }
+
+    private void renderLoginActions() {
+        if (cancelNetworkLoginButton == null) return;
+        boolean waiting = loginRequest != null || browserLoginRevision != null;
+        cancelNetworkLoginButton.setVisibility(waiting ? View.VISIBLE : View.GONE);
+        loginAccountButton.setEnabled(!waiting);
+        connectNetworkButton.setEnabled(!waiting);
+    }
+
+    private void endBrowserLogin(String message) {
+        if (loginRequest != null) loginRequest.set(true);
+        if (loginConnectRequest != null) loginConnectRequest.set(true);
+        loginRequest = null;
+        loginConnectRequest = null;
+        browserLoginRevision = null;
+        loginVpnConsent = loginTunnelStarting = false;
+        main.removeCallbacks(loginPoll);
+        renderLoginActions();
+        if (message != null) networkStatus.setText(message);
+    }
+
+    private void pollBrowserLogin() {
+        if (!foreground || isFinishing() || browserLoginRevision == null || loginVpnConsent) return;
+        if (!liveBrowserLogin()) { endBrowserLogin(null); return; }
+        if (android.os.SystemClock.elapsedRealtime() >= loginPollUntil) {
+            endBrowserLogin(loginTunnelStarting ? "隧道仍未就绪，请重试连接。" : "等待浏览器授权超时，可以重试。");
+            return;
+        }
+        main.removeCallbacks(loginPoll);
+        main.postDelayed(loginPoll, 1500);
+        if (loginPollInFlight || busy) return;
+        loginPollInFlight = true;
+        long attemptDeadline = loginPollUntil;
+        network.status((state, error) -> {
+            loginPollInFlight = false;
+            if (!foreground || isDestroyed() || !liveBrowserLogin() || attemptDeadline != loginPollUntil ||
+                    state == null || !state.revision.equals(browserLoginRevision)) return;
+            renderNetwork(state, null);
+            if (state.vpnActive && state.loggedIn()) { endBrowserLogin(null); return; }
+            if (!state.loggedIn() || "NeedsMachineAuth".equals(state.state) || loginTunnelStarting || loginVpnConsent) return;
+            Intent consent = network.prepareVpn();
+            if (consent == null) connectAfterBrowserLogin();
+            else {
+                loginVpnConsent = true;
+                main.removeCallbacks(loginPoll);
+                try { startActivityForResult(consent, REQUEST_LOGIN_VPN); }
+                catch (RuntimeException failure) { endBrowserLogin("无法打开系统 VPN 授权，请手动连接。"); }
+            }
+        });
+    }
+
+    private void connectAfterBrowserLogin() {
+        if (!liveBrowserLogin()) return;
+        loginTunnelStarting = true;
+        loginPollUntil = android.os.SystemClock.elapsedRealtime() + 25000;
+        String revision = browserLoginRevision;
+        java.util.concurrent.atomic.AtomicBoolean request = new java.util.concurrent.atomic.AtomicBoolean();
+        loginConnectRequest = request;
+        networkStatus.setText("账号已授权，正在建立异地连接…");
+        network.connect(request::get, (state, error) -> {
+            if (isDestroyed() || request != loginConnectRequest || !revision.equals(browserLoginRevision)) return;
+            loginConnectRequest = null;
+            if (error != null) endBrowserLogin(error);
+            else if (state != null && state.vpnActive) { endBrowserLogin(null); renderNetwork(state, null); }
+        });
+        main.removeCallbacks(loginPoll);
+        main.postDelayed(loginPoll, 1500);
     }
 
     private void setBusy(boolean value) {
@@ -1802,7 +1905,7 @@ public final class HubActivity extends Activity {
                                         ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
                                                 .setPrimaryClip(
                                                         ClipData.newPlainText(
-                                                                "我控制连接诊断",
+                                                                "InPalm连接诊断",
                                                                 HubSessionDiagnostics.export(
                                                                         this))))
                         .create();
@@ -2158,6 +2261,7 @@ public final class HubActivity extends Activity {
             restoreProviderSelection();
             return;
         }
+        endBrowserLogin(null);
         if (presenceCoordinator != null) presenceCoordinator.cancel();
         authorizationUrl = "";
         setBusy(true);
@@ -2578,7 +2682,7 @@ public final class HubActivity extends Activity {
     }
 
     private void refreshNetwork() {
-        if (networkChecking || busy) return;
+        if (networkChecking || busy || loginRequest != null || browserLoginRevision != null) return;
         networkChecking = true;
         network.status(
                 (state, error) -> {
@@ -2978,6 +3082,7 @@ public final class HubActivity extends Activity {
         disconnectNetworkButton.setVisibility(
                 usesAccount && loggedIn && vpnActive ? View.VISIBLE : View.GONE);
         logoutAccountButton.setVisibility(usesAccount && loggedIn ? View.VISIBLE : View.GONE);
+        renderLoginActions();
     }
 
     private void renderNetworkDetails(EmbeddedNetwork.Status state) {
@@ -3045,6 +3150,7 @@ public final class HubActivity extends Activity {
         Uri uri = Uri.parse(safe);
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            beginBrowserWait();
         } catch (Exception e) {
             showProgress("请复制授权链接，在浏览器中打开。");
         }
@@ -3053,6 +3159,13 @@ public final class HubActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_LOGIN_VPN) {
+            if (!loginVpnConsent) return;
+            loginVpnConsent = false;
+            if (result == RESULT_OK && liveBrowserLogin()) connectAfterBrowserLogin();
+            else endBrowserLogin("未授权建立异地连接；局域网和 USB 仍可使用。");
+            return;
+        }
         if (request == REQUEST_AUTO_VPN) {
             FallbackWait pending = pendingFallback;
             pendingFallback = null;

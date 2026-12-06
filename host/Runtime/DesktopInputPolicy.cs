@@ -10,12 +10,10 @@ public static class DesktopInputPolicy
     public static void ValidatePassword(string? password)
     {
         if (string.IsNullOrEmpty(password) || password.Length > 256 || password.Any(char.IsControl))
-            throw new ArgumentException("请输入1至256个字符的 Windows 密码，不能包含控制字符。");
+            throw new ArgumentException("请输入 1 至 256 个字符的 Windows 密码或 PIN，不能包含控制字符。");
     }
 
     public static bool CanFill(bool sameUser, bool locked, bool secureDesktop, bool trustedLogonProcess,
-        bool passwordControl, bool focused, string? controlName) => sameUser && locked && secureDesktop &&
-        trustedLogonProcess && passwordControl && focused && controlName is not null &&
-        !controlName.Contains("PIN", StringComparison.OrdinalIgnoreCase) &&
-        (controlName.Contains("密码", StringComparison.Ordinal) || controlName.Contains("password", StringComparison.OrdinalIgnoreCase));
+        bool passwordControl, bool focused) => sameUser && locked && secureDesktop &&
+        trustedLogonProcess && passwordControl && focused;
 }

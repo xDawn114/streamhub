@@ -15,7 +15,11 @@ internal sealed partial class HostRuntime
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            await _networkGate.WaitAsync(cancellationToken);
+            if (!await _networkGate.WaitAsync(0, cancellationToken))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+                continue;
+            }
             try
             {
                 if (_network?.Running == true && NetworkHandover.IsLegacyRunning())
@@ -43,26 +47,39 @@ internal sealed partial class HostRuntime
 
     private async Task<RuntimeResponse> HandleNetworkAsync(RuntimeRequest request, CancellationToken cancellationToken)
     {
+        var command = request.Command?.ToLowerInvariant();
+        if (command == "network-config")
+        {
+            try { return new(true, "连接通道设置已读取。", PayloadJson: JsonSerializer.Serialize(_transportSettings.Load(), RuntimeProtocol.JsonOptions)); }
+            catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
+            { return new(false, error.Message); }
+        }
+        if (command is "network-status" or "network-diagnose")
+        {
+            // Read-only LocalAPI calls must not wait behind startup or browser authorization.
+            try
+            {
+                var config = _transportSettings.Load();
+                if (command == "network-status")
+                {
+                    var snapshot = Volatile.Read(ref _networkSnapshot);
+                    var observed = !config.Transport.UsesAccount || snapshot.Running
+                        ? await _networkClient.GetStatusQuickAsync(cancellationToken, config) : null;
+                    return new(true, observed?.StateText ?? snapshot.Message, PayloadJson: observed is null ? null :
+                        JsonSerializer.Serialize(observed, RuntimeProtocol.JsonOptions));
+                }
+                var diagnostics = await _networkClient.DiagnoseAsync(cancellationToken, config);
+                return new(true, "异地连接诊断已完成。", PayloadJson: JsonSerializer.Serialize(diagnostics, RuntimeProtocol.JsonOptions));
+            }
+            catch (Exception error) when (error is not OperationCanceledException) { return new(false, error.Message); }
+        }
         await _networkGate.WaitAsync(cancellationToken);
         try
         {
-            var command = request.Command?.ToLowerInvariant();
             string message;
             string? payload = null;
             switch (command)
             {
-                case "network-config":
-                    return new(true, "连接通道设置已读取。", PayloadJson: JsonSerializer.Serialize(_transportSettings.Load(), RuntimeProtocol.JsonOptions));
-                case "network-status":
-                    var observed = await _networkClient.GetStatusAsync(cancellationToken, _transportSettings.Load());
-                    if (observed.Available) _networkMessage = observed.StateText;
-                    payload = JsonSerializer.Serialize(observed, RuntimeProtocol.JsonOptions);
-                    message = _networkMessage;
-                    break;
-                case "network-diagnose":
-                    payload = JsonSerializer.Serialize(await _networkClient.DiagnoseAsync(cancellationToken, _transportSettings.Load()), RuntimeProtocol.JsonOptions);
-                    message = "异地连接诊断已完成。";
-                    break;
                 case "network-takeover":
                     if (!_transportSettings.Load().Transport.UsesAccount) throw new InvalidOperationException("当前通道无需启用异地连接。");
                     await _handover.TakeOverAsync(StartNetworkProcessAsync, StopNetworkProcessAsync, cancellationToken);
@@ -124,6 +141,8 @@ internal sealed partial class HostRuntime
         var start = _networkConfiguration.CreateStartInfo();
         var process = Process.Start(start) ?? throw new InvalidOperationException("未能启动内置组网组件。");
         _network = SessionLauncher.OwnLocalProcess(process);
+        _networkMessage = "网络内核启动中";
+        PublishNetworkStatus();
         // Keep draining for the process lifetime, not the short-lived IPC request.
         // Do not retain output: it can grow indefinitely and contain authorization URLs.
         _networkDrains = [DiscardOutputAsync(process.StandardOutput), DiscardOutputAsync(process.StandardError)];
@@ -139,10 +158,13 @@ internal sealed partial class HostRuntime
                 NetworkStatus status;
                 try
                 {
-                    await _networkClient.ResumeAsync(settings, _ownerSid?.Value, cancellationToken);
-                    status = await _networkClient.GetStatusAsync(cancellationToken, settings);
+                    using var probe = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    probe.CancelAfter(TimeSpan.FromSeconds(3));
+                    await _networkClient.ResumeAsync(settings, _ownerSid?.Value, probe.Token);
+                    status = await _networkClient.GetStatusAsync(probe.Token, settings);
                 }
                 catch (Exception error) when (error is HttpRequestException or IOException) { await Task.Delay(500, cancellationToken); continue; }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { continue; }
                 if (status.Available)
                 {
                     _networkMessage = status.LoggedIn ? status.StateText : "组网已启动，等待账号登录；已保存账号不会被清除";

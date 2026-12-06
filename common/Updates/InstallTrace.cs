@@ -26,7 +26,7 @@ public sealed record InstallTrace(string AttemptId, int TargetCode, int ProcessI
         "encoder-prewarm-deferred-unsupported-engine" => "引擎未提供预热状态，连接时会自动检查。",
         "encoder-prewarm-deferred-timeout" => "首次连接准备已延后，连接时会自动检查。",
         "encoder-prewarm-deferred-error" => "首次连接准备遇到问题，连接时会自动检查。",
-        "complete" => "安装器已完成，请重新打开我控制确认版本。",
+        "complete" => "安装器已完成，请重新打开InPalm确认版本。",
         "busy" => "另一项安装或恢复正在进行，请等待它完成。",
         "parent-timeout" => "恢复程序等待上个进程退出超时。",
         "failed" => "安装未完成，请查看安装记录后重试。",

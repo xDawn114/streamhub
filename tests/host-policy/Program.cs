@@ -28,14 +28,22 @@ void Ready()
     lease.Prepare("fixture-lease", "fixture-client", DateTimeOffset.UtcNow);
     lease.Heartbeat("fixture-lease", "fixture-client", true, DateTimeOffset.UtcNow);
     Get<HashSet<string>>("_loginInputUsed").Clear(); Set("_desktopInputReadAt", default(DateTimeOffset));
+    Set("_loginPreparationLease", null);
 }
 Ready(); Set("_deviceId", "fixture-computer"); Set("_lockOnExitEnabled", true);
 var secrets = new FakeSecrets(secret); Set("_hostLoginSecrets", secrets);
-int fills = 0, observations = 0; bool focused = true, locked = true, inputFailure = false, expireDuringProbe = false;
+int fills = 0, observations = 0;
+bool focused = true, locked = true, inputFailure = false, expireDuringProbe = false, fillNotReady = false;
 runtime.DesktopInputRequest = (password, submit, token) =>
 {
     if (password is null) { observations++; if (expireDuringProbe) lease.Reset(); }
-    else { fills++; Check(password == secret, "only the computer-owned password reaches the input helper"); if (inputFailure) throw new IOException(secret); }
+    else
+    {
+        fills++;
+        Check(password == secret, "only the computer-owned password reaches the input helper");
+        if (inputFailure) throw new IOException(secret);
+        if (fillNotReady) return Task.FromResult((new DesktopInputState(true, locked, false), new LoginInputResult("not-ready")));
+    }
     return Task.FromResult((new DesktopInputState(true, locked, focused), new LoginInputResult(password is null ? "status" : "filled", password is not null, submit)));
 };
 RuntimeRequest Desktop(string action, string client = "fixture-client") => new("remote-desktop", "remote",
@@ -58,8 +66,18 @@ var deniedSecret = await Send(Desktop("login-fill") with { LoginSecret = secret 
 Check(!deniedSecret.Success && fills == 0 && secrets.Reads == 0 && !deniedSecret.Message.Contains(secret), "service rejects remote password without reading host secret or logging supplied content");
 Set("_automaticLoginEnabled", false);
 Check((await Send(Desktop("status"))).Success && fills == 0 && secrets.Reads == 0, "disabled host auto-login leaves Windows input and password untouched");
+Check((await Send(Desktop("login-fill"))).Message.Contains("电脑未开启自动填写"), "explicit fill reports the reason the host did not fill");
+Set("_hostLoginSecrets", null);
+Check((await Send(Desktop("login-fill"))).Message.Contains("保存 Windows 密码或 PIN"), "missing credential is distinguished from disabled auto-fill");
+Set("_hostLoginSecrets", secrets);
 Set("_automaticLoginEnabled", true); focused = false; Set("_desktopInputReadAt", default(DateTimeOffset));
-await Send(Desktop("status")); Check(fills == 0 && secrets.Reads == 0, "unfocused Windows password field blocks secret access");
+foreach (var action in new[] { "status", "status", "login-fill" })
+{
+    var waiting = await Send(Desktop(action));
+    using var body = JsonDocument.Parse(waiting.PayloadJson!);
+    Check(body.RootElement.GetProperty("login").GetProperty("state").GetString() == "not-ready" && fills == 0 && secrets.Reads == 0,
+        "an unfocused lock screen only waits for the user; it neither wakes the prompt nor reads credentials");
+}
 focused = true; locked = false; Set("_desktopInputReadAt", default(DateTimeOffset));
 await Send(Desktop("status")); Check(fills == 0 && secrets.Reads == 0, "unlocked desktop blocks secret access");
 locked = true; Set("_desktopInputReadAt", default(DateTimeOffset));
@@ -71,6 +89,12 @@ Ready(); var filled = await Send(Desktop("status"));
 await Send(Desktop("status")); await Send(Desktop("login-fill"));
 Check(filled.Success && fills == 1 && secrets.Reads == 1, "status and fill requests share one attempt for the live lease");
 Check(!filled.PayloadJson!.Contains(secret) && !filled.Message.Contains(secret), "desktop response contains state but never the stored password");
+Ready(); fillNotReady = true; int beforeNotReady = fills;
+await Send(Desktop("status")); await Send(Desktop("status"));
+Check(fills == beforeNotReady + 1, "pre-input focus loss does not immediately repeat a credential read");
+fillNotReady = false; Set("_loginRetryAt", default(DateTimeOffset)); Set("_desktopInputReadAt", default(DateTimeOffset));
+await Send(Desktop("status")); await Send(Desktop("status"));
+Check(fills == beforeNotReady + 2, "verified focus recovery after no keys were sent permits one fill");
 Ready(); inputFailure = true; int before = fills;
 var uncertain = await Send(Desktop("status")); await Send(Desktop("status")); inputFailure = false;
 Check(fills == before + 1 && !uncertain.PayloadJson!.Contains(secret), "uncertain input failure stays consumed and suppresses credential-bearing exception text");
@@ -128,14 +152,97 @@ var policy = await Http("/v1/policy");
 Check(policy.Status == 200 && !policy.Body.Contains(secret) && !policy.Body.Contains("loginSecret", StringComparison.OrdinalIgnoreCase), "read-only policy endpoint contains no password");
 Check((await Http("/v1/policy", new {lockOnExit=false})).Status == 404 && Get<bool>("_lockOnExitEnabled"), "Bearer policy writes have no route");
 foreach (bool sameUser in new[] { true, false })
-    Check(DesktopInputPolicy.CanFill(sameUser, true, true, true, true, true, "密码") == sameUser, "Windows input helper independently gates owner identity");
-Check(!DesktopInputPolicy.CanFill(true,true,false,true,true,true,"Password") && !DesktopInputPolicy.CanFill(true,true,true,false,true,true,"Password"), "normal desktop and untrusted LogonUI cannot receive automatic password");
+    Check(DesktopInputPolicy.CanFill(sameUser, true, true, true, true, true) == sameUser, "Windows input helper independently gates owner identity");
+Check(!DesktopInputPolicy.CanFill(true,true,false,true,true,true) && !DesktopInputPolicy.CanFill(true,true,true,false,true,true), "normal desktop and untrusted LogonUI cannot receive automatic password");
 Check(!Directory.Exists(neverCreated), "all HTTP/service checks used no installed or persisted state");
 if (!System.Security.Principal.WindowsIdentity.GetCurrent().IsSystem)
 {
     var localStore = new HostLoginSecretStore(neverCreated, System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value);
     bool rejected = false; try { localStore.Save(secret); } catch (InvalidOperationException) { rejected = true; }
     Check(rejected && !Directory.Exists(neverCreated), "an owner/admin process cannot save a machine-DPAPI credential outside the service boundary");
+}
+
+var policyDirectory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "login-policy-" + Guid.NewGuid().ToString("N")));
+var logsPath = Path.Combine(policyDirectory.FullName, "logs");
+var logFile = Path.Combine(logsPath, "service.log");
+try
+{
+    var localRuntime = new HostRuntime(policyDirectory.FullName, policyDirectory.FullName, true);
+    void SetLocal(string field, object? value) => typeof(HostRuntime).GetField(field, flags)!.SetValue(localRuntime, value);
+    SetLocal("_hostLoginSecrets", secrets);
+    SetLocal("_automaticLoginSubmit", true);
+    Task<RuntimeResponse> Local(RuntimeRequest request) => (Task<RuntimeResponse>)typeof(HostRuntime)
+        .GetMethod("HandleAsync", flags)!.Invoke(localRuntime, [request, CancellationToken.None])!;
+    HostPolicySnapshot Decode(RuntimeResponse reply) => JsonSerializer.Deserialize<HostPolicySnapshot>(reply.PayloadJson!, RuntimeProtocol.JsonOptions)!;
+    var current = Decode(await Local(new("host-policy-status")));
+    Check(current.PasswordConfigured && !current.AutomaticLoginEnabled && !current.AutomaticLoginSubmit,
+        "legacy submit flag is ineffective while auto-fill is off");
+    var simultaneous = await Local(new("host-policy-save", AutomaticLoginEnabled: true, LoginSubmit: true, PolicyRevision: current.Revision));
+    Check(!simultaneous.Success && !Decode(simultaneous).AutomaticLoginEnabled, "submit cannot be armed together with the initial auto-fill opt-in");
+    var unrelated = await Local(new("host-policy-save", LockOnExit: true, PolicyRevision: current.Revision));
+    current = Decode(unrelated);
+    Check(unrelated.Success && current.LockOnExit && !current.AutomaticLoginEnabled && !current.AutomaticLoginSubmit,
+        "changing exit lock does not enable auto-fill or submit");
+    var enable = await Local(new("host-policy-save", AutomaticLoginEnabled: true, PolicyRevision: current.Revision));
+    current = Decode(enable);
+    Check(enable.Success && current.AutomaticLoginEnabled && !current.AutomaticLoginSubmit,
+        "enabling auto-fill does not revive legacy submit preference");
+    var submit = await Local(new("host-policy-save", LoginSubmit: true, PolicyRevision: current.Revision));
+    current = Decode(submit);
+    Check(submit.Success && current.AutomaticLoginEnabled && current.AutomaticLoginSubmit, "submit still works as a separate explicit opt-in");
+    var disable = await Local(new("host-policy-save", AutomaticLoginEnabled: false, PolicyRevision: current.Revision));
+    current = Decode(disable);
+    Check(disable.Success && current.PasswordConfigured && !current.AutomaticLoginEnabled && !current.AutomaticLoginSubmit,
+        "disabling auto-fill clears submit without touching saved credentials");
+
+    var localLease = new LiveSessionState();
+    localLease.Prepare("fixture-lease", "fixture-client", DateTimeOffset.UtcNow);
+    localLease.Heartbeat("fixture-lease", "fixture-client", true, DateTimeOffset.UtcNow);
+    SetLocal("_remoteSession", localLease);
+    SetLocal("_controlDevices", new ControlDeviceRegistry());
+    var failure = new IOException(secret);
+    bool failStatus = false;
+    bool localFocused = false;
+    localRuntime.DesktopInputRequest = (password, _, _) =>
+    {
+        if (failStatus || password is not null) throw failure;
+        return Task.FromResult((new DesktopInputState(true, true, localFocused), new LoginInputResult("status")));
+    };
+    SetLocal("_automaticLoginEnabled", true);
+    await Local(Desktop("status"));
+    Check(!Directory.Exists(logsPath), "auto-login logging never creates a missing logs directory");
+    Directory.CreateDirectory(logsPath);
+    SetLocal("_desktopInputReadAt", DateTimeOffset.UtcNow);
+    SetLocal("_desktopStatusDiagnostic", "action=status canFill=false elapsedMs=11 focusMs=5");
+    var idle = await Local(Desktop("status"));
+    SetLocal("_desktopStatusDiagnostic", "action=status canFill=false elapsedMs=17 focusMs=7");
+    await Local(Desktop("status"));
+    Check(idle.Success && File.ReadAllLines(logFile).Length == 1 && !idle.PayloadJson!.Contains("canFill"),
+        "unchanged observations with different timing are throttled and helper diagnostics stay out of the response");
+    SetLocal("_lastAutoLoginLogAt", DateTimeOffset.UtcNow.AddSeconds(-6));
+    await Local(Desktop("status"));
+    Check(File.ReadAllLines(logFile).Length == 2, "a stable observation is reported again after five seconds");
+    localFocused = true;
+    SetLocal("_desktopInputReadAt", default(DateTimeOffset));
+    var failedFill = await Local(Desktop("status"));
+    string logged = File.ReadAllLines(logFile)[^1];
+    Check(failedFill.Success && logged.Contains("state=unavailable") && logged.Contains("used=True") &&
+        logged.Contains($"fill-ex=IOException:0x{failure.HResult:X8}") && !logged.Contains(secret) &&
+        !failedFill.PayloadJson!.Contains(secret) && !failedFill.Message.Contains(secret),
+        "fill exceptions log only type and HRESULT with the consumed flag, never the secret");
+    failStatus = true;
+    SetLocal("_desktopInputReadAt", default(DateTimeOffset));
+    var failedStatus = await Local(Desktop("status"));
+    Check(!failedStatus.Success && failedStatus.ErrorStatus == 409 && !failedStatus.Message.Contains(secret) &&
+        File.ReadAllLines(logFile)[^1].Contains($"status-ex=IOException:0x{failure.HResult:X8}") && !File.ReadAllText(logFile).Contains(secret),
+        "status exceptions retain the error response shape and never expose the raw message");
+}
+finally
+{
+    if (Directory.Exists(logsPath)) { File.Delete(logFile); Directory.Delete(logsPath); }
+    File.Delete(Path.Combine(policyDirectory.FullName, "desired.json"));
+    File.Delete(Path.Combine(policyDirectory.FullName, "desired.json.new"));
+    policyDirectory.Delete();
 }
 Console.WriteLine($"{checks} host policy boundary checks passed; no installation, desktop action, real credential or service access.");
 

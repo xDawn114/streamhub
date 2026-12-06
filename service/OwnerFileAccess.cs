@@ -32,7 +32,7 @@ internal sealed class OwnerFileAccess(Func<string?> ownerSid, bool interactive, 
         // Shell COM must run in a process whose primary token is the user,
         // not just a temporarily impersonated thread in a SYSTEM service.
         WindowsIdentity.RunImpersonated(SafeAccessTokenHandle.InvalidHandle,()=>{
-            using var helper=SessionLauncher.Start(Path.Combine(productRoot,"service","串流中心后台.exe"),
+            using var helper=SessionLauncher.Start(Path.Combine(productRoot,"service","InPalm.Service.exe"),
                 ["--recycle-file",path,expected],productRoot,false,expected);
             if(!helper.Process.WaitForExit(8000))throw new TransferError(409,"回收操作超时，请刷新文件列表确认状态。");
             if(helper.ExitCode!=0)throw new TransferError(409,"未能确认移入回收站，未尝试永久删除；请刷新列表。");

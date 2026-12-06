@@ -92,7 +92,7 @@ internal sealed partial class HostRuntime
         if (!active || _sessionNotice is not null || now < _noticeRetryAt) return;
         try
         {
-            _sessionNotice = SessionLauncher.Start(Path.Combine(_root, "我控制.exe"), ["--session-notice"],
+            _sessionNotice = SessionLauncher.Start(Path.Combine(_root, "InPalm.exe"), ["--session-notice"],
                 _root, _interactive, _ownerSid?.Value ?? throw new InvalidOperationException("授权用户不可用。"), showWithoutActivation: true);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)

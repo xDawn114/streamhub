@@ -21,6 +21,7 @@ internal static class Program
         var checks = new List<string>();
         void Check(bool passed, string label) { if (!passed) throw new Exception(label); checks.Add(label); }
         var fixture = new ControlDeviceList(true,[new("fixture-device","fixture-client","示例平板",ControlScope.All,false,DateTimeOffset.UtcNow)]);
+        var loginPolicy = new HostPolicySnapshot(1, true, true, false, false, false, "streaming", true);
         var runtime = new RuntimeClient((request, _) =>
         {
             var status = new RuntimeStatus("fixture","示例电脑",new("remote",false,true,null,48989,false,"待机"),
@@ -31,6 +32,7 @@ internal static class Program
                 "files-status" => JsonSerializer.Serialize(new TransferSnapshot(new(),[],[]),RuntimeProtocol.JsonOptions),
                 "network-config" => "{\"provider\":\"lan\",\"serverUrl\":\"\",\"manualAddresses\":\"\"}",
                 "binding-status" => JsonSerializer.Serialize(new LocalBindingSnapshot(null,null,null),RuntimeProtocol.JsonOptions),
+                "host-policy-status" => JsonSerializer.Serialize(loginPolicy, RuntimeProtocol.JsonOptions),
                 _ => null
             };
             return Task.FromResult(new RuntimeResponse(true,"本机隔离夹具",status,payload));
@@ -72,10 +74,10 @@ internal static class Program
                 Check(((TextBlock)window.FindName("ReceiveDirectoryText")).Text=="请选择电脑接收文件夹","receive-directory entry follows file state");
 
                 // Real bubbling event: the child handles MouseMove, the viewer must still receive it.
-                var dictionary=new ResourceDictionary{Source=new Uri("pack://application:,,,/我控制;component/DesktopChrome.xaml")};
+                var dictionary=new ResourceDictionary{Source=new Uri("pack://application:,,,/InPalm;component/DesktopChrome.xaml")};
                 var child=new Border{Width=24,Height=900};
                 var viewerFixture=new ScrollViewer{Width=24,Height=160,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=child};
-                viewerFixture.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/我控制;component/Theme.Light.xaml")});
+                viewerFixture.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/InPalm;component/Theme.Light.xaml")});
                 viewerFixture.Resources.MergedDictionaries.Add(dictionary);
                 viewerFixture.Measure(new Size(24,160));viewerFixture.Arrange(new Rect(0,0,24,160));viewerFixture.UpdateLayout();
                 child.AddHandler(Mouse.MouseMoveEvent,new MouseEventHandler((_,e)=>e.Handled=true));
@@ -90,6 +92,19 @@ internal static class Program
                 // Switch actual, loaded WPF tabs; do not fabricate a Loaded notification.
                 categories.SelectedItem=window.FindName("SecuritySettingsCategory"); window.UpdateLayout();Pump();
                 var securityViewer=(ScrollViewer)((TabItem)categories.SelectedItem).Content;
+                ((Expander)window.FindName("LoginSettingsSection")).IsExpanded = true;
+                window.UpdateLayout(); Pump();
+                const BindingFlags privateMember = BindingFlags.Instance | BindingFlags.NonPublic;
+                var login = (CheckBox)typeof(MainWindow).GetField("_hostPolicyLogin", privateMember)!.GetValue(window)!;
+                var submit = (CheckBox)typeof(MainWindow).GetField("_hostPolicySubmit", privateMember)!.GetValue(window)!;
+                var credential = (TextBlock)typeof(MainWindow).GetField("_hostPolicyCredentialStatus", privateMember)!.GetValue(window)!;
+                Check(!login.IsEnabled && !submit.IsEnabled && credential.Text.Contains("未保存凭据"), "auto-fill explains why it cannot be enabled without a local credential");
+                var refresh = typeof(MainWindow).GetMethod("RefreshHostPolicySettings", privateMember)!;
+                refresh.Invoke(window, [loginPolicy with { PasswordConfigured = true }]);
+                Check(login.IsEnabled && !submit.IsEnabled && credential.Text.Contains("自动填写未开启"), "saving a credential does not opt in to auto-fill or submit");
+                refresh.Invoke(window, [loginPolicy with { PasswordConfigured = true, AutomaticLoginEnabled = true }]);
+                Check(login.IsChecked == true && submit.IsEnabled && submit.IsChecked == false, "auto-fill leaves submit as a separate opt-in");
+                ((Expander)window.FindName("LoginSettingsSection")).IsExpanded = false;
                 int loaded=0,unloaded=0;securityViewer.Loaded+=(_,_)=>loaded++;securityViewer.Unloaded+=(_,_)=>unloaded++;
                 securityViewer.SetValue(ScrollActivity.PointerNearProperty,true);
                 categories.SelectedIndex=0;window.UpdateLayout();Pump();

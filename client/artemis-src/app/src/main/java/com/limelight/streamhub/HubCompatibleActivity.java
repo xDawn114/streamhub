@@ -76,7 +76,7 @@ public final class HubCompatibleActivity extends HubSecondaryActivity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        content.addView(text("连接支持兼容串流协议的电脑。此处的主机记录和配对独立保存，不会替换“我控制”已绑定的电脑。", 14, true));
+        content.addView(text("连接支持兼容串流协议的电脑。此处的主机记录和配对独立保存，不会替换“InPalm”已绑定的电脑。", 14, true));
         add = action(content, "添加兼容主机", false, this::addAddress);
         search = action(content, "重新查找", false, this::searchAgain);
         list = column();
@@ -272,7 +272,7 @@ public final class HubCompatibleActivity extends HubSecondaryActivity {
     private void confirmRemove(ComputerDetails computer) {
         HubStreamUi.hubDialog(this)
                 .setTitle("移除兼容主机记录？")
-                .setMessage(computer.name + "\n仅移除此平板保存的兼容主机记录；不会清除“我控制”绑定，也不会结束电脑上的应用。")
+                .setMessage(computer.name + "\n仅移除此平板保存的兼容主机记录；不会清除“InPalm”绑定，也不会结束电脑上的应用。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton(
                         "移除",

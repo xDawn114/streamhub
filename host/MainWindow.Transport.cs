@@ -21,7 +21,7 @@ public partial class MainWindow
     {
         if (settings is null) return;
         settings = settings.Validate();
-        if (_transportConfig != settings) ClearLoginUrl();
+        if (_transportConfig != settings) { StopBrowserWait(); ClearLoginUrl(); }
         _transportConfig = settings;
         ProviderSavedText.Text = ""; ProviderSavedText.Visibility = Visibility.Collapsed;
         RemoteNetworkActions.IsEnabled = settings.Transport.UsesAccount;
@@ -112,6 +112,11 @@ public partial class MainWindow
     }
     private async Task ConfirmTransportAsync(TransportSettings settings)
     {
+        if (_networkOperation is not null || _networkLoginTimer.IsEnabled)
+        {
+            ProviderMessage.Text = "请先完成或取消当前连接操作。";
+            return;
+        }
         if (_status?.Network.Desired == true && System.Windows.MessageBox.Show(this,
             "切换通道会断开当前异地连接，电脑绑定和账号保留。", "切换连接通道？", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         await RunAction(async () =>
@@ -127,9 +132,5 @@ public partial class MainWindow
             PeerList.ItemsSource = null;
         });
     }
-    private async void NetworkLogout_Click(object sender, RoutedEventArgs e) => await RunAction(async () =>
-    {
-        ClearLoginUrl();
-        await CommandAsync(new("network-logout"));
-    });
+    private async void NetworkLogout_Click(object sender, RoutedEventArgs e) => await RunNetworkCommandAsync("network-logout");
 }

@@ -38,7 +38,7 @@ internal sealed partial class HostRuntime
     private async Task RunClipboardAgentAsync(ClipboardJob job, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var executable = Path.Combine(_root, "我控制.exe");
+        var executable = Path.Combine(_root, "InPalm.exe");
         if (!File.Exists(executable)) throw new InvalidOperationException("电脑剪贴板组件缺失，请修复安装。");
         try
         {

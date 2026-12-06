@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Looper;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -116,6 +117,53 @@ public class HubStreamPanelTest {
         assertFalse(HubGlass.sampleRegion(960, 80, 100, 100, 960, 540, 96, 54, pixels, destination));
     }
 
+    @Test public void floatingMouseIsSeparateAndSendsOnlyWhileEnabled() {
+        try (var fixture = new Fixture()) {
+            fixture.click("输入");
+            assertNull(label(fixture.root, "左键"));
+            fixture.click("悬浮鼠标");
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+            fixture.layout();
+            fixture.click("鼠标");
+            fixture.layout();
+            fixture.click("左键");
+            fixture.click("中键");
+            fixture.click("右键");
+            assertEquals(3, fixture.mouseButtons);
+            View wheel = label(fixture.root, "↕");
+            for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}) {
+                MotionEvent event = MotionEvent.obtain(10, 20 + action, action, 12,
+                        action == MotionEvent.ACTION_DOWN ? 60 : 40, 0);
+                wheel.dispatchTouchEvent(event);
+                event.recycle();
+            }
+            assertEquals(120, fixture.wheelUnits);
+            fixture.toolbar.setPictureInPicture(true);
+            assertFalse(wheel.isShown());
+            fixture.toolbar.setPictureInPicture(false);
+            fixture.layout();
+            assertTrue(wheel.isShown());
+            fixture.toolbar.show();
+            fixture.click("输入");
+            fixture.click("悬浮鼠标");
+            fixture.toolbar.collapse();
+            fixture.layout();
+            assertFalse(wheel.isShown());
+        }
+    }
+
+    @Test public void touchDefaultIsNativeButExplicitModeIsPreserved() {
+        try (var fixture = new Fixture()) {
+            var preferences = fixture.activity.getSharedPreferences("streamhub_controls", 0);
+            preferences.edit().remove("input_mode").remove("touch_compatibility").commit();
+            assertEquals(1, HubGamePanelBridge.inputMode(fixture.activity));
+            preferences.edit().putBoolean("touch_compatibility", true).commit();
+            assertEquals(0, HubGamePanelBridge.inputMode(fixture.activity));
+            preferences.edit().putInt("input_mode", 2).commit();
+            assertEquals(2, HubGamePanelBridge.inputMode(fixture.activity));
+        }
+    }
+
     private static class Fixture implements AutoCloseable, RtInputToolbar.Callbacks {
         final org.robolectric.android.controller.ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup();
         final Activity activity = controller.get();
@@ -123,7 +171,7 @@ public class HubStreamPanelTest {
             @Override public void getWindowVisibleDisplayFrame(Rect frame) { frame.set(0, 0, getWidth(), getHeight()); }
         };
         final RtInputToolbar toolbar;
-        int commits;
+        int commits, mouseButtons, wheelUnits;
         Fixture() {
             activity.setContentView(root);
             toolbar = new RtInputToolbar(activity, root, this);
@@ -146,6 +194,9 @@ public class HubStreamPanelTest {
         @Override public void showFullKeyboard() {}
         @Override public void sendText(String value) {}
         @Override public void sendKeys(short[] keys) {}
+        @Override public boolean remoteDesktop() { return true; }
+        @Override public void sendMouseButton(byte button) { mouseButtons++; }
+        @Override public void sendMouseHighResScroll(short amount) { wheelUnits += amount; }
         @Override public void showDiagnostics(HubStreamPage page) { page.message("实时指标"); }
         @Override public void showResolutionSettings(HubStreamPage page) {
             page.action("立即应用", () -> page.confirm("应用新分辨率？", "会短暂重连", "应用并重连", false, () -> commits++));

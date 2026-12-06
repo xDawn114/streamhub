@@ -22,6 +22,24 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28,manifest=Config.NONE,application=android.app.Application.class)
 public class HubDesktopInputTest {
+    @Test public void desktopLogUsesOnlyKnownLoginStates() throws Exception {
+        assertEquals("filled", HubDesktopInput.loginStateForLog(new JSONObject().put("state", "filled")));
+        assertEquals("unknown", HubDesktopInput.loginStateForLog(new JSONObject().put("state", "synthetic-secret\nforged-log")));
+        assertEquals("missing", HubDesktopInput.loginStateForLog(null));
+    }
+
+    @Test public void hostFillFailureNotifiesOnlyOnceWhileLocked() {
+        try (HubDesktopInput input = new HubDesktopInput(activity(), "", "")) {
+            assertFalse(input.consumeHostFillStoppedNotice(false, "stopped"));
+            assertFalse(input.consumeHostFillStoppedNotice(true, "not-ready"));
+            assertFalse(input.consumeHostFillStoppedNotice(true, "filled"));
+            assertFalse(input.consumeHostFillStoppedNotice(true, "already-attempted"));
+            assertTrue(input.consumeHostFillStoppedNotice(true, "stopped"));
+            assertFalse(input.consumeHostFillStoppedNotice(true, "stopped"));
+            assertFalse(input.consumeHostFillStoppedNotice(true, "already-attempted"));
+        }
+    }
+
     @Test public void taskbarFallbackUsesOnlyFreshMeasuredScreenEdge()throws Exception {
         HubDesktopInput.Snapshot state=HubDesktopInput.Snapshot.parse(new JSONObject("{\"known\":true,\"taskbars\":[{\"left\":0,\"top\":0.95,\"right\":1,\"bottom\":1}]}"),1000);
         assertTrue(state.taskbar(0.5f,0.98f,1200));

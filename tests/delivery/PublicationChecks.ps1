@@ -6,7 +6,9 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($ArtifactRoot)
-if($root -notmatch '^D:\\Deepseek\\build\\stage\d+-tests\\'){throw '只允许本轮隔离测试目录。'}
+$allowed=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) 'inpalm-host-tests')).TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
+if($root -notmatch ('(?i)^'+[regex]::Escape($allowed)+'stage\d+-tests[\\/]') -or $root -match '(?i)[\\/]product-source'){throw '只允许本轮隔离测试目录。'}
+if(Test-Path -LiteralPath $root){throw 'Choose a fresh test directory; existing evidence will not be overwritten.'}
 New-Item -ItemType Directory -Force -Path $root|Out-Null
 $source=Join-Path $root 'source';$candidate=Join-Path $root 'release/candidate-fixture'
 foreach($path in @('client/artemis-src/app/src/main/res/raw','common/Updates')){New-Item -ItemType Directory -Force -Path (Join-Path $source $path)|Out-Null}
@@ -23,11 +25,11 @@ try{
     @("streamhubVersionName=$($version.version)","streamhubVersionCode=$($version.versionCode)","streamhubReleaseChannel=$($version.channel)")|Set-Content -LiteralPath "$source/client/artemis-src/version.properties" -Encoding utf8NoBOM
     & (Join-Path $SourceRoot 'scripts/Configure-UpdateTrust.ps1') -WindowsFeed 'https://updates.fixture-streamhub.net/internal/windows.json' -AndroidFeed 'https://updates.fixture-streamhub.net/internal/android.json' -ManifestPublicKey $public -SourceRoot $source|Out-Null
     foreach($platform in @('windows','android')){
-        $name=if($platform -eq 'windows'){'我控制-电脑端安装.exe'}else{'我控制-安卓端.apk'}
+        $name=if($platform -eq 'windows'){'InPalm-Windows-Setup.exe'}else{'InPalm-Android.apk'}
         Copy-Item -LiteralPath (Join-Path $FixtureCandidate "$platform/$name") -Destination (Join-Path $candidate "$platform/$name")
         $resultName=if($platform -eq 'windows'){'构建结果.json'}else{'安卓构建结果.json'}
         Copy-Item -LiteralPath (Join-Path $FixtureCandidate "$platform/$resultName") -Destination (Join-Path $candidate "$platform/$resultName")
-        $zipPath=Join-Path $candidate "$platform/$(if($platform -eq 'windows'){'我控制-电脑端源码.zip'}else{'我控制-安卓端源码.zip'})"
+        $zipPath=Join-Path $candidate "$platform/$(if($platform -eq 'windows'){'InPalm-Windows-Source.zip'}else{'InPalm-Android-Source.zip'})"
         $zip=[IO.Compression.ZipFile]::Open($zipPath,[IO.Compression.ZipArchiveMode]::Create)
         try{
             $relative=if($platform -eq 'windows'){'common/Updates/update-trust.json'}else{'client/artemis-src/app/src/main/res/raw/streamhub_update_trust.json'}
@@ -37,7 +39,7 @@ try{
     }
     $version.installed=$false;$version.deviceAcceptance='synthetic publication fixture; never installed'
     $version|ConvertTo-Json|Set-Content -LiteralPath "$candidate/source-revision.json" -Encoding utf8NoBOM
-    $hashes=@(foreach($relative in @('windows/我控制-电脑端安装.exe','windows/我控制-电脑端源码.zip','android/我控制-安卓端.apk','android/我控制-安卓端源码.zip')){
+    $hashes=@(foreach($relative in @('windows/InPalm-Windows-Setup.exe','windows/InPalm-Windows-Source.zip','android/InPalm-Android.apk','android/InPalm-Android-Source.zip')){
         $file=Get-Item -LiteralPath (Join-Path $candidate $relative);[ordered]@{file=$relative;size=$file.Length;sha256=(Get-FileHash -LiteralPath $file.FullName).Hash}
     })
     $hashes|ConvertTo-Json|Set-Content -LiteralPath "$candidate/SHA256.json" -Encoding utf8NoBOM
@@ -73,7 +75,7 @@ try{
     $parameters.OutputRoot=Join-Path $root 'changed-client';$parameters.ManifestPrivateKey=$key
     Reject {& $prepare @parameters} 'changing server config without rebuilding the embedded client trust is refused'
     $provider=Join-Path $root 'no-op-provider.ps1';[IO.File]::WriteAllText($provider,'param([string[]]$Files)')
-    $owned=Join-Path $root '我控制.exe';[IO.File]::WriteAllText($owned,'unsigned product fixture')
+    $owned=Join-Path $root 'InPalm.exe';[IO.File]::WriteAllText($owned,'unsigned product fixture')
     Reject {& (Join-Path $SourceRoot 'scripts/Invoke-WindowsSigningProvider.ps1') -Files @($owned) -ProviderScript $provider -PublisherSha256 @('A'*64)} 'signing adapter exit 0 cannot make an unsigned file trusted'
     $production=& (Join-Path $SourceRoot 'scripts/Test-UpdateReadiness.ps1') -SourceRoot $SourceRoot|ConvertFrom-Json
     Check (-not $production.windows.queryConfigured -and -not $production.android.queryConfigured) 'fixture keys and feeds did not enter production trust'

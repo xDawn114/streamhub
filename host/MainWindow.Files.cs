@@ -92,7 +92,7 @@ public partial class MainWindow
         if (_fileSnapshot is null) return;
         var saved = _fileSnapshot?.Settings.ReceiveDirectory;
         var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-        var suggested = string.IsNullOrWhiteSpace(saved) ? Path.Combine(downloads, "我控制") : saved;
+        var suggested = string.IsNullOrWhiteSpace(saved) ? Path.Combine(downloads, "InPalm") : saved;
         var picker = new OpenFolderDialog { Title = "选择电脑接收文件夹", DefaultDirectory = downloads,
             FolderName = suggested, InitialDirectory = Directory.Exists(suggested) ? suggested : downloads };
         if (picker.ShowDialog(this) != true) return;

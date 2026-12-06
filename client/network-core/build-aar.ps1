@@ -1,5 +1,6 @@
+# 公开副本需替换为自己的构建根。
 param(
-    [string]$BuildRoot = 'C:\StreamHubBuild\network-android',
+    [string]$BuildRoot = '<build-root>\network-android',
     [string]$SdkRoot = 'C:\Android\Sdk',
     [string]$JdkRoot = 'C:\Program Files\Microsoft\jdk-21.0.13.21-hotspot',
     [string]$Output = (Join-Path $PSScriptRoot '..\artemis-src\app\libs\libtailscale.aar')

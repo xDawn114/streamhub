@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -80,8 +81,16 @@ int main(int argc, char **argv) {
   using namespace video;
   if (argc != 2) throw std::runtime_error("isolated root required");
   const auto root = std::filesystem::absolute(argv[1]).lexically_normal();
-  if (root.string().find("D:\\Deepseek\\work\\.tmp\\stage132\\") != 0)
+  const auto allowed = (std::filesystem::temp_directory_path() / "inpalm-host-tests" / "stage132").lexically_normal();
+  const auto relative = root.lexically_relative(allowed);
+  if (relative.empty() || relative == "." || relative.is_absolute())
     throw std::runtime_error("isolated scratch only");
+  for (const auto &part : relative) {
+    auto name = part.string();
+    for (auto &character : name) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    if (name == ".." || name.rfind("product-source", 0) == 0) throw std::runtime_error("isolated scratch only");
+  }
+  if (std::filesystem::exists(root)) throw std::runtime_error("fresh scratch required");
   std::filesystem::create_directories(root);
   config::nvhttp.file_state = (root / "state.json").string();
   config::sunshine.config_file = (root / "sunshine.conf").string();

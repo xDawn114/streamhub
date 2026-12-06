@@ -78,7 +78,10 @@ public final class HubLiveControls implements AutoCloseable {
                                         boolean current =
                                                 result.optBoolean(managed ? "active" : "enabled");
                                         page.clear();
-                                        page.message(current ? "当前已开启" : "当前已关闭");
+                                        String status = managed ? result.optString("message") : "";
+                                        page.message(status.isEmpty()
+                                                ? current ? "当前已开启" : "当前已关闭"
+                                                : status);
                                         String detail =
                                                 managed
                                                         ? "隐私屏策略由电脑设置统一管理。本次可临时恢复本机屏幕，下次连接仍遵循电脑策略。"

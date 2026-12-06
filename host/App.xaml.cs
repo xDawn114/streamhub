@@ -73,19 +73,19 @@ public partial class App : System.Windows.Application
 
             try { AssistanceClient.CleanupPreviousSessions(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
-            { System.Windows.MessageBox.Show("上次临时协助的本机文件尚未清理。新协助开始前会再次检查。", "我控制"); }
+            { System.Windows.MessageBox.Show("上次临时协助的本机文件尚未清理。新协助开始前会再次检查。", "InPalm"); }
             ControlApi = new ControlApiClient(new RuntimeClient());
             try { await ControlApi.StartAsync(); }
             catch (InvalidOperationException) { /* The desktop remains usable; the binding panel displays LastError. */ }
             _window = new MainWindow();
             _tray = new Forms.NotifyIcon
             {
-                Text = "我控制",
+                Text = "InPalm",
                 Icon = LoadProductIcon(),
                 Visible = true
             };
             var menu = new Forms.ContextMenuStrip();
-            menu.Items.Add("打开我控制", null, (_, _) => ShowWindow());
+            menu.Items.Add("打开InPalm", null, (_, _) => ShowWindow());
             menu.Items.Add("刷新状态", null, (_, _) => _window.RefreshStatusFromTray());
             var connection = menu.Items.Add("当前没有远程连接");
             connection.Enabled = false;
@@ -101,7 +101,7 @@ public partial class App : System.Windows.Application
                 connection.Text = connected ? "正在连接：" + (status!.Assistance?.State == "active" ? status.Assistance.Name : status.Controller?.Name ?? "设备身份待核对") :
                     response.Success ? "当前没有远程连接" : "暂时无法读取连接状态";
                 disconnect.Enabled = connected;
-                if (_tray is not null) _tray.Text = connected ? "我控制 · 正在被远程控制" : "我控制";
+                if (_tray is not null) _tray.Text = connected ? "InPalm · 正在被远程控制" : "InPalm";
             };
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("立即恢复本机屏幕", null, (_, _) => _window.RecoverPrivacyScreenFromTray());
@@ -126,7 +126,7 @@ public partial class App : System.Windows.Application
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show($"我控制启动失败：{ex.Message}", "我控制",
+            System.Windows.MessageBox.Show($"InPalm启动失败：{ex.Message}", "InPalm",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             IsExiting = true;
             Shutdown(1);

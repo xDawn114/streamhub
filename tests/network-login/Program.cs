@@ -29,7 +29,7 @@ internal static class Program
         var network = new NetworkStatus { Available = true, LoggedIn = true, State = "Running" };
         TaskCompletionSource<RuntimeResponse>? pendingStart = null;
         var engine = new EngineStatus("remote", true, true, null, 48989, true, "ready");
-        var runtime = new RuntimeClient((request, _) =>
+        var runtime = new RuntimeClient((request, token) =>
         {
             calls.Add(request.Command);
             if (request.Command == "status" && statusFails) return Task.FromResult(new RuntimeResponse(false, "后台暂不可用"));
@@ -37,14 +37,15 @@ internal static class Program
                 return Task.FromResult(new RuntimeResponse(false, loginFailureMessage));
             if (request.Command is "network-start" or "network-takeover")
             {
-                if (pendingStart is not null) return pendingStart.Task;
+                if (pendingStart is not null) return pendingStart.Task.WaitAsync(token);
                 if (startFails) return Task.FromResult(new RuntimeResponse(false, "启动连接失败，请重试。"));
                 running = true;
             }
             string? payload = request.Command switch
             {
                 "network-config" => JsonSerializer.Serialize(settings, RuntimeProtocol.JsonOptions),
-                "network-login" or "network-status" => JsonSerializer.Serialize(network, RuntimeProtocol.JsonOptions),
+                "network-login" => JsonSerializer.Serialize(network, RuntimeProtocol.JsonOptions),
+                "network-status" when running => JsonSerializer.Serialize(network, RuntimeProtocol.JsonOptions),
                 "control-device-list" => JsonSerializer.Serialize(new ControlDeviceList(false, []), RuntimeProtocol.JsonOptions),
                 "binding-status" => JsonSerializer.Serialize(new LocalBindingSnapshot(null, null, null), RuntimeProtocol.JsonOptions),
                 "receiver-list" => JsonSerializer.Serialize(new ReceiverSnapshot([], null), RuntimeProtocol.JsonOptions),
@@ -81,6 +82,16 @@ internal static class Program
                 N<TabControl>("SettingsCategories").SelectedItem = N<TabItem>("NetworkSettingsCategory");
                 Pump();
                 Check(N<Button>("NetworkLoginButton").IsVisible && N<WrapPanel>("NetworkSetupActions").IsVisible, "login and network actions are directly visible");
+
+                pendingStart = new();
+                Task cancelled = Login();
+                Check(!cancelled.IsCompleted && N<TabControl>("Pages").IsEnabled &&
+                    N<Button>("NetworkCancelButton").IsVisible, "pending startup leaves navigation enabled and exposes cancel");
+                N<Button>("NetworkCancelButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Finish(cancelled);
+                Check(!calls.Contains("network-login") && N<Button>("NetworkLoginButton").IsEnabled,
+                    "cancelling startup never requests a login URL and allows retry");
+                pendingStart = null;
 
                 calls.Clear(); Finish(Login());
                 Check(calls.IndexOf("network-start") >= 0 && calls.IndexOf("network-start") < calls.IndexOf("network-login"), "first login starts the component before requesting authorization");

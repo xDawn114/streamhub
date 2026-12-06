@@ -17,7 +17,7 @@ void Reject(Action action, string expected, string name)
     catch (IOException error) { Check(error.Message.Contains(expected), name); return; }
     throw new Exception("Expected rejection: " + name);
 }
-string Service(string root) => $"\"{root}\\service\\串流中心后台.exe\" --root \"{root}\" --data \"C:\\ProgramData\\StreamHub\"";
+string Service(string root) => $"\"{root}\\service\\InPalm.Service.exe\" --root \"{root}\" --data \"C:\\ProgramData\\StreamHub\"";
 var root = @"E:\Original App";
 var clean = InstallationLocation.Resolve(null, null, _ => false);
 Check(clean.Root is null && clean.Error is null, "fresh install");
@@ -46,7 +46,7 @@ Check(InstallationLocation.ServiceRoot(Service(@"E:\B0")) == @"E:\B0", "digit ze
 Check(InstallationLocation.ServiceRoot($"\"{root}\\service\\串流中心后台.exe\"") == root, "legacy command without root option");
 Check(InstallationLocation.ServiceRoot(Service(root).Replace("--root \"E:\\Original App\"", "--root \"D:\\Other\"")) is null, "executable and root must agree");
 Check(InstallationLocation.ServiceRoot(Service(root) + " --root \"E:\\Original App\"") is null, "ambiguous duplicate root rejected");
-Check(InstallationLocation.ServiceRoot(Service(root).Replace("后台.exe", "后台.exe.other")) is null, "executable substring cannot establish ownership");
+Check(InstallationLocation.ServiceRoot(Service(root).Replace("InPalm.Service.exe", "InPalm.Service.exe.other")) is null, "executable substring cannot establish ownership");
 Check(InstallationLocation.ServiceRoot("\"C:\\Other.exe\" --data " + Service(root)) is null, "path in unrelated arguments cannot establish ownership");
 Check(InstallationLocation.Resolve(null, "", _ => true).Error is not null, "service with missing ImagePath rejected");
 Check(InstallationLocation.Resolve("relative", null, _ => true).Error is not null, "invalid registry path rejected");

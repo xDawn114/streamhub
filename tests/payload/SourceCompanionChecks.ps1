@@ -7,7 +7,7 @@ $stage = Join-Path $root 'payload'
 $output = Join-Path $root 'release'
 $receiver = Join-Path $stage 'components/assistance-receiver'
 New-Item -ItemType Directory -Path (Join-Path $stage '来源与许可'), $receiver -Force | Out-Null
-$paths = @('来源与许可/我控制-电脑端源码.zip','来源与许可/Sunshine-63d35f7-source.tar.gz',
+$paths = @('来源与许可/InPalm-Windows-Source.zip','来源与许可/Sunshine-63d35f7-source.tar.gz',
     '来源与许可/Sunshine-streamhub-source.tar.gz','components/assistance-receiver/MoonlightSrc-6.2.0.tar.gz',
     'components/assistance-receiver/qtbase-everywhere-src-6.12.0.tar.xz')
 foreach ($path in $paths) { [IO.File]::WriteAllText((Join-Path $stage $path), "fixture: $path") }

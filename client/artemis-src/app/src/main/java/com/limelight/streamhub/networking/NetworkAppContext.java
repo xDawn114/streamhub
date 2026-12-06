@@ -69,7 +69,7 @@ final class NetworkAppContext implements AppContext {
     @Override public String getStateStoreKeysJSON() { JSONArray keys = new JSONArray(); for (String key : state.getAll().keySet()) if (key.startsWith("statestore-")) keys.put(key.substring("statestore-".length())); return keys.toString(); }
     @Override public String getOSVersion() { return Build.VERSION.RELEASE; }
     @Override public long getSDKInt() { return Build.VERSION.SDK_INT; }
-    @Override public String getDeviceName() { return Build.MANUFACTURER + " " + Build.MODEL + " 我控制"; }
+    @Override public String getDeviceName() { return Build.MANUFACTURER + " " + Build.MODEL + " InPalm"; }
     @Override public String getInstallSource() { return "streamhub"; }
     @Override public boolean shouldUseGoogleDNSFallback() { return false; }
     @Override public boolean isChromeOS() { return context.getPackageManager().hasSystemFeature("org.chromium.arc.device_management"); }

@@ -31,14 +31,14 @@ internal sealed class SessionNoticeWindow : Window
         var (theme, reduced) = MainWindow.ReadNoticeAppearance();
         _reduced = reduced;
         Resources.MergedDictionaries.Add(MainWindow.ThemeDictionary(MainWindow.DesktopThemeResource(theme)));
-        Title = "我控制 · 正在被远程控制";
+        Title = "InPalm · 正在被远程控制";
         FontFamily = new System.Windows.Media.FontFamily("Segoe UI Variable, Microsoft YaHei UI");
         Width = 460; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.NoResize;
         WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
         ShowInTaskbar = false; ShowActivated = false; Topmost = true;
         var row = new Grid(); row.ColumnDefinitions.Add(new()); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var text = new StackPanel();
-        var heading = new TextBlock { Text = "我控制 | InPalm · 正在被远程控制", FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) };
+        var heading = new TextBlock { Text = "InPalm · 正在被远程控制", FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) };
         heading.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
         _identity.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
         text.Children.Add(heading);

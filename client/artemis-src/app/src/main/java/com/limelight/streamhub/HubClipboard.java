@@ -65,14 +65,14 @@ public final class HubClipboard {
             File image = new File(directory, "current.png");
             try (FileOutputStream output = new FileOutputStream(image)) { output.write(bytes); }
             Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", image);
-            return ClipData.newUri(context.getContentResolver(), "我控制", uri);
+            return ClipData.newUri(context.getContentResolver(), "InPalm", uri);
         }
         String text = new String(bytes, StandardCharsets.UTF_8);
         if ("text/html".equals(format)) {
             CharSequence plain = Build.VERSION.SDK_INT >= 24 ? Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY) : Html.fromHtml(text);
-            return ClipData.newHtmlText("我控制", plain, text);
+            return ClipData.newHtmlText("InPalm", plain, text);
         }
-        return ClipData.newPlainText("我控制", text);
+        return ClipData.newPlainText("InPalm", text);
     }
 
     private static void validate(String format, byte[] bytes) throws IOException {

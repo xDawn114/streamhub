@@ -25,6 +25,7 @@ public final class HubDesktopInput implements AutoCloseable {
     private volatile HubControlClient client;
     private volatile Snapshot snapshot = Snapshot.UNKNOWN;
     private String lastObservation = "";
+    private boolean hostFillStoppedNotified;
     private int tracedGestures, observations;
 
     public HubDesktopInput(Activity activity, String host, String lease) {
@@ -82,20 +83,59 @@ public final class HubDesktopInput implements AutoCloseable {
             JSONObject result = client().request("session/desktop", body("status"));
             JSONObject state = result.optJSONObject("state"),
                     desktop = state == null ? null : state.optJSONObject("desktop");
+            JSONObject login = state == null ? null : state.optJSONObject("login");
+            boolean focused = desktop != null && desktop.optBoolean("passwordFocused");
+            String loginState = loginStateForLog(login);
             snapshot = Snapshot.parse(desktop, SystemClock.elapsedRealtime());
             observation(
                     "known="
                             + snapshot.known
                             + " locked="
                             + snapshot.isLocked
+                            + " focused="
+                            + focused
+                            + " loginState="
+                            + loginState
                             + " regions="
                             + snapshot.captions.length);
-            if (!hostManagedPolicy
-                    && snapshot.locked(SystemClock.elapsedRealtime())
-                    && desktop != null
-                    && desktop.optBoolean("passwordFocused")) fillPassword();
+            boolean locked = snapshot.locked(SystemClock.elapsedRealtime());
+            if (hostManagedPolicy) {
+                if (consumeHostFillStoppedNotice(locked, loginState)) {
+                    activity.runOnUiThread(() -> {
+                        if (current() && snapshot.locked(SystemClock.elapsedRealtime()))
+                            android.widget.Toast.makeText(activity,
+                                    "自动填写未完成，请在 Windows 登录界面手动解锁",
+                                    android.widget.Toast.LENGTH_LONG).show();
+                    });
+                }
+            } else if (locked && focused) fillPassword();
         } catch (Exception error) {
             observation("query-failed=" + error.getClass().getSimpleName());
+        }
+    }
+
+    boolean consumeHostFillStoppedNotice(boolean locked, String loginState) {
+        if (!locked || !"stopped".equals(loginState) || hostFillStoppedNotified) return false;
+        hostFillStoppedNotified = true;
+        return true;
+    }
+
+    static String loginStateForLog(JSONObject login) {
+        if (login == null) return "missing";
+        String state = login.optString("state");
+        switch (state) {
+            case "status":
+            case "not-ready":
+            case "not-configured":
+            case "disabled-on-host":
+            case "already-attempted":
+            case "filled":
+            case "stopped":
+            case "unavailable":
+            case "unlocked":
+                return state;
+            default:
+                return "unknown";
         }
     }
 

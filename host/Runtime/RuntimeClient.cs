@@ -31,11 +31,11 @@ public sealed class RuntimeClient
                 : JsonSerializer.Deserialize<RuntimeResponse>(response, RuntimeProtocol.JsonOptions)
                   ?? new RuntimeResponse(false, "后台服务返回的数据不完整。");
         }
-        catch (TimeoutException) { return new(false, "尚未连接后台服务，请安装或修复我控制。"); }
+        catch (TimeoutException) { return new(false, "尚未连接后台服务，请安装或修复InPalm。"); }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         { return new(false, "后台处理超时，请刷新状态后重试。"); }
         catch (IOException ex) { return new(false, $"后台连接中断：{ex.Message}"); }
-        catch (UnauthorizedAccessException) { return new(false, "当前账户没有访问我控制后台的权限。"); }
+        catch (UnauthorizedAccessException) { return new(false, "当前账户没有访问InPalm后台的权限。"); }
         catch (JsonException) { return new(false, "后台服务版本不兼容，请修复安装。"); }
     }
 

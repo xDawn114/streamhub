@@ -68,6 +68,15 @@ public sealed class EmbeddedNetworkClient : IDisposable
         }
     }
 
+    public async Task<NetworkStatus> GetStatusQuickAsync(CancellationToken caller, TransportSettings settings)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(caller);
+        budget.CancelAfter(TimeSpan.FromMilliseconds(1400));
+        try { return await GetStatusAsync(budget.Token, settings).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!caller.IsCancellationRequested)
+        { return new NetworkStatus { Error = "正在等待内置组网响应。", Transport = settings }; }
+    }
+
     /// <summary>Returns the browser authorization URL; no password or reusable auth key is handled here.</summary>
     public async Task<NetworkStatus> BeginLoginAsync(CancellationToken cancellationToken = default, TransportSettings? settings = null)
     {
@@ -85,14 +94,15 @@ public sealed class EmbeddedNetworkClient : IDisposable
         await RequireCurrentAsync(settings, cancellationToken).ConfigureAwait(false);
         var initial = await GetStatusAsync(cancellationToken, settings).ConfigureAwait(false);
         if (!initial.Available) throw new InvalidOperationException(initial.Error);
-        if (initial.LoggedIn && initial.State == "Running") return initial;
+        if ((initial.LoggedIn && initial.State == "Running") || initial.BrowseUrl.Length > 0) return initial;
         // Start preserves the stored profile. Masked edits preserve all unrelated preferences and keys.
         using (await SendAsync(HttpMethod.Post, "start", "{}", cancellationToken).ConfigureAwait(false)) { }
         await SetRunningAsync(true, cancellationToken, settings).ConfigureAwait(false);
         using (await SendAsync(HttpMethod.Post, "login-interactive", null, cancellationToken).ConfigureAwait(false)) { }
-        for (var attempt = 0; attempt < 24; attempt++)
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(12))
         {
-            var status = await GetStatusAsync(cancellationToken, settings).ConfigureAwait(false);
+            var status = await GetStatusQuickAsync(cancellationToken, settings).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(status.BrowseUrl) || status.State == "Running") return status;
             await Task.Delay(500, cancellationToken).ConfigureAwait(false);
         }
@@ -134,7 +144,7 @@ public sealed class EmbeddedNetworkClient : IDisposable
                 status.LoggedIn ? "账号授权：已保存" : "账号授权：未完成",
                 status.State == "Running" ? "异地网络：已连接" : "异地网络：未连接",
                 $"可见设备：{status.Peers.Length}，在线：{status.Peers.Count(peer => peer.Online)}",
-                "设备在线状态不等于已安装我控制；串流权限仍需单独绑定。",
+                "设备在线状态不等于已安装InPalm；串流权限仍需单独绑定。",
                 "本地连接不依赖云账号；异地直连或中继由实际网络决定。"
             ]
         };
@@ -230,7 +240,7 @@ public sealed class EmbeddedNetworkClient : IDisposable
         var code = response.StatusCode;
         response.Dispose();
         throw new HttpRequestException(code == HttpStatusCode.Forbidden
-            ? "组网服务拒绝了此操作，请通过我控制后台服务执行。"
+            ? "组网服务拒绝了此操作，请通过InPalm后台服务执行。"
             : $"内置组网服务返回错误（{(int)code}），请查看诊断信息。", null, code);
     }
 

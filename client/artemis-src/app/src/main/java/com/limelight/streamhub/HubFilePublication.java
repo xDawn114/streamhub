@@ -29,9 +29,9 @@ final class HubFilePublication {
             String id = task.getString("id");
             String name = task.getString("name");
             int dot = name.lastIndexOf('.');
-            String suffix = " (我控制 " + id.substring(0, 8) + ")";
+            String suffix = " (InPalm " + id.substring(0, 8) + ")";
             String target = dot > 0 ? name.substring(0, dot) + suffix + name.substring(dot) : name + suffix;
-            String temporary = ".我控制-" + id + ".part";
+            String temporary = ".InPalm-" + id + ".part";
             if (!documents.find(target).isEmpty() || !documents.find(temporary).isEmpty())
                 throw new IOException("接收文件夹已有同名文件，请先检查后继续。");
             task.put("publicationName", target).put("publicationTemporaryName", temporary)

@@ -5,8 +5,10 @@ using Microsoft.AspNetCore.Http;
 using StreamHub.Host.Runtime;
 
 var root = Path.GetFullPath(args.Single());
-if (!System.Text.RegularExpressions.Regex.IsMatch(root, @"^D:\\Deepseek\\build\\stage\d+-tests\\file-permissions\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+var allowed = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+if (!System.Text.RegularExpressions.Regex.IsMatch(root, "^" + System.Text.RegularExpressions.Regex.Escape(allowed) + @"stage\d+-tests[\\/]file-permissions[\\/]", System.Text.RegularExpressions.RegexOptions.IgnoreCase) || root.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase))
     throw new IOException("An isolated file-permissions fixture is required.");
+if (Directory.Exists(root)) throw new IOException("Choose a fresh fixture directory.");
 Directory.CreateDirectory(root);
 var shared = Path.Combine(root, "shared"); Directory.CreateDirectory(shared);
 var source = Encoding.UTF8.GetBytes("scope-controlled download 中文");

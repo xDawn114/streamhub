@@ -13,7 +13,9 @@ internal static class Program
     [STAThread] static void Main(string[] args)
     {
         var root = Path.GetFullPath(args.Single());
-        if (!System.Text.RegularExpressions.Regex.IsMatch(root,@"^D:\\Deepseek\\build\\stage\d+-tests\\desktop\\",System.Text.RegularExpressions.RegexOptions.IgnoreCase)) throw new Exception("Isolated preview path required.");
+        var allowed = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(root,"^" + System.Text.RegularExpressions.Regex.Escape(allowed) + @"stage\d+-tests[\\/]desktop[\\/]",System.Text.RegularExpressions.RegexOptions.IgnoreCase) || root.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase)) throw new Exception("Isolated preview path required.");
+        if (Directory.Exists(root)) throw new IOException("Choose a fresh fixture directory.");
         Directory.CreateDirectory(root);
         var app = new Application { ShutdownMode=ShutdownMode.OnMainWindowClose };
         var runtime = new RuntimeClient((request,token) =>
@@ -31,7 +33,7 @@ internal static class Program
             };
             return Task.FromResult(new RuntimeResponse(true,"本地界面预览 · 不连接已安装服务",status,payload));
         });
-        var window = new MainWindow(runtime,Path.Combine(root,"ui-preferences.json")) { Title="我控制 · 本地界面预览", Left=-20000, Top=-20000, ShowActivated=false, ShowInTaskbar=false };
+        var window = new MainWindow(runtime,Path.Combine(root,"ui-preferences.json")) { Title="InPalm · 本地界面预览", Left=-20000, Top=-20000, ShowActivated=false, ShowInTaskbar=false };
         window.Loaded += (_,_) => window.Dispatcher.BeginInvoke(new Action(() =>
         {
             try

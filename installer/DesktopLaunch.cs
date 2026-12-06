@@ -11,7 +11,7 @@ internal static class DesktopLaunch
 {
     internal static void OpenAssistance(string installRoot)
     {
-        string executable = Path.Combine(Path.GetFullPath(installRoot), "我控制.exe");
+        string executable = Path.Combine(Path.GetFullPath(installRoot), "InPalm.exe");
         if (!File.Exists(executable)) throw new FileNotFoundException("找不到已安装的程序。", executable);
         uint thread = GetWindowThreadProcessId(GetShellWindow(), out uint processId);
         if (thread == 0) throw new InvalidOperationException("请回到 Windows 桌面后重试。");
@@ -29,7 +29,7 @@ internal static class DesktopLaunch
             using var identity = new WindowsIdentity(shellToken.DangerousGetHandle());
             if (identity.User?.Value != InstallationSecurity.InteractiveOwnerSid() ||
                 new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
-                throw new InvalidOperationException("请从桌面快捷方式打开我控制。");
+                throw new InvalidOperationException("请从桌面快捷方式打开InPalm。");
             if (!DuplicateTokenEx(shellToken, 0x000B, IntPtr.Zero, 2, 1, out var primaryToken))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             using (primaryToken)

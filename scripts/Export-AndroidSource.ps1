@@ -60,7 +60,7 @@ try {
         if ($hash -ne $entry.sha256) { throw "源码归档哈希不一致：$($entry.path)" }
     }
 } finally { $zip.Dispose() }
-$archive = Join-Path $output '我控制-安卓端源码.zip'
+$archive = Join-Path $output 'InPalm-Android-Source.zip'
 Move-Item -LiteralPath $temporary -Destination $archive -Force
 $entries | Select-Object path,size,sha256 | ConvertTo-Json -Depth 4 |
     Set-Content -LiteralPath (Join-Path $output '源码快照清单.json') -Encoding utf8

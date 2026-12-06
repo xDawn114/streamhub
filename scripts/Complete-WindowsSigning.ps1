@@ -20,7 +20,7 @@ foreach ($id in @($OwnedSigningRequestId,$InstallerSigningRequestId)) {
 }
 if ($OwnedSigningRequestId -eq $InstallerSigningRequestId) { throw 'Owned and installer signing must be separate requests.' }
 $installerRecord = & (Join-Path $PSScriptRoot 'Test-WindowsSignedArtifacts.ps1') -Directory $SignedInstallerRoot -Kind Installer -SourceRoot $SourceRoot | ConvertFrom-Json
-$installer = Join-Path $SignedInstallerRoot '我控制-电脑端安装.exe'
+$installer = Join-Path $SignedInstallerRoot 'InPalm-Windows-Setup.exe'
 & dotnet run --project (Join-Path $SourceRoot 'scripts/ResourceVerifier/ResourceVerifier.csproj') -c Release -- $installer payload $VerificationRoot
 if ($LASTEXITCODE -ne 0) { throw 'Signed installer resource verification failed.' }
 $pendingManifest = Join-Path $PendingReleaseRoot '组件清单.json'
@@ -29,19 +29,19 @@ if ((Get-FileHash -LiteralPath $pendingManifest -Algorithm SHA256).Hash -ne
     (Get-FileHash -LiteralPath $actualManifest -Algorithm SHA256).Hash) { throw 'Signing changed the payload component manifest.' }
 $ownedCheck = Join-Path $VerificationRoot 'signed-owned-check'
 New-Item -ItemType Directory -Path $ownedCheck | Out-Null
-foreach ($relative in @('我控制.exe','service/串流中心后台.exe','卸载串流中心.exe')) {
+foreach ($relative in @('InPalm.exe','service/InPalm.Service.exe','InPalm.Uninstall.exe')) {
     Copy-Item -LiteralPath (Join-Path $VerificationRoot $relative) -Destination (Join-Path $ownedCheck ([IO.Path]::GetFileName($relative)))
 }
 $ownedRecords = @(& (Join-Path $PSScriptRoot 'Test-WindowsSignedArtifacts.ps1') -Directory $ownedCheck -Kind Owned -SourceRoot $SourceRoot | ConvertFrom-Json)
 $build = Get-Content -LiteralPath (Join-Path $PendingReleaseRoot '构建结果.json') -Raw | ConvertFrom-Json
 if (-not $build.installerSigningPending) { throw 'Expected the pending external signing stage.' }
 $build.installerSigningPending = $false
-$build.installer = [IO.Path]::GetFullPath((Join-Path $OutputRoot '我控制-电脑端安装.exe'))
+$build.installer = [IO.Path]::GetFullPath((Join-Path $OutputRoot 'InPalm-Windows-Setup.exe'))
 $build.sha256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
 # Create publishable output only after inner programs and outer installer pass.
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 Copy-Item -LiteralPath $installer -Destination $build.installer
-foreach ($name in @('组件清单.json','我控制-电脑端源码.zip')) {
+foreach ($name in @('组件清单.json','InPalm-Windows-Source.zip')) {
     Copy-Item -LiteralPath (Join-Path $PendingReleaseRoot $name) -Destination (Join-Path $OutputRoot $name)
 }
 if ($companion) {

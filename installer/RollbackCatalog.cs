@@ -61,7 +61,7 @@ internal sealed partial class RollbackCatalog(string installerRoot, string insta
     private static void EnsureOwned(string source)
     {
         using var marker=JsonDocument.Parse(File.ReadAllText(System.IO.Path.Combine(source,".streamhub-install.json")));
-        if (marker.RootElement.GetProperty("productId").GetString()!=Product) throw new IOException("备份不属于我控制。");
+        if (marker.RootElement.GetProperty("productId").GetString()!=Product) throw new IOException("备份不属于InPalm。");
     }
     private static IEnumerable<string> Enumerate(string directory)
     {

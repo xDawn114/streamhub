@@ -5,8 +5,13 @@ using StreamHub.Host.Runtime;
 using StreamHub.Service;
 
 var root = Path.GetFullPath(args.Single());
-if (!root.StartsWith(@"D:\Deepseek\work\.tmp\", StringComparison.OrdinalIgnoreCase))
+var scratch = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests", "stage129"))
+    .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+if (!root.StartsWith(scratch, StringComparison.OrdinalIgnoreCase) ||
+    root.StartsWith(Path.Combine(scratch, "product-source"), StringComparison.OrdinalIgnoreCase) ||
+    root.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase))
     throw new Exception("Fixtures must remain in host test scratch.");
+if (Directory.Exists(root)) throw new Exception("Choose a fresh fixture directory.");
 Directory.CreateDirectory(root);
 int checks = 0;
 void Check(bool ok, string label) { if (!ok) throw new Exception(label); checks++; Console.WriteLine("PASS " + label); }
@@ -31,6 +36,28 @@ HostRuntime Runtime(Fixture f, SemaphoreSlim? gate = null)
 }
 Task<RuntimeResponse> Send(HostRuntime runtime, RuntimeRequest request) =>
     (Task<RuntimeResponse>)typeof(HostRuntime).GetMethod("HandleAsync", flags)!.Invoke(runtime, [request, CancellationToken.None])!;
+
+var reconnectData = Path.Combine(root, "privacy-enabled-reconnect");
+Directory.CreateDirectory(reconnectData);
+await using (var runtime = new HostRuntime(root, reconnectData, interactive: false))
+{
+    var grants = new ControlDeviceRegistry();
+    var device = grants.Issue(Fixture.Client, "Test tablet");
+    typeof(HostRuntime).GetField("_controlDevices", flags)!.SetValue(runtime, grants);
+    typeof(HostRuntime).GetField("_privacyScreenEnabled", flags)!.SetValue(runtime, true);
+    var prepare = new RuntimeRequest("remote-prepare", "remote", LeaseId: Fixture.Lease, ClientId: Fixture.Client,
+        ControllerCredentialId: device.Principal.Id, EncoderProbe: "sdr-h264");
+
+    var first = await Send(runtime, prepare);
+    Check(first.Success && first.Status is { PrivacyScreenEnabled: true, PrivacyScreenActive: false },
+        "bound device prepares with desktop privacy enabled without starting a display switch: " + first.Message);
+    var release = await Send(runtime, prepare with { Command = "remote-release", EndBackend = true });
+    Check(release.Success && release.PayloadJson!.Contains("\"completed\":true"),
+        "ending that prepared connection leaves no display recovery blocking the next connection");
+    var second = await Send(runtime, prepare with { LeaseId = "privacy-reconnect-next" });
+    Check(second.Success && second.Status is { PrivacyScreenEnabled: true, PrivacyScreenActive: false },
+        "same bound device reconnects without disabling desktop privacy");
+}
 
 // No file mutation is needed by the cleanup path, including persistent probe data.
 var cache = Path.Combine(root, "persistent-probe-cache.json");

@@ -37,6 +37,7 @@ internal sealed partial class Deployment
         ValidateExisting(true); ValidateServiceOwnership(); EnsureProtectedData();
         var catalog=new RollbackCatalog(Path.Combine(_dataRoot,"installer"),_root);
         var record=catalog.Read();var backup=catalog.Verify(record);
+        bool startupEnabled = IsStartupRegistered();
         using var maintenance=AcquireMaintenance();
         // A restored older uninstaller only understands GUIDs for its reverse-rollback pointer.
         var transaction=Guid.NewGuid().ToString("N");
@@ -47,7 +48,8 @@ internal sealed partial class Deployment
             ()=> { forward=catalog.Capture(transaction);_=catalog.Verify(record); },
             restored=>
             {
-                RegisterService(); ConfigureFirewall(true); RegisterShortcuts(); RegisterUninstall(); StartRestoredService();
+                RegisterService(); ConfigureFirewall(true); ConfigureStartup(startupEnabled);
+                RegisterShortcuts(); RegisterUninstall(); StartRestoredService();
                 if(restored)catalog.Commit(forward!);
             });
         catalog.Prune(Log);

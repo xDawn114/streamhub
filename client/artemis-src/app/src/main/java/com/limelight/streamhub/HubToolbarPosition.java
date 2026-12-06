@@ -11,6 +11,7 @@ final class HubToolbarPosition {
     private final Activity activity;
     private final SharedPreferences positionPrefs;
     private final Runnable refreshLayout;
+    private final String anchorKey;
     private boolean customPosition;
     private float toolbarX = Float.NaN, toolbarY = Float.NaN;
     private float dragDownX, dragDownY, dragOriginX, dragOriginY;
@@ -18,15 +19,20 @@ final class HubToolbarPosition {
     private float floatingX = Float.NaN, floatingY = Float.NaN;
 
     HubToolbarPosition(Activity activity, SharedPreferences positionPrefs, Runnable refreshLayout) {
+        this(activity, positionPrefs, refreshLayout, "toolbar");
+    }
+
+    HubToolbarPosition(Activity activity, SharedPreferences positionPrefs, Runnable refreshLayout, String anchorKey) {
         this.activity = activity;
         this.positionPrefs = positionPrefs;
         this.refreshLayout = refreshLayout;
+        this.anchorKey = anchorKey;
         floatingX = positionPrefs.getFloat("panel_x", Float.NaN);
         floatingY = positionPrefs.getFloat("panel_y", Float.NaN);
-        if (positionPrefs.contains("toolbar_x") && positionPrefs.contains("toolbar_y")) {
+        if (positionPrefs.contains(anchorKey + "_x") && positionPrefs.contains(anchorKey + "_y")) {
             customPosition = true;
-            toolbarX = positionPrefs.getFloat("toolbar_x", 0f);
-            toolbarY = positionPrefs.getFloat("toolbar_y", 0f);
+            toolbarX = positionPrefs.getFloat(anchorKey + "_x", 0f);
+            toolbarY = positionPrefs.getFloat(anchorKey + "_y", 0f);
         }
     }
 
@@ -109,8 +115,8 @@ final class HubToolbarPosition {
         if (persist)
             positionPrefs
                     .edit()
-                    .putFloat("toolbar_x", toolbarX)
-                    .putFloat("toolbar_y", toolbarY)
+                    .putFloat(anchorKey + "_x", toolbarX)
+                    .putFloat(anchorKey + "_y", toolbarY)
                     .apply();
     }
 }

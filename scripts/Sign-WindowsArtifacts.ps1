@@ -13,7 +13,7 @@ if(-not $certificate.HasPrivateKey -or $certificate.NotAfter -le (Get-Date) -or 
 $eku=@($certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })
 if('1.3.6.1.5.5.7.3.3' -notin $eku){throw '证书不具备代码签名用途。'}
 if(-not(Test-Path -LiteralPath $SignToolPath -PathType Leaf)){throw '缺少 Windows SDK signtool.exe。'}
-$allowed=@('我控制.exe','串流中心后台.exe','卸载串流中心.exe','我控制-电脑端安装.exe','串流中心安装.exe')
+$allowed=@('InPalm.exe','InPalm.Service.exe','InPalm.Uninstall.exe','InPalm-Windows-Setup.exe','InPalm.Setup.exe')
 foreach($file in $Files){
     $resolved=(Resolve-Path -LiteralPath $file).Path
     if([IO.Path]::GetFileName($resolved) -cnotin $allowed){throw "不属于本产品自有签名范围：$resolved"}

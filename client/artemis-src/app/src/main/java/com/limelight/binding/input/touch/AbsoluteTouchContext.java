@@ -2,6 +2,7 @@ package com.limelight.binding.input.touch;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 
@@ -24,6 +25,9 @@ public class AbsoluteTouchContext implements TouchContext {
     private boolean primaryUpPending;
     private final boolean preciseTaps;
     private final int dragThreshold;
+    private final HighResolutionWheel wheel = new HighResolutionWheel();
+    private boolean scrolling, centerSampled;
+    private float lastCenterY;
     
     private final byte buttonPrimary;
     private final byte buttonSecondary;
@@ -66,6 +70,7 @@ public class AbsoluteTouchContext implements TouchContext {
     };
 
     private static final int SCROLL_SPEED_FACTOR = 3;
+    private static final float COMPAT_SCROLL_UNITS_PER_DP = 6f;
 
     private static final int LONG_PRESS_TIME_THRESHOLD = 650;
     private static final int LONG_PRESS_DISTANCE_THRESHOLD = 30;
@@ -143,6 +148,41 @@ public class AbsoluteTouchContext implements TouchContext {
         eventY = Math.min(Math.max(eventY, 0), targetView.getHeight());
 
         conn.sendMousePosition((short)eventX, (short)eventY, (short)targetView.getWidth(), (short)targetView.getHeight());
+    }
+
+    /** Coordinates are in the stream view, including any offset introduced by overlays. */
+    public boolean handleCompatibilityScroll(int action, int count, float centerX, float centerY) {
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
+            boolean consumed = scrolling;
+            resetCompatibilityScroll();
+            return action != MotionEvent.ACTION_DOWN && consumed;
+        }
+        if (!scrolling && count < 2) return false;
+        if (!scrolling) {
+            cancelTouch();
+            scrolling = true;
+        }
+        if (count != 2 || action == MotionEvent.ACTION_POINTER_UP) {
+            centerSampled = false;
+            wheel.reset();
+            return true;
+        }
+        if (centerSampled && action == MotionEvent.ACTION_MOVE) {
+            float density = targetView.getResources().getDisplayMetrics().density;
+            short delta = wheel.advance((centerY - lastCenterY) * COMPAT_SCROLL_UNITS_PER_DP / density);
+            if (delta != 0) {
+                updatePosition(Math.round(centerX), Math.round(centerY));
+                conn.sendMouseHighResScroll(delta);
+            }
+        }
+        lastCenterY = centerY;
+        centerSampled = true;
+        return true;
+    }
+
+    public void resetCompatibilityScroll() {
+        scrolling = centerSampled = false;
+        wheel.reset();
     }
 
     @Override

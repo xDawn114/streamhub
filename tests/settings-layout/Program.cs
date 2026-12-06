@@ -50,13 +50,17 @@ internal static class Program
             {
                 N<TabControl>("Pages").SelectedItem = N<TabItem>("SettingsPage");
                 var categories = N<TabControl>("SettingsCategories"); var expander = N<Expander>("LoginSettingsSection");
+                var security = N<TabItem>("SecuritySettingsCategory");
                 foreach (int theme in new[] { 1, 2 })
                 {
                     N<ComboBox>("ThemeChoice").SelectedIndex = theme;
                     foreach (var size in new[] { (940, 660), (1080, 760), (1380, 900) })
                     {
-                        window.Width = size.Item1; window.Height = size.Item2; categories.SelectedIndex = 1; Pump();
-                        var viewer = (ScrollViewer)((TabItem)categories.SelectedItem).Content;
+                        window.Width = size.Item1; window.Height = size.Item2; categories.SelectedItem = security; Pump();
+                        var viewer = (ScrollViewer)security.Content;
+                        Check(!Descendants<TextBlock>(viewer).Any(label => label.Text.Contains("仅遮挡已登录的桌面")) &&
+                            System.Windows.Automation.AutomationProperties.GetName(N<CheckBox>("PrivacyModeCheck")) == "远控隐私保护",
+                            "privacy switch remains named without the explanatory label");
                         double? initialX = null, initialWidth = null; bool overflow = false;
                         foreach (bool expanded in new[] { false, true, false, true, false })
                         {
@@ -91,18 +95,18 @@ internal static class Program
                         if (size == (940, 660)) Check(overflow, "regression crosses vertical scrollbar threshold");
                     }
                     window.Width = 1080; window.Height = 760;
-                    foreach (int category in new[] { 2, 3, 4, 5 })
+                    foreach (var category in categories.Items.OfType<TabItem>().Where(tab => tab != security).Skip(1))
                     {
-                        categories.SelectedIndex = category; Pump();
-                        var viewer = (ScrollViewer)((TabItem)categories.SelectedItem).Content;
+                        categories.SelectedItem = category; Pump();
+                        var viewer = (ScrollViewer)category.Content;
                         Check(viewer.ScrollableWidth < .5, "settings page fits viewport");
-                        Save(window, Path.Combine(root, $"settings-{theme}-{category}.png"));
+                        Save(window, Path.Combine(root, $"settings-{theme}-{categories.SelectedIndex}.png"));
                     }
                 }
                 if (!observe)
                 {
                     Check(N<Image>("SoftwareIcon").Source is BitmapSource bitmap && bitmap.PixelWidth >= 24, "official icon is embedded and decoded");
-                    categories.SelectedIndex = 5; Pump();
+                    categories.SelectedItem = N<TabItem>("MaintenanceSettingsCategory"); Pump();
                     var updateStatus = N<TextBlock>("UpdateStateText");
                     Check(updateStatus.Visibility == Visibility.Collapsed && updateStatus.ActualHeight == 0, "idle updates have no status subtitle or reserved height");
                     updateStatus.Text = "暂时无法检查更新，请稍后重试。";
@@ -111,7 +115,7 @@ internal static class Program
                     updateStatus.Text = "";
                     Pump();
                     Check(updateStatus.Visibility == Visibility.Collapsed, "cleared update feedback no longer occupies space");
-                    categories.SelectedIndex = 3; RenderAccess(); Pump();
+                    categories.SelectedItem = N<TabItem>("NetworkSettingsCategory"); RenderAccess(); Pump();
                     Check(N<TextBlock>("NetworkAccessStateText").Visibility == Visibility.Collapsed, "healthy network status is represented by the switch");
                     access = access with { LastError = "模拟防火墙应用失败" }; RenderAccess(); Pump();
                     Check(N<TextBlock>("NetworkAccessStateText").IsVisible && N<TextBlock>("NetworkAccessStateText").Text.Contains("模拟防火墙应用失败"), "real network errors stay visible");

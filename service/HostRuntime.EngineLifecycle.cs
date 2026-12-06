@@ -27,7 +27,7 @@ internal sealed partial class HostRuntime
                     ObserveExitedEngine(engine);
                     if (engine == _remote) _remoteBackendRelease.ObserveEngineExit();
                     if (!engine.Desired && engine.Process?.Running == true &&
-                        (engine != _tablet || !TabletWarmActive(now)))
+                        (engine != _tablet || !TabletWarmActive(now)) && (engine != _remote || !_privacyUsesVirtualOutput))
                         await StopEngineAsync(engine, cancellationToken);
                     if (engine.Process?.Running == true && now - engine.ProcessStartedAt >= TimeSpan.FromSeconds(30))
                         engine.Failures = 0;
@@ -87,7 +87,7 @@ internal sealed partial class HostRuntime
                 // Windows/device recovery can reattach a saved MTT path later.
                 // Reconcile idle desktops periodically through the same strictly
                 // scoped helper, including after startup, resume and logon changes.
-                if (!_tablet.Desired && DateTimeOffset.UtcNow >= _displayCleanupRetryAt)
+                if (!_tablet.Desired && !PrivacyDisplayBusy() && DateTimeOffset.UtcNow >= _displayCleanupRetryAt)
                     await TryCleanupDisplayAsync(cancellationToken);
 
                 ReconcilePowerAwake();
@@ -123,6 +123,7 @@ internal sealed partial class HostRuntime
     {
         if (AssistanceReserved) return;
         if (engine.Process?.Running == true) return;
+        if (PrivacyDisplayBusy()) return;
         ObserveExitedEngine(engine);
         engine.Process?.Dispose();
         engine.Process = null;

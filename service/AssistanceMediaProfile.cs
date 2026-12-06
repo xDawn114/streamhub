@@ -31,7 +31,7 @@ internal sealed class AssistanceMediaProfile(string data)
             apps = new[] { new Dictionary<string, object> { ["name"] = "远程协助桌面", ["image-path"] = "desktop.png" } } }), token);
         bool control = session.Mode == "control";
         var settings = new Dictionary<string, string> {
-            ["sunshine_name"] = "我控制 · 临时协助", ["port"] = "48989", ["channels"] = "1",
+            ["sunshine_name"] = "InPalm · 临时协助", ["port"] = "48989", ["channels"] = "1",
             ["file_apps"] = apps, ["file_state"] = Path.Combine(DirectoryPath, "state.json"),
             ["credentials_file"] = Path.Combine(DirectoryPath, "state.json"), ["cert"] = certPath, ["pkey"] = keyPath,
             ["log_path"] = Path.Combine(DirectoryPath, "media.log"), ["upnp"] = "disabled",

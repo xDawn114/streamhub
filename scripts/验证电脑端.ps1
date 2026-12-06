@@ -80,7 +80,7 @@ $exerciseStarted = $false
 $testError = $null
 try {
     $service = Get-Service StreamHubHost
-    if ($service.Status -ne 'Running') { throw '我控制后台没有运行。' }
+    if ($service.Status -ne 'Running') { throw 'InPalm后台没有运行。' }
     $initial = (Invoke-HostRequest @{command='status'}).status
     if ($initial.version -ne $expectedVersion.Name) { throw "后台版本与版本源不一致：$($initial.version) / $($expectedVersion.Name)。" }
     if ($initial.remote.port -ne 48989 -or $initial.tablet.port -ne 49089) { throw '串流端口配置不一致。' }

@@ -47,7 +47,7 @@ public final class RtInputToolbar {
 
         default void sendMouseButton(byte button) {}
 
-        default void sendMouseScroll(byte amount) {}
+        default void sendMouseHighResScroll(short amount) {}
 
         void showFullKeyboard();
 
@@ -194,6 +194,7 @@ public final class RtInputToolbar {
     private float viewportScale = 1f;
     private final SharedPreferences positionPrefs;
     private final HubToolbarPosition position;
+    private final HubFloatingMouse floatingMouse;
 
     public RtInputToolbar(Activity activity, FrameLayout parent, Callbacks callbacks) {
         this.activity = activity;
@@ -204,6 +205,7 @@ public final class RtInputToolbar {
         HubStreamFrost.register(activity, frostSource);
         positionPrefs = activity.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE);
         position = new HubToolbarPosition(activity, positionPrefs, this::refreshLayout);
+        floatingMouse = new HubFloatingMouse(activity, parent, this, callbacks, positionPrefs);
 
         panel = column();
         HubStreamUi.keepColors(panel);
@@ -765,7 +767,15 @@ public final class RtInputToolbar {
                     footer.disconnect.setVisibility(View.GONE);
                     clearModifiers();
                     wakeEntry();
+                    refreshLayout();
                 });
+    }
+
+    boolean floatingMouseEnabled() { return floatingMouse.enabled(); }
+
+    void setFloatingMouseEnabled(boolean enabled) {
+        floatingMouse.setEnabled(enabled);
+        if (enabled) collapse();
     }
 
     /** True means the Back action closed local controls and should not leave the stream. */
@@ -1000,16 +1010,20 @@ public final class RtInputToolbar {
                         safe);
         place(viewportControls, viewportBounds);
         place(panel, menu);
+        floatingMouse.layout(safe, callbacks.remoteDesktop() && !pictureInPicture && !adjustingViewport &&
+                panel.getVisibility() != View.VISIBLE);
     }
 
     public void setPictureInPicture(boolean active) {
         pictureInPicture = active;
+        if (active) floatingMouse.hide();
         if (active) collapse();
         else if (panel.getVisibility() != View.VISIBLE && !adjustingViewport)
             entry.setVisibility(View.VISIBLE);
         syncViewportVisibility();
         if (!active && panel.getVisibility() == View.VISIBLE)
             footer.disconnect.setVisibility(View.VISIBLE);
+        refreshLayout();
     }
 
     private Context dialogContext() {
@@ -1236,6 +1250,7 @@ public final class RtInputToolbar {
     public void dispose() {
         entry.removeCallbacks(fadeEntry);
         disposed = true;
+        floatingMouse.dispose();
         navigation.closeSubpage(false);
         HubStreamFrost.unregister(activity);
         panelGlass.clearSample();

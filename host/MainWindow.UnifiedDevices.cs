@@ -66,7 +66,8 @@ public partial class MainWindow
             (live ? (assistance ? _status!.Assistance!.Name : _status!.Controller?.Name ?? "已连接设备") + " 正在连接" : "当前无设备连接");
         if (_status is null) HomeSummaryText.Text = "后台服务未连接，暂时无法确认被控状态";
         AppMotion.SetRevealed(HomePrivacyText, _status?.PrivacyScreenActive == true);
-        HomePrivacyText.Text = "隐私屏正在生效 · Ctrl+Alt+F12 可恢复本机画面";
+        HomePrivacyText.Text = _status?.PrivacyScreenActive == true
+            ? _status.PrivacyScreenMessage + " · Ctrl+Alt+F12 可恢复本机画面" : "";
         DeviceStateLabel.Text = _status is null ? "状态未知" : state;
         PauseConnectionsButton.Content = _status?.ConnectionsPaused == true ? "恢复接受连接"
             : live || ending ? "断开并暂停连接" : "暂停接受连接";

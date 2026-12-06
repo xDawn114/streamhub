@@ -20,7 +20,7 @@ byte[]? assembly = null;
 for (int i=0;i<count;i++)
 {
     long offset=reader.ReadInt64(), size=reader.ReadInt64(), compressed=reader.ReadInt64(); byte type=reader.ReadByte(); string name=reader.ReadString();
-    if (type!=1 || name!="串流中心安装.dll") continue;
+    if (type!=1 || name is not ("InPalm.Setup.dll" or "串流中心安装.dll")) continue;
     if (size<1 || size>1024L*1024*1024 || offset<0 || offset+(compressed>0?compressed:size)>bytes.LongLength) throw new InvalidDataException("Invalid entry bounds.");
     using var data=new MemoryStream(bytes,(int)offset,(int)(compressed>0?compressed:size),false);
     if(compressed>0) { using var inflater=new DeflateStream(data,CompressionMode.Decompress); using var target=new MemoryStream(); inflater.CopyTo(target); assembly=target.ToArray(); }

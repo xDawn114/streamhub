@@ -496,7 +496,7 @@ public final class HubSessionCoordinator {
                                 new JSONObject()
                                         .put("mode", mode)
                                         .put("pin", pin)
-                                        .put("name", "我控制 · " + Build.MODEL));
+                                        .put("name", "InPalm · " + Build.MODEL));
                         approvalError = null;
                         break;
                     } catch (Exception e) {

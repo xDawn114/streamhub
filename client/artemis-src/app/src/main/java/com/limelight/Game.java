@@ -1002,13 +1002,13 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 @Override public void hideKeyboard() { hideAllStreamKeyboards(); }
                 @Override public void sendKeys(short[] keys) { Game.this.sendKeys(keys); }
                 @Override public void sendMouseButton(byte button) {
-                    if (connected && conn != null) {
+                    if (connected && conn != null && conn.isInputEnabled()) {
                         conn.sendMouseButtonDown(button);
                         conn.sendMouseButtonUp(button);
                     }
                 }
-                @Override public void sendMouseScroll(byte amount) {
-                    if (connected && conn != null) conn.sendMouseScroll(amount);
+                @Override public void sendMouseHighResScroll(short amount) {
+                    if (connected && conn != null && conn.isInputEnabled()) conn.sendMouseHighResScroll(amount);
                 }
                 @Override public void sendText(String text) {
                     if (connected && conn != null) enqueueCommitText(text);
@@ -1052,7 +1052,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 @Override public void setTrackpadMode(boolean value){
                     releaseHubTouches();
                     android.content.SharedPreferences controls=getSharedPreferences("streamhub_controls",MODE_PRIVATE);
-                    int mode=value?2:controls.getBoolean("touch_compatibility",true)?0:1;
+                    int mode = value ? 2 : HubGamePanelBridge.compatibleTouch(Game.this) ? 0 : 1;
                     controls.edit().putInt("input_mode",mode).apply();applyMouseMode(value?2:mode==1?0:1);
                 }
                 @Override public View warningSettings() { return hubWarnings.inline(Game.this, Game.this::updateHubManagedNetworkWarning); }
@@ -3007,7 +3007,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         hubGestureActive=false;
         if(connected && conn!=null) {
             conn.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL,0,0,0,0,0,0,MoonBridge.LI_ROT_UNKNOWN);
-            for(TouchContext touch:touchContextMap)if(touch!=null)touch.cancelTouch();
+            for (TouchContext touch : touchContextMap) {
+                if (touch != null) touch.cancelTouch();
+                if (touch instanceof AbsoluteTouchContext) ((AbsoluteTouchContext) touch).resetCompatibilityScroll();
+            }
         }
     }
     private View hubTouchModes(Runnable changed) {
@@ -3785,7 +3788,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                             boolean taskbar=hubDesktopInput!=null && hubDesktopInput.taskbar(point[0],point[1]);
                             hubGestureNative=!prefConfig.touchscreenTrackpad && (login ||
                                     prefConfig.enableMultiTouchScreen && !caption && !taskbar &&
-                                    !getSharedPreferences("streamhub_controls",MODE_PRIVATE).getBoolean("touch_compatibility",true));
+                                    !HubGamePanelBridge.compatibleTouch(this));
                             if(hubDesktopInput!=null)hubDesktopInput.traceGesture(login,caption,hubGestureNative);
                         }
                         boolean nativeGesture=hubGestureActive && hubGestureNative;
@@ -3795,6 +3798,18 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                             trySendTouchEvent(view,event);
                             if(event.getActionMasked()==MotionEvent.ACTION_UP && hubDesktopInput!=null && conn.isInputEnabled())hubDesktopInput.touchedLoginField();
                             return true;
+                        }
+                        if (!prefConfig.touchscreenTrackpad && touchContextMap[0] instanceof AbsoluteTouchContext) {
+                            AbsoluteTouchContext absolute = (AbsoluteTouchContext) touchContextMap[0];
+                            int count = event.getPointerCount();
+                            float centerX = count == 2 ? (event.getX(0) + event.getX(1)) * .5f : 0;
+                            float centerY = count == 2 ? (event.getY(0) + event.getY(1)) * .5f : 0;
+                            if (count == 2 && view != streamView) {
+                                float[] position = getNormalizedCoordinates(streamView, centerX, centerY);
+                                centerX = position[0];
+                                centerY = position[1];
+                            }
+                            if (absolute.handleCompatibilityScroll(event.getActionMasked(), count, centerX, centerY)) return true;
                         }
                         return handleTouchInput(event,touchContextMap,view != streamView);
                     }
@@ -4995,7 +5010,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
      */
     private void initMouseMode() {
         if (isHubManagedSession()) {
-            int mode = getSharedPreferences("streamhub_controls", MODE_PRIVATE).getInt("input_mode", 0);
+            int mode = HubGamePanelBridge.inputMode(this);
             applyMouseMode(mode == 1 ? 0 : mode == 2 ? 2 : 1);
             return;
         }

@@ -175,7 +175,7 @@ internal sealed partial class HostRuntime
     private async Task EnsureAssistanceIdleAsync(CancellationToken token)
     {
         if (_connectionsPaused || _maintenance.Active) throw new InvalidOperationException("电脑暂不接受协助请求。");
-        if (_remoteSession.HasLease(DateTimeOffset.UtcNow) || _tabletLeaseId is not null || _remoteBackendRelease.Pending)
+        if (_remoteSession.HasLease(DateTimeOffset.UtcNow) || _tabletLeaseId is not null || _remoteBackendRelease.Pending || PrivacyDisplayBusy())
             throw new InvalidOperationException("请先结束当前远控或副屏会话，再接受协助。");
         foreach (var engine in new[] { _remote, _tablet })
         {

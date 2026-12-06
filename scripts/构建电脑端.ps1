@@ -1,7 +1,8 @@
 #Requires -Version 7.0
+# 公开副本需替换为自己的构建根。
 param(
-    [string]$ReleaseRoot = 'C:\StreamHubDev\release\电脑端验收版',
-    [string]$BuildRoot = 'C:\StreamHubBuild\pc-package',
+    [string]$ReleaseRoot = '<build-root>\release\电脑端验收版',
+    [string]$BuildRoot = '<build-root>\pc-package',
     [string]$SunshineSource = 'C:\Program Files\Sunshine',
     [string]$NetworkSource = 'C:\Program Files\Tailscale',
     [string]$DisplaySource = 'C:\VirtualDisplayDriver',
@@ -112,10 +113,10 @@ function Get-RelativePath([string]$BasePath,[string]$TargetPath) {
 
 if ($SignedOwnedArtifactsRoot) {
     New-Item -ItemType Directory -Path (Join-Path $stage 'service') -Force | Out-Null
-    Copy-Required (Join-Path $SignedOwnedArtifactsRoot '我控制.exe') (Join-Path $stage '我控制.exe')
-    Copy-Required (Join-Path $SignedOwnedArtifactsRoot '串流中心后台.exe') (Join-Path $stage 'service/串流中心后台.exe')
-    Copy-Required (Join-Path $SignedOwnedArtifactsRoot '卸载串流中心.exe') (Join-Path $uninstaller '串流中心安装.exe')
-    & dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$uninstaller\串流中心安装.exe" none
+    Copy-Required (Join-Path $SignedOwnedArtifactsRoot 'InPalm.exe') (Join-Path $stage 'InPalm.exe')
+    Copy-Required (Join-Path $SignedOwnedArtifactsRoot 'InPalm.Service.exe') (Join-Path $stage 'service/InPalm.Service.exe')
+    Copy-Required (Join-Path $SignedOwnedArtifactsRoot 'InPalm.Uninstall.exe') (Join-Path $uninstaller 'InPalm.Setup.exe')
+    & dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$uninstaller\InPalm.Setup.exe" none
     if ($LASTEXITCODE -ne 0) { throw '已签卸载器静态资源校验失败。' }
 } elseif (-not $SkipPublish) {
     Publish-Project "$sourceRoot\host\StreamHub.Host.csproj" $stage
@@ -123,14 +124,14 @@ if ($SignedOwnedArtifactsRoot) {
     $uninstallerObj = Join-Path $packageWork 'obj-uninstaller\'
     $uninstallerBin = Join-Path $packageWork 'bin-uninstaller\'
     Publish-Project "$sourceRoot\installer\StreamHub.Installer.csproj" $uninstaller @('-t:Rebuild','-p:PayloadMode=Uninstaller','-p:PayloadArchive=',"-p:BaseIntermediateOutputPath=$uninstallerObj","-p:MSBuildProjectExtensionsPath=$uninstallerObj","-p:BaseOutputPath=$uninstallerBin")
-    & dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$uninstaller\串流中心安装.exe" none
+    & dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$uninstaller\InPalm.Setup.exe" none
     if ($LASTEXITCODE -ne 0) { throw '卸载器静态资源校验失败，停止打包。' }
-    if ((Get-Item -LiteralPath "$uninstaller\串流中心安装.exe").Length -gt 100MB) { throw '卸载器体积异常，停止打包以避免嵌套安装包。' }
+    if ((Get-Item -LiteralPath "$uninstaller\InPalm.Setup.exe").Length -gt 100MB) { throw '卸载器体积异常，停止打包以避免嵌套安装包。' }
 } else {
     throw '为避免打包旧程序，验收版要求重新发布，不能使用 SkipPublish。'
 }
-Copy-Required "$uninstaller\串流中心安装.exe" "$stage\卸载串流中心.exe"
-Sign-Owned @("$stage\我控制.exe", "$stage\service\串流中心后台.exe", "$stage\卸载串流中心.exe")
+Copy-Required "$uninstaller\InPalm.Setup.exe" "$stage\InPalm.Uninstall.exe"
+Sign-Owned @("$stage\InPalm.exe", "$stage\service\InPalm.Service.exe", "$stage\InPalm.Uninstall.exe")
 
 $streaming = Join-Path $stage 'components\streaming'
 $remoteEngine = Join-Path $streaming 'remote'
@@ -189,10 +190,10 @@ Copy-Required (Join-Path $nativeRoot 'README.md') "$licenses\Sunshine-StreamHub-
 
 $sourceExport = Join-Path $packageWork 'source-export'
 & (Join-Path $PSScriptRoot 'Export-ProductSource.ps1') -SourceRoot $sourceRoot -OutputRoot $sourceExport -Scope Windows | Out-Null
-Copy-Required (Join-Path $sourceExport 'product-source.zip') "$licenses\我控制-电脑端源码.zip"
-Copy-Required (Join-Path $sourceExport 'product-source.zip') "$ReleaseRoot\我控制-电脑端源码.zip"
+Copy-Required (Join-Path $sourceExport 'product-source.zip') "$licenses\InPalm-Windows-Source.zip"
+Copy-Required (Join-Path $sourceExport 'product-source.zip') "$ReleaseRoot\InPalm-Windows-Source.zip"
 Copy-Required (Join-Path $sourceRoot 'common/Packaging/SharpCompress-LICENSE.txt') $licenses
-$sourceDescription = '本目录内“我控制-电脑端源码.zip”是本次 PC 程序及打包器的构建源码。'
+$sourceDescription = '本目录内“InPalm-Windows-Source.zip”是本次 PC 程序及打包器的构建源码。'
 if ($SourceDelivery -eq 'Companion') {
     & (Join-Path $PSScriptRoot 'Export-SourceCompanion.ps1') -Stage $stage -ReleaseRoot $ReleaseRoot `
         -Version $productVersion.Name -DownloadPageUrl $SourceDownloadPage | Out-Null
@@ -200,7 +201,7 @@ if ($SourceDelivery -eq 'Companion') {
 }
 
 @"
-我控制 $($productVersion.Name) 电脑端验收版 · 组件来源
+InPalm $($productVersion.Name) 电脑端验收版 · 组件来源
 
 Sunshine 2026.914.233613，GPL-3.0，提交 63d35f702ee9e362e43263742981836ec0710384。
   https://github.com/LizardByte/Sunshine/tree/63d35f702ee9e362e43263742981836ec0710384
@@ -226,7 +227,7 @@ $sourceDescription
 在 Windows 安装 .NET 8 SDK 后用 PowerShell 7 运行 scripts/构建电脑端.ps1 可重新构建；
 脚本默认从开发机已安装的固定版本组件取得二进制，最终安装包运行不依赖这些外部目录。
 默认程序目录 C:\Program Files\StreamHub，数据目录 C:\ProgramData\StreamHub；
-原生串流引擎要求英文物理路径，产品名称、程序文件和界面保持中文。
+原生串流引擎要求英文物理路径。程序文件使用 InPalm 命名，界面保留中文。
 每个实际分发文件的 SHA256 见安装根目录“组件清单.json”。
 "@ | Set-Content -LiteralPath "$licenses\组件来源说明.txt" -Encoding utf8
 Copy-Required "$licenses\组件来源说明.txt" "$stage\许可与来源.txt"
@@ -240,7 +241,7 @@ $entries = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
     [ordered]@{ path=(Get-RelativePath $stage $_.FullName); size=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
 })
 $manifest = [ordered]@{
-    product='我控制'; version=$productVersion.Name; versionCode=$productVersion.Code; releaseChannel=$productVersion.Channel; architecture='win-x64'; createdUtc=[DateTimeOffset]::UtcNow.ToString('O')
+    product='InPalm'; version=$productVersion.Name; versionCode=$productVersion.Code; releaseChannel=$productVersion.Channel; architecture='win-x64'; createdUtc=[DateTimeOffset]::UtcNow.ToString('O')
     streamingLayout='isolated-v2'
     streamEngines=@(
         @{profile='remote';executable='components\streaming\remote\sunshine.exe';port=48989},
@@ -261,19 +262,19 @@ if ($LASTEXITCODE -ne 0) { throw '安装载荷去重打包失败。' }
 $installerObj = Join-Path $packageWork 'obj-installer\'
 $installerBin = Join-Path $packageWork 'bin-installer\'
 Publish-Project "$sourceRoot\installer\StreamHub.Installer.csproj" $installerOutput @('-t:Rebuild','-p:PayloadMode=Installer',"-p:PayloadArchive=$archive","-p:BaseIntermediateOutputPath=$installerObj","-p:MSBuildProjectExtensionsPath=$installerObj","-p:BaseOutputPath=$installerBin")
-& dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$installerOutput\串流中心安装.exe" payload
+& dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$installerOutput\InPalm.Setup.exe" payload
 if ($LASTEXITCODE -ne 0) { throw '安装包静态资源校验失败。' }
-Copy-Required "$installerOutput\串流中心安装.exe" "$ReleaseRoot\我控制-电脑端安装.exe"
-Sign-Owned @("$ReleaseRoot\我控制-电脑端安装.exe")
-@("$stage\我控制.exe", "$stage\service\串流中心后台.exe", "$stage\卸载串流中心.exe", "$ReleaseRoot\我控制-电脑端安装.exe") | ForEach-Object {
+Copy-Required "$installerOutput\InPalm.Setup.exe" "$ReleaseRoot\InPalm-Windows-Setup.exe"
+Sign-Owned @("$ReleaseRoot\InPalm-Windows-Setup.exe")
+@("$stage\InPalm.exe", "$stage\service\InPalm.Service.exe", "$stage\InPalm.Uninstall.exe", "$ReleaseRoot\InPalm-Windows-Setup.exe") | ForEach-Object {
     $signature = Get-AuthenticodeSignature -LiteralPath $_
     [ordered]@{ file=[IO.Path]::GetFileName($_); status=$signature.Status.ToString(); publisher=if($signature.SignerCertificate){$signature.SignerCertificate.Subject}else{$null} }
 } | ConvertTo-Json | Set-Content -LiteralPath "$ReleaseRoot\Windows签名状态.json" -Encoding utf8
 Copy-Required "$stage\组件清单.json" "$ReleaseRoot\组件清单.json"
-[ordered]@{ installer="$ReleaseRoot\我控制-电脑端安装.exe"; payload=$stage; archive=$archive; compression=$PayloadCompression; sourceDelivery=$SourceDelivery; version=$productVersion.Name; versionCode=$productVersion.Code; releaseChannel=$productVersion.Channel; installerSigningPending=[bool]$DeferInstallerSigning; sha256=(Get-FileHash -LiteralPath "$ReleaseRoot\我控制-电脑端安装.exe" -Algorithm SHA256).Hash } |
+[ordered]@{ installer="$ReleaseRoot\InPalm-Windows-Setup.exe"; payload=$stage; archive=$archive; compression=$PayloadCompression; sourceDelivery=$SourceDelivery; version=$productVersion.Name; versionCode=$productVersion.Code; releaseChannel=$productVersion.Channel; installerSigningPending=[bool]$DeferInstallerSigning; sha256=(Get-FileHash -LiteralPath "$ReleaseRoot\InPalm-Windows-Setup.exe" -Algorithm SHA256).Hash } |
     ConvertTo-Json | Set-Content -LiteralPath "$ReleaseRoot\构建结果.json" -Encoding utf8
 $buildSucceeded = $true
-Write-Output "已生成：$ReleaseRoot\我控制-电脑端安装.exe"
+Write-Output "已生成：$ReleaseRoot\InPalm-Windows-Setup.exe"
 } finally {
     $workspaceLease.Dispose()
     $cleanup = [pscustomobject]@{ status = 'retained'; removedBytes = 0; removedFiles = 0 }

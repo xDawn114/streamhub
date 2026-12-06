@@ -36,7 +36,7 @@ internal static class RollbackTransaction
     private static void Owned(string root)
     {
         using var json=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,".streamhub-install.json")));
-        if(json.RootElement.GetProperty("productId").GetString()!="StreamHub.PC.0b1e5f94")throw new IOException("恢复源或目标不属于我控制。");
+        if(json.RootElement.GetProperty("productId").GetString()!="StreamHub.PC.0b1e5f94")throw new IOException("恢复源或目标不属于InPalm。");
     }
     private static void Copy(string source,string destination)
     {

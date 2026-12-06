@@ -1,4 +1,4 @@
-# 我控制 / InPalm
+# InPalm
 
 > **Control stays in your palm.**
 
@@ -126,6 +126,8 @@ InPalm turns your Android tablet or phone into a low-latency Windows remote desk
 
 ## 工程结构
 
+维护仓的 `dev_feature/streamhub` 是完整产品源码根目录。Windows UI 与 Android 资源已归并，构建和源码导出不再从 `dev_ui` 或旧候选包叠加文件。旧审阅记录中的路径仅用于追溯。
+
 | 目录 | 职责说明 |
 | --- | --- |
 | `host/` | Windows WPF 桌面控制界面、极光光学渲染、托盘与设备交互入口，参见 [host 说明](host/README.md) |
@@ -171,6 +173,7 @@ cd client/artemis-src
 当前源码基线为内部候选版本 **`0.8.48 / 190`**（Android 构建版本信息位于 `client/artemis-src/version.properties`），以下平台限制与待办事项持续推进中：
 
 - **平台与网络覆盖**：现阶段仅维护 **Windows 10/11（被控端）** 与 **Android（控制端）**，暂无 iOS、macOS、Linux 或 Web 端版本；跨网直连及中继传输速率受限于自建通道及两端实际网络状况，局域网自动广播在开启 Wi-Fi AP 隔离时需手动填 IP 绑定。
+- **后续评估**：国内异地连接内核替代方案、Headscale 自建部署和商业订阅方案不在本轮交付范围内。
 - **Windows 代码签名与在线更新**：Windows 安装包目前尚未配备可信 Authenticode 代码签名（SignPath 接入材料已随仓库准备，详见 [CODE_SIGNING.md](CODE_SIGNING.md)），应用内自动更新与下载校验流程在签名就绪前保持关闭。
 - **远程协助入口收口**：`远程协助` 相关底层源码仍在仓内保留，但正式用户界面入口与构建检验保持隐藏与隔离，暂不作为对外交付特性。
 - **持续优化方向**：进一步压缩端到端冷连接首帧等待时间（验收口径见 [首帧验收规则](docs/首帧验收规则.md)），完善外接显示器热插拔及 Windows 多账户切换下的隐私屏接管体验，适配更多 Android 设备的外接键盘系统组合键行为。

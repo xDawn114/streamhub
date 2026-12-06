@@ -9,6 +9,7 @@ public partial class MainWindow
 {
     private Wpf.StackPanel? _hostPolicyPanel;
     private Wpf.CheckBox? _hostPolicyLock, _hostPolicyLogin, _hostPolicySubmit;
+    private Wpf.TextBlock? _hostPolicyCredentialStatus;
     private Wpf.PasswordBox? _hostPolicyPassword;
     private Wpf.TextBox? _visibleHostPassword;
     private HostPolicySnapshot? _hostPolicySnapshot;
@@ -25,29 +26,38 @@ public partial class MainWindow
     {
         if (_hostPolicyPanel is not null) return _hostPolicyPanel;
         var panel = _hostPolicyPanel = new Wpf.StackPanel();
-        Wpf.CheckBox Choice(string text, string description, string icon)
+        Wpf.CheckBox Choice(string text, string description, string icon, Func<bool, RuntimeRequest> change)
         {
             var choice = new Wpf.CheckBox { MinHeight = 40 };
             System.Windows.Automation.AutomationProperties.SetName(choice, text);
             System.Windows.Automation.AutomationProperties.SetHelpText(choice, description);
-            choice.Click += async (_, _) => { if (!_renderingHostPolicy && !_savingHostPolicy) await SaveHostPolicySettingsAsync(); };
+            choice.Click += async (_, _) =>
+            {
+                if (!_renderingHostPolicy && !_savingHostPolicy)
+                    await SaveHostPolicySettingsAsync(change(choice.IsChecked == true));
+            };
             panel.Children.Add(new SettingRow { Header = text, Tag = icon, Content = choice }); return choice;
         }
 
-        _hostPolicyLock = Choice("退出远控后锁屏", "主动退出时锁定；旋转和内部重连不触发", "\uE72E");
+        _hostPolicyLock = Choice("退出远控后锁屏", "主动退出时锁定；旋转和内部重连不触发", "\uE72E",
+            value => new("host-policy-save", LockOnExit: value));
 
-        _hostPolicyLogin = Choice("连接后自动填写密码", "仅使用本机加密保存的 Windows 密码", "\uE8D7");
-        _hostPolicySubmit = Choice("填写后自动确认登录", "自动按 Enter 提交；仅限受信任设备", "\uE73E");
-        panel.Children.Add(new Wpf.TextBlock { Text = "Windows 密码", Margin = new Thickness(0, 12, 0, 4) });
-        const string passwordHelp = "输入当前授权用户的 Windows 密码，不支持 PIN。留空保留原密码，密码在本机加密保存。";
+        _hostPolicyLogin = Choice("连接后自动填写凭据", "仅使用本机加密保存的 Windows 密码或 PIN", "\uE8D7",
+            value => new("host-policy-save", AutomaticLoginEnabled: value));
+        _hostPolicySubmit = Choice("填写后自动确认登录", "自动按 Enter 提交；仅限受信任设备", "\uE73E",
+            value => new("host-policy-save", LoginSubmit: value));
+        panel.Children.Add(new Wpf.TextBlock { Text = "Windows 密码或 PIN", Margin = new Thickness(0, 12, 0, 4) });
+        _hostPolicyCredentialStatus = new Wpf.TextBlock { Text = "正在读取凭据状态…", TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(_hostPolicyCredentialStatus);
+        const string passwordHelp = "请填写与 Windows 锁屏当前选中的登录方式一致的密码或 PIN。只在本机加密保存。";
         _hostPolicyPassword = new Wpf.PasswordBox { MaxLength = 256, MinHeight = 40, Width = 320, HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
             Margin = new Thickness(0, 4, 0, 12) };
-        System.Windows.Automation.AutomationProperties.SetName(_hostPolicyPassword, "在电脑本机设置 Windows 密码");
+        System.Windows.Automation.AutomationProperties.SetName(_hostPolicyPassword, "在电脑本机设置 Windows 密码或 PIN");
         System.Windows.Automation.AutomationProperties.SetHelpText(_hostPolicyPassword, passwordHelp);
         var password = new Wpf.Grid { Width = 320, HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
         password.Children.Add(_hostPolicyPassword);
         _visibleHostPassword = new Wpf.TextBox { MaxLength = 256, MinHeight = 40, Margin = _hostPolicyPassword.Margin, Visibility = Visibility.Collapsed };
-        System.Windows.Automation.AutomationProperties.SetName(_visibleHostPassword, "新 Windows 密码，当前显示明文");
+        System.Windows.Automation.AutomationProperties.SetName(_visibleHostPassword, "新 Windows 密码或 PIN，当前显示明文");
         System.Windows.Automation.AutomationProperties.SetHelpText(_visibleHostPassword, passwordHelp);
         password.Children.Add(_visibleHostPassword); panel.Children.Add(password);
         var reveal = new Wpf.CheckBox { Content = "显示本次输入的密码", MinHeight = 36 };
@@ -77,8 +87,13 @@ public partial class MainWindow
         {
             _hostPolicyLock!.IsChecked = policy.LockOnExit;
             _hostPolicyLogin!.IsChecked = policy.AutomaticLoginEnabled;
-            _hostPolicySubmit!.IsChecked = policy.AutomaticLoginSubmit;
-            _hostPolicyLogin.IsEnabled = _hostPolicySubmit.IsEnabled = _hostPolicyPassword!.IsEnabled = policy.AutomaticLoginAvailable;
+            _hostPolicySubmit!.IsChecked = policy.AutomaticLoginEnabled && policy.AutomaticLoginSubmit;
+            _hostPolicyCredentialStatus!.Text = !policy.AutomaticLoginAvailable ? "需要已安装的 Windows 后台服务。" :
+                !policy.PasswordConfigured ? "未保存凭据。请先在这台电脑保存密码或 PIN，再开启自动填写。" :
+                policy.AutomaticLoginEnabled ? "本机已保存凭据，自动填写已开启。" : "本机已保存凭据，自动填写未开启。";
+            _hostPolicyPassword!.IsEnabled = policy.AutomaticLoginAvailable;
+            _hostPolicyLogin.IsEnabled = policy.AutomaticLoginAvailable && policy.PasswordConfigured;
+            _hostPolicySubmit.IsEnabled = _hostPolicyLogin.IsEnabled && policy.AutomaticLoginEnabled;
             if (_visibleHostPassword is not null) _visibleHostPassword.IsEnabled = policy.AutomaticLoginAvailable;
         }
         finally { _renderingHostPolicy = false; }
@@ -117,14 +132,12 @@ public partial class MainWindow
         finally { _savingHostPolicy = false; if (_hostPolicyPanel is not null) _hostPolicyPanel.IsEnabled = true; if (_hostPolicySnapshot is {} confirmed) RefreshHostPolicySettings(confirmed); await ReadHostPolicySettingsAsync(); }
     }
 
-    private async Task SaveHostPolicySettingsAsync()
+    private async Task SaveHostPolicySettingsAsync(RuntimeRequest request)
     {
-        if (_hostPolicyLogin?.IsChecked == true && _hostPolicySnapshot?.AutomaticLoginEnabled != true &&
-            System.Windows.MessageBox.Show(this, "允许已绑定的控制端在连接锁屏时，使用这台电脑保存的密码自动填写 Windows 密码框？请仅授权你信任的设备。",
+        if (request.AutomaticLoginEnabled == true && _hostPolicySnapshot?.AutomaticLoginEnabled != true &&
+            System.Windows.MessageBox.Show(this, "允许已授权远控的设备在连接锁屏时，使用这台电脑保存的密码或 PIN 自动填写 Windows 登录框？请仅授权你信任的设备。",
                 "开启自动填写？", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { RefreshHostPolicySettings(_hostPolicySnapshot); return; }
-        await SendHostPolicySettingsAsync(new("host-policy-save", PrivacyEnabled: null,
-            LockOnExit: _hostPolicyLock?.IsChecked, AutomaticLoginEnabled: _hostPolicyLogin?.IsChecked,
-            LoginSubmit: _hostPolicySubmit?.IsChecked));
+        await SendHostPolicySettingsAsync(request);
     }
 
     private async Task SaveHostPasswordAsync()
@@ -139,7 +152,7 @@ public partial class MainWindow
     private async Task ClearHostPasswordAsync()
     {
         _hostPolicyPassword?.Clear(); _visibleHostPassword?.Clear();
-        if (System.Windows.MessageBox.Show(this, "删除这台电脑保存的 Windows 密码，并关闭自动填写？",
+        if (System.Windows.MessageBox.Show(this, "删除这台电脑保存的 Windows 密码或 PIN，并关闭自动填写？",
             "删除保存的密码", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         await SendHostPolicySettingsAsync(new("host-policy-password-clear"));
     }

@@ -52,7 +52,14 @@ internal static class SessionLauncher
     public static uint ActiveSession => WTSGetActiveConsoleSessionId();
 
     public static OwnedProcess Start(string executable, IEnumerable<string> arguments, string workingDirectory, bool interactive,
-        string? ownerSid = null, bool showWithoutActivation = false)
+        string? ownerSid = null, bool showWithoutActivation = false) =>
+        StartCore(executable, arguments, workingDirectory, interactive, ownerSid, showWithoutActivation, recoverDisplay: false);
+
+    internal static OwnedProcess StartDisplayRecovery(string executable, string workingDirectory, string[] identity) =>
+        StartCore(executable, ["--privacy-display", .. identity], workingDirectory, false, null, false, recoverDisplay: true);
+
+    private static OwnedProcess StartCore(string executable, IEnumerable<string> arguments, string workingDirectory, bool interactive,
+        string? ownerSid, bool showWithoutActivation, bool recoverDisplay)
     {
         if (interactive)
         {
@@ -87,11 +94,15 @@ internal static class SessionLauncher
             if (!DuplicateTokenEx(ownToken, TOKEN_ALL_ACCESS, IntPtr.Zero, 2, 1, out primaryToken)) ThrowWin32();
             if (ownerSid is null && !SetTokenInformation(primaryToken, 12, ref session, sizeof(uint))) ThrowWin32();
             if (!CreateEnvironmentBlock(out environment, primaryToken, false)) ThrowWin32();
-            job = CreateJobObject(IntPtr.Zero, null);
-            if (job == IntPtr.Zero) ThrowWin32();
-            var limits = new JobObjectExtendedLimitInformation();
-            limits.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>())) ThrowWin32();
+            // Only the display recovery helper must survive the service's death.
+            if (!recoverDisplay)
+            {
+                job = CreateJobObject(IntPtr.Zero, null);
+                if (job == IntPtr.Zero) ThrowWin32();
+                var limits = new JobObjectExtendedLimitInformation();
+                limits.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>())) ThrowWin32();
+            }
             // A private hidden console makes Ctrl+C graceful shutdown possible without
             // broadcasting to the service or another independently managed backend.
             var startup = new StartupInfo
@@ -102,7 +113,7 @@ internal static class SessionLauncher
             var commandLine = new StringBuilder(Quote(executable) + " " + string.Join(" ", arguments.Select(Quote)));
             if (!CreateProcessAsUser(primaryToken, executable, commandLine, IntPtr.Zero, IntPtr.Zero, false,
                 CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_CONSOLE, environment, workingDirectory, ref startup, out info)) ThrowWin32();
-            if (!AssignProcessToJobObject(job, info.hProcess)) ThrowWin32();
+            if (job != IntPtr.Zero && !AssignProcessToJobObject(job, info.hProcess)) ThrowWin32();
             // Hold the original process handle until disposal so a fast exit
             // cannot lose its status before the supervisor observes it.
             var process = Process.GetProcessById((int)info.dwProcessId);

@@ -90,7 +90,7 @@ internal sealed class SystemAwakeRequest(SafeFileHandle handle) : IDisposable
     internal static bool OnAcPower() => GetSystemPowerStatus(out var status) && status.AcLineStatus == 1;
     internal static IDisposable? TryCreate()
     {
-        var reason = Marshal.StringToHGlobalUni("我控制 | InPalm：保持远程连接可用");
+        var reason = Marshal.StringToHGlobalUni("InPalm：保持远程连接可用");
         try
         {
             var context = new ReasonContext { Flags = SimpleString, Reason = new ReasonUnion { Simple = reason } };

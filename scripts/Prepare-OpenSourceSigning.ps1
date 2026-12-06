@@ -33,7 +33,7 @@ $missing.Add('由公开源码产生的可信 CI 构建及每次发布人工签�
 $missing.Add('逐项确认第三方开源许可；修改版 Sunshine 的 fork、分支与签名范围须符合 Foundation 条件')
 $missing.Add('SignPath Foundation 申请受理、资格审核及项目/策略配置')
 $missing.Add('实际发布者证书 SHA256 白名单与真实签名结果')
-$owned=@('我控制.exe','串流中心后台.exe','卸载串流中心.exe','我控制-电脑端安装.exe')
+$owned=@('InPalm.exe','InPalm.Service.exe','InPalm.Uninstall.exe','InPalm-Windows-Setup.exe')
 $materials=@('scripts/Sign-WindowsArtifacts.ps1','scripts/Invoke-WindowsSigningProvider.ps1',
     'scripts/构建电脑端.ps1','native/Sunshine.build.json','docs/开源签名落地方案.md')
 $hashes=@(foreach($relative in $materials){$path=Join-Path $source $relative;if(Test-Path -LiteralPath $path){
@@ -58,7 +58,7 @@ $emailText=if($MaintainerEmail){$MaintainerEmail}else{'Pending: real contact ema
 @"
 # SignPath Foundation application draft — NOT SUBMITTED
 
-Project: 我控制 / StreamHub
+Project: InPalm / StreamHub
 Repository: $repoText
 Maintainer: $nameText
 Contact: $emailText

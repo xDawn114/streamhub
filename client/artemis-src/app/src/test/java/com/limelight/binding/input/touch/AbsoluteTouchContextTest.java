@@ -1,6 +1,7 @@
 package com.limelight.binding.input.touch;
 
 import android.os.Looper;
+import android.view.MotionEvent;
 import android.view.View;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.MouseButtonPacket;
@@ -14,6 +15,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
 import static org.mockito.Mockito.*;
+import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
@@ -98,5 +100,33 @@ public class AbsoluteTouchContextTest {
         second.touchMoveEvent(550, 470, 1100);
         verify(connection).sendMouseHighResScroll((short)-90);
         verify(connection, never()).sendMouseButtonDown(anyByte());
+    }
+
+    @Test public void managedWheelTargetsCenterAndConsumesEitherLiftOrder() {
+        for (int lifted : new int[] { 0, 1 }) {
+            clearInvocations(connection);
+            touch.touchDownEvent(500, 500, 1000, true);
+            assertTrue(touch.handleCompatibilityScroll(MotionEvent.ACTION_POINTER_DOWN, 2, 600, 500));
+            assertTrue(touch.handleCompatibilityScroll(MotionEvent.ACTION_MOVE, 2, 605, 480));
+            InOrder order = inOrder(connection);
+            order.verify(connection).sendMousePosition((short) 605, (short) 480, (short) 1920, (short) 1080);
+            order.verify(connection).sendMouseHighResScroll((short) -120);
+            assertTrue(touch.handleCompatibilityScroll(MotionEvent.ACTION_POINTER_UP, 2, lifted, 480));
+            assertTrue(touch.handleCompatibilityScroll(MotionEvent.ACTION_MOVE, 1, 0, 430));
+            assertTrue(touch.handleCompatibilityScroll(MotionEvent.ACTION_UP, 1, 0, 430));
+            assertFalse(touch.handleCompatibilityScroll(MotionEvent.ACTION_DOWN, 1, 0, 430));
+            verify(connection, never()).sendMouseButtonDown(anyByte());
+            verify(connection, times(1)).sendMouseHighResScroll(anyShort());
+        }
+    }
+
+    @Test public void highResolutionWheelAccumulatesAndResetsFractionalInput() {
+        var wheel = new HighResolutionWheel();
+        assertEquals(0, wheel.advance(.4f));
+        assertEquals(0, wheel.advance(.4f));
+        assertEquals(1, wheel.advance(.4f));
+        wheel.reset();
+        assertEquals(0, wheel.advance(-.8f));
+        assertEquals(-1, wheel.advance(-.3f));
     }
 }

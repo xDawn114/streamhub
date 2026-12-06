@@ -464,7 +464,7 @@ public final class HubUpdates {
         }
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
             running.set(false);
-            state("请在系统中允许“我控制”安装更新，然后返回这里再次点“安装更新”。");
+            state("请在系统中允许“InPalm”安装更新，然后返回这里再次点“安装更新”。");
             activity.startActivity(
                     new Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -622,7 +622,7 @@ public final class HubUpdates {
                     7406,
                     new Notification.Builder(context, "streamhub-updates")
                             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                            .setContentTitle("我控制有新版本 " + manifest.version)
+                            .setContentTitle("InPalm有新版本 " + manifest.version)
                             .setContentText("打开设置 → 版本与更新查看")
                             .setAutoCancel(true)
                             .setContentIntent(open)

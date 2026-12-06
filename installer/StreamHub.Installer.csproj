@@ -5,10 +5,10 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>串流中心安装</AssemblyName>
+    <AssemblyName>InPalm.Setup</AssemblyName>
     <RootNamespace>StreamHub.Installer</RootNamespace>
-    <Product>我控制</Product>
-    <Company>我控制</Company>
+    <Product>InPalm</Product>
+    <Company>InPalm</Company>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PayloadMode Condition="'$(PayloadMode)' == ''">Uninstaller</PayloadMode>

@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($FixtureRoot)
 if(Test-Path -LiteralPath $root){throw 'Use a new isolated fixture directory'}
 $script=Join-Path $PSScriptRoot '../../scripts/Test-ReleaseCatalog.ps1'
-$required=@('windows/我控制-电脑端安装.exe','windows/我控制-电脑端源码.zip','android/我控制-安卓端.apk','android/我控制-安卓端源码.zip','source-review/product-source.zip')
+$required=@('windows/InPalm-Windows-Setup.exe','windows/InPalm-Windows-Source.zip','android/InPalm-Android.apk','android/InPalm-Android-Source.zip','source-review/product-source.zip')
 $revision='0123456789abcdef0123456789abcdef01234567'
 $checks=0
 function Fixture([string]$Name,[switch]$Legacy) {

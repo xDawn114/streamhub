@@ -3,8 +3,8 @@
 The Android deliverable is one APK based on the GPL-3.0 Artemis/Moonlight
 codebase. It keeps one host list and one pairing flow, then selects a profile:
 
-- `Remote desktop`: host `xDawn`, app `Desktop`.
-- `Second screen`: host `XDawn-Tablet`, app `Tablet Second Screen`.
+- `Remote desktop`: host `<host-a>`, app `Desktop`.
+- `Second screen`: host `<host-b>`, app `Tablet Second Screen`.
 
 The first StreamHub mode layer is implemented in `PcView`/`AppView`: tapping a
 paired computer asks for the mode, labels the selected mode, and automatically

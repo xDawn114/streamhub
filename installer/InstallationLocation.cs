@@ -49,10 +49,10 @@ internal sealed record InstallationLocation(string? Root, string? Error, bool In
     {
         if (Error is not null) throw new IOException(Error);
         if (Root is not null && !Same(root, Root))
-            throw new IOException("我控制已安装在：" + Root + "\r\n请使用原位置更新或修复。");
+            throw new IOException("InPalm已安装在：" + Root + "\r\n请使用原位置更新或修复。");
         if (File.Exists(Path.Combine(root, Marker)))
         {
-            if (!HasProductMarker(root)) throw new IOException("此文件夹不属于我控制：" + root);
+            if (!HasProductMarker(root)) throw new IOException("此文件夹不属于InPalm：" + root);
         }
         else if (File.Exists(root) || (Root is null && Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any()))
             throw new IOException("此文件夹不是空文件夹：" + root + "\r\n请选择空文件夹安装。");
@@ -94,7 +94,7 @@ internal sealed record InstallationLocation(string? Root, string? Error, bool In
             var args = Enumerable.Range(0, count).Select(i =>
                 Marshal.PtrToStringUni(Marshal.ReadIntPtr(arguments, i * IntPtr.Size)) ?? "").ToArray();
             if (args.Length == 0 || Normalize(args[0]) is not { } executable ||
-                !string.Equals(Path.GetFileName(executable), "串流中心后台.exe", StringComparison.OrdinalIgnoreCase)) return null;
+                !new[] { "InPalm.Service.exe", "串流中心后台.exe" }.Contains(Path.GetFileName(executable), StringComparer.OrdinalIgnoreCase)) return null;
             var directory = Path.GetDirectoryName(executable);
             if (!string.Equals(Path.GetFileName(directory), "service", StringComparison.OrdinalIgnoreCase)) return null;
             var root = Path.GetDirectoryName(directory);

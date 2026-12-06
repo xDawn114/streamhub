@@ -6,17 +6,17 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>我控制</AssemblyName>
-    <Product>我控制 · InPalm</Product>
-    <Title>我控制 · InPalm</Title>
-    <Description>我控制 / InPalm — Control stays in your palm. (Windows 远程控制与扩展屏)</Description>
-    <ApplicationIcon>Assets\我控制.ico</ApplicationIcon>
-    <Company>我控制</Company>
+    <AssemblyName>InPalm</AssemblyName>
+    <Product>InPalm</Product>
+    <Title>InPalm</Title>
+    <Description>InPalm — Control stays in your palm. (Windows 远程控制与扩展屏)</Description>
+    <ApplicationIcon>Assets\InPalm.ico</ApplicationIcon>
+    <Company>InPalm</Company>
     <RootNamespace>StreamHub.Host</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="Switch.System.Windows.Input.Stylus.EnablePointerSupport" Value="true" />
-    <Resource Include="Assets/我控制.png" />
+    <Resource Include="Assets/InPalm.png" />
     <None Update="Licenses/Lucide.txt" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../common/Updates/*.cs" Link="Updates/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../common/Updates/update-trust.json" LogicalName="StreamHub.UpdateTrust.json" />

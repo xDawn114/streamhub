@@ -17,7 +17,9 @@ internal static class Program
  [STAThread] static void Main(string[] args)
  {
   var root=Path.GetFullPath(args[0]);bool filesLayoutOnly=args.Contains("--files-layout-only");
-  if(!System.Text.RegularExpressions.Regex.IsMatch(root,@"^D:\\Deepseek\\build\\stage\d+-tests\\desktop\\",System.Text.RegularExpressions.RegexOptions.IgnoreCase))throw new IOException("Isolated fixture directory required");
+  var allowed = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+  if(!System.Text.RegularExpressions.Regex.IsMatch(root,"^" + System.Text.RegularExpressions.Regex.Escape(allowed) + @"stage\d+-tests[\\/]desktop[\\/]",System.Text.RegularExpressions.RegexOptions.IgnoreCase) || root.Replace('/', '\\').Contains("\\product-source", StringComparison.OrdinalIgnoreCase))throw new IOException("Isolated fixture directory required");
+  if (Directory.Exists(root)) throw new IOException("Choose a fresh fixture directory.");
   Directory.CreateDirectory(root);
   var app=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
   var checks=new List<string>();var calls=new List<RuntimeRequest>();var now=DateTimeOffset.UtcNow;
