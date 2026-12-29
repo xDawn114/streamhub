@@ -11,24 +11,24 @@
   .meta{color:#5b6572;font-size:.92em}
 </style>
 <h1>InPalm</h1>
-<p>手动安装版 <strong>0.8.49 / 191</strong> · 2026-12-06</p>
+<p>手动安装试用版 <strong>0.8.50 / 192</strong> · 2026-12-29</p>
 <p>
-  <a href="https://github.com/xDawn114/streamhub/releases/download/v0.8.49-bin.191/InPalm-Windows-Setup.exe">下载 Windows 安装包</a>
-  ·
-  <a href="packages/internal/0.8.49-191/2b5592fa220936fc44a844531389ece6c9e26a088b49a530dfce74df9562acf4/android.apk">下载 Android 安装包</a>
-  ·
-  <a href="https://github.com/xDawn114/streamhub/releases">全部文件与 SHA256</a>
+  <a href="https://github.com/xDawn114/streamhub/releases/download/v0.8.50-bin.192/InPalm-Windows-Setup.exe">下载 Windows x64 安装包</a>
+  · <a href="packages/internal/0.8.50-192/2fa71f1eb1965d8db274e538d2d53109a7ab60e83e7b0f1807070a58b77add1f/android.apk">下载 Android ARM64 安装包</a>
+  · <a href="https://github.com/xDawn114/streamhub/releases/tag/v0.8.50-bin.192">GitHub 备用下载与源码</a>
 </p>
-<div class="hint">
-  Windows 安装器未取得可信代码签名。首次运行会提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可，不是文件损坏。
-</div>
-<p class="meta">杀软情况：VirusTotal 73 家引擎中 1 家（Bkav Pro）报通用名检出，63 家未检出；Windows Defender 对两个发布目录扫描未发现威胁。未获厂商复核，不影响其他引擎的判断。</p>
-<p>本版<strong>不支持应用内自动更新</strong>，请手动下载覆盖安装。191 起应用内检查改用新的 v2 清单。</p>
+<p>请在电脑和手机或平板上分别覆盖安装，保留绑定和设置，无需先卸载。本次不自动推送更新。</p>
+<div class="hint">Windows 安装包尚未签名。请核对下载来源与下方 SHA-256，来源不明或校验不符时停止安装。请勿关闭系统安全防护。</div>
+<h2>第一次连接</h2>
+<ol>
+  <li>先让两台设备接入同一可互访的局域网，在电脑点「＋绑定设备」。</li>
+  <li>Android 点「添加电脑」→「查找附近电脑」，输入 6 位短码。仅看到地址输入框时，先核对 Android 是否为 192 版。</li>
+  <li>核对两端校验码和设备名称，一致后在电脑允许绑定。随后可用作无线副屏、远程桌面，或单独传文件和照片。</li>
+</ol>
+<p>这版修复了电脑最大化时「设置」被遮挡的问题，更新了托盘菜单和「完全退出」，并细化首次连接失败提示。<a href="https://github.com/xDawn114/streamhub/blob/v0.8.50-source.192/README.md">使用说明</a></p>
 <p class="meta">
-  Windows SHA256：<code>44ACC6CEE4E009F5EB076D80EB25515D820F56BFE4AB531A9ED9FE53AAA35ED6</code><br>
-  Android SHA256：<code>2B5592FA220936FC44A844531389ECE6C9E26A088B49A530DFCE74DF9562ACF4</code><br>
-  核对：<code>Get-FileHash -Algorithm SHA256 -LiteralPath '.\InPalm-Windows-Setup.exe'</code>
+ Windows SHA-256：<code>8CC072946FC5DC666C21130B961CF91FF4A609B3471F7F78AE9064E6DBE294D7</code><br>
+ Android SHA-256：<code>2FA71F1EB1965D8DB274E538D2D53109A7AB60E83E7B0F1807070A58B77ADD1F</code><br>
+ PowerShell 核对：<code>Get-FileHash -Algorithm SHA256 -LiteralPath '.\InPalm-Windows-Setup.exe'</code>
 </p>
-<p class="meta">本版修复锁屏密码自动填入（Winlogon 安全桌面注入失败），品牌更名为 InPalm。远程协助仍在冻结，正式入口不显示。</p>
-<p class="meta">本项目已向 SignPath Foundation 申请代码签名，尚未获批。</p>
 </html>
