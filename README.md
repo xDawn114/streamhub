@@ -2,11 +2,11 @@
 
 **让电脑随身而行。** 把 Android 平板变成 Windows 的无线副屏。电脑上写文档，把参考资料拖到平板上看。出门后，也能用手机远程操作电脑、收发文件和照片。
 
-| [下载 Windows 版（EXE）](https://github.com/xDawn114/streamhub/releases/download/v0.8.50-bin.192/InPalm-Windows-Setup.exe) | [下载 Android 版（APK）](https://github.com/xDawn114/streamhub/releases/download/v0.8.50-bin.192/InPalm-Android.apk) |
+| [下载 Windows 版（EXE）](https://github.com/xDawn114/streamhub/releases/download/v0.8.51-bin.193/InPalm-Windows-Setup.exe) | [下载 Android 版（APK）](https://github.com/xDawn114/streamhub/releases/download/v0.8.51-bin.193/InPalm-Android.apk) |
 | :---: | :---: |
 | Windows 10/11 电脑 · x64 · 252 MiB | 手机或平板 · ARM64 · 31.5 MiB |
 
-**0.8.50 / 192 试用版** · [下载页与 SHA-256 校验](https://xdawn114.github.io/streamhub/) · [更新说明与源码](https://github.com/xDawn114/streamhub/releases/tag/v0.8.50-bin.192)
+**0.8.51 / 193 试用版** · [下载页与 SHA-256 校验](https://xdawn114.github.io/streamhub/) · [更新说明与源码](https://github.com/xDawn114/streamhub/releases/tag/v0.8.51-bin.193)
 
 首次使用，在电脑和手机或平板上分别安装对应版本。已有旧版可直接覆盖安装，无需先卸载。**不用下载 ZIP 源码包。**
 
@@ -92,9 +92,10 @@ Windows 安装包已包含副屏驱动。**要用副屏，保留默认勾选的�
 
 ## 连接与限制
 
-- **添加电脑时只有地址输入框**：先核对两端版本。191 及更早的 Android 版需要填电脑地址；192 的「添加电脑」可查找附近电脑，在「手动方式」下可点「返回附近发现」。
+- **添加电脑时只有地址输入框**：先核对两端版本。191 及更早的 Android 版需要填电脑地址；192 起的「添加电脑」可查找附近电脑，在「手动方式」下可点「返回附近发现」。
 - **退出与重开**：关闭电脑窗口会收起到托盘。「退出界面」保留后台服务；「完全退出」需要确认 Windows 权限，会中断当前连接和传输，并停止 InPalm 后台、串流和内置组网，不改变服务启动类型。再次打开时确认启动，或右键托盘选择「启动后台服务」。
 - **找不到电脑**：手动填地址能跳过发现步骤，但两台设备仍要能互访。访客网络隔离时，可以换到同一可信网络，或打开 USB 网络共享；只插数据线不够。
+- **已发现电脑，输入短码后连不上**：193 版电脑的绑定窗口会提示网络类型和规则状态。请在 InPalm「设置」→「网络」检查网络访问，优先使用可信的专用网络。取消短码后，重新生成再试。
 - **异地连接**：先在本地完成绑定。Windows「设置」→「网络」和 Android「设置」→「账号与连接」选同一通道，按提示完成登录和 VPN 授权。可以用 Tailscale，已有兼容的 Headscale 服务也可以填自己的服务地址。项目不提供托管组网或中继。出门前换个网络试连一次，确认能看到桌面。
 - **本机屏幕**：开启「InPalm 隐私保护」后，远程桌面出画时才会尝试遮挡电脑画面，不遮挡 Windows 锁屏。可在电脑按 `Ctrl+Alt+F12` 恢复。离开电脑前，请实际确认屏幕状态。
 - **更新**：Windows 暂未配置可信发布者，不能在应用内下载安装包。Android 会核对更新包的版本、哈希和应用签名，安装仍需系统确认。详见[签名说明](CODE_SIGNING.md)和[隐私说明](PRIVACY.md)。
