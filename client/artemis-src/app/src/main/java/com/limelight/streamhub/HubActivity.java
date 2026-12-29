@@ -2462,6 +2462,7 @@ public final class HubActivity extends Activity {
     }
 
     private void beginLocalBinding(String address, String code) {
+        final boolean nearby = !fullBindingOpen;
         cancelLocalBinding.set(false);
         LinearLayout confirmation = column();
         confirmation.setPadding(dp(24), dp(8), dp(24), dp(8));
@@ -2497,6 +2498,7 @@ public final class HubActivity extends Activity {
         run(
                 () -> {
                     HubLocalBinding client = null;
+                    HubLocalBinding.Step step = nearby ? HubLocalBinding.Step.NEARBY : HubLocalBinding.Step.MANUAL;
                     try {
                         if (cancelLocalBinding.get())
                             throw new java.util.concurrent.CancellationException("绑定已取消。");
@@ -2521,6 +2523,7 @@ public final class HubActivity extends Activity {
                                         confirmationHint.setText("请在 90 秒内核对两端校验码，一致才在电脑点「允许绑定」。");
                                     }
                                 });
+                        step = HubLocalBinding.Step.CONFIRMING;
                         long deadline = android.os.SystemClock.elapsedRealtime() + 90000;
                         while (android.os.SystemClock.elapsedRealtime() < deadline
                                 && !cancelLocalBinding.get()) {
@@ -2528,6 +2531,7 @@ public final class HubActivity extends Activity {
                             JSONObject result = client.poll(requestId);
                             String state = result.optString("state");
                             if ("approved".equals(state)) {
+                                step = HubLocalBinding.Step.APPROVED;
                                 String trust = client.verifiedInvitation(result);
                                 if (cancelLocalBinding.get())
                                     throw new java.util.concurrent.CancellationException("绑定已取消。");
@@ -2560,7 +2564,7 @@ public final class HubActivity extends Activity {
                     } catch (java.io.IOException error) {
                         if (cancelLocalBinding.get())
                             throw new java.util.concurrent.CancellationException("绑定已取消，原绑定已保留。");
-                        throw HubLocalBinding.connectionError(error);
+                        throw HubLocalBinding.connectionError(error, step);
                     } finally {
                         if (client != null) client.cancel();
                         if (localBinding == client) localBinding = null;

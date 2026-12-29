@@ -901,7 +901,7 @@
         <TextBlock x:Name="PeerEmptyText" Text="暂无设备" Style="{StaticResource Caption}" />
        </StackPanel>
       </local:OpticalGlass>
-         <local:OpticalGlass Style="{StaticResource Card}" Loaded="NetworkAccess_Loaded">
+         <local:OpticalGlass x:Name="NetworkAccessCard" Style="{StaticResource Card}" Loaded="NetworkAccess_Loaded">
           <StackPanel>
            <TextBlock Text="网络访问" Style="{StaticResource Heading}" />
            <local:SettingRow Header="允许公共网络局域网连接" Tag="">
@@ -1110,6 +1110,8 @@
        <TextBlock x:Name="BindingCodeText" Text="正在生成…" FontSize="32" FontFamily="Consolas" FontWeight="SemiBold" Margin="0,8" HorizontalAlignment="Center" AutomationProperties.Name="绑定短码"/>
        <TextBlock x:Name="BindingCountdownText" HorizontalAlignment="Center" Style="{StaticResource Caption}" Margin="0,0,0,8"/>
       </StackPanel>
+      <TextBlock x:Name="BindingNetworkText" Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+      <Button x:Name="BindingNetworkButton" Content="取消短码并查看网络设置" Click="BindingNetwork_Click" Style="{StaticResource HeaderAction}" HorizontalAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed"/>
      </StackPanel>
      <StackPanel x:Name="BindingComparisonPanel" Visibility="Collapsed" Margin="0,0,0,16">
       <TextBlock Text="两端校验码" Style="{StaticResource Caption}"/>

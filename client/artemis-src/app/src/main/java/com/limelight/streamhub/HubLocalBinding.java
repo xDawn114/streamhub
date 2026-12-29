@@ -121,19 +121,53 @@ public final class HubLocalBinding {
             new Thread(this::cancelTransport, "Hub-Binding-Cancel").start();
         } else cancelTransport();
     }
-    static IOException connectionError(IOException error) {
+    enum Step { NEARBY, MANUAL, CONFIRMING, APPROVED }
+
+    static IOException connectionError(IOException error, Step step) {
         if (error instanceof HubFileRetryPolicy.HttpFailure)
             return new IOException(HubTransportProbe.explanation(error));
         // An identity failure can wrap a timeout. Never present it as a discovery miss.
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof javax.net.ssl.SSLException || cause instanceof CertificateException) return error;
         }
-        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof java.net.SocketTimeoutException || cause instanceof java.net.ConnectException ||
-                    cause instanceof java.net.NoRouteToHostException || cause instanceof java.net.UnknownHostException)
-                return new IOException("未连上电脑，请连接同一局域网或开启 USB 网络共享，再重新查找电脑。", error);
+        String reason = networkFailure(error);
+        if (reason == null) return error;
+        String message;
+        switch (step) {
+            case CONFIRMING:
+                message = "等待确认时" + reason + "。请在电脑查看绑定状态，再重试。";
+                break;
+            case APPROVED:
+                message = "电脑已允许绑定，但" + reason + "。请核对电脑上的设备记录后重试。";
+                break;
+            case MANUAL:
+                message = reason + "。请核对电脑端「手动方式」中的 IPv4，再到 InPalm「设置 → 网络」检查网络访问。";
+                break;
+            default:
+                message = "已发现电脑，但" + reason + "。请在电脑端 InPalm「设置 → 网络」检查网络访问，或用 USB 网络共享重试。";
         }
-        return error;
+        return new IOException(message, error);
+    }
+
+    private static String networkFailure(IOException error) {
+        // OkHttp may wrap the platform errno in a generic ConnectException.
+        boolean connect = false;
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.net.SocketTimeoutException ||
+                    cause instanceof java.io.InterruptedIOException && "timeout".equals(cause.getMessage()))
+                return "连接超时";
+            if (cause instanceof java.net.NoRouteToHostException || cause instanceof java.net.UnknownHostException)
+                return "网络不可达";
+            if (cause instanceof java.net.ConnectException) connect = true;
+            if (cause instanceof android.system.ErrnoException) {
+                int errno = ((android.system.ErrnoException) cause).errno;
+                if (errno == android.system.OsConstants.ETIMEDOUT) return "连接超时";
+                if (errno == android.system.OsConstants.ECONNREFUSED) return "连接被拒绝";
+                if (errno == android.system.OsConstants.ENETUNREACH || errno == android.system.OsConstants.EHOSTUNREACH)
+                    return "网络不可达";
+            }
+        }
+        return connect ? "未能建立连接" : null;
     }
     private void cancelTransport(){client.dispatcher().cancelAll();client.connectionPool().evictAll();}
 }

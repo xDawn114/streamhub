@@ -45,14 +45,28 @@ public class HubConnectionFeedbackTest {
     }
 
     @Test public void bindingNetworkMissNeverAsksForManualAddressOrClaimsServiceFailure() {
-        String miss = HubLocalBinding.connectionError(new SocketTimeoutException(PRIVATE)).getMessage();
-        assertTrue(miss.contains("重新查找") && miss.contains("USB 网络共享"));
+        String miss = HubLocalBinding.connectionError(new SocketTimeoutException(PRIVATE), HubLocalBinding.Step.NEARBY).getMessage();
+        assertTrue(miss.contains("已发现电脑") && miss.contains("连接超时") && miss.contains("USB 网络共享"));
+        assertTrue(miss.contains("设置 → 网络") && !miss.contains("重新查找"));
         assertFalse(miss.contains("IPv4") || miss.contains("地址") || miss.contains("后台") || miss.contains("secret"));
         for (int code : new int[]{401, 403, 503}) {
-            String message = HubLocalBinding.connectionError(new HubFileRetryPolicy.HttpFailure(code, PRIVATE)).getMessage();
+            String message = HubLocalBinding.connectionError(new HubFileRetryPolicy.HttpFailure(code, PRIVATE), HubLocalBinding.Step.NEARBY).getMessage();
             assertTrue(message, message.contains(code == 503 ? "后台服务" : "设备权限"));
             assertFalse(message.contains("secret") || message.contains("短码"));
         }
+    }
+
+    @Test public void networkErrorsReflectTheActualBindingStep() {
+        IOException timeout = new java.io.InterruptedIOException("timeout");
+        String manual = HubLocalBinding.connectionError(timeout, HubLocalBinding.Step.MANUAL).getMessage();
+        assertTrue(manual.contains("手动方式") && manual.contains("连接超时") && !manual.contains("已发现"));
+        IOException route = new IOException(PRIVATE, new java.net.NoRouteToHostException(PRIVATE));
+        String pending = HubLocalBinding.connectionError(route, HubLocalBinding.Step.CONFIRMING).getMessage();
+        assertTrue(pending.contains("等待确认") && pending.contains("不可达") && !pending.contains("secret"));
+        String approved = HubLocalBinding.connectionError(timeout, HubLocalBinding.Step.APPROVED).getMessage();
+        assertTrue(approved.contains("已允许") && !approved.contains("已发现"));
+        String generic = HubLocalBinding.connectionError(new java.net.ConnectException(PRIVATE), HubLocalBinding.Step.NEARBY).getMessage();
+        assertTrue(generic.contains("未能建立连接") && !generic.contains("拒绝") && !generic.contains("secret"));
     }
 
     @Test public void onlyExplicitHostFailuresCallForDriverRepairOrEngineRecovery() {

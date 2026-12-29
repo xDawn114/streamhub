@@ -22,6 +22,7 @@ internal static class Program
   var networkDetails=new NetworkStatus{Error="内置异地连接尚未启动，或后台服务暂时不可用。"};
   var transport=new TransportSettings("lan");bool takeoverAllowed=true;
   var binding=new LocalBindingSnapshot(null,null,null);
+  bool cancelBindingFails=false;
   TabletReceiver[] extraReceivers=[]; TabletConnectionRequest? tabletRequest=null;
   var bound=new ControlDeviceList(false,[new("active-device-123456","fixture-client","TAB001",ControlScope.Remote|ControlScope.Tablet,false,now,"宿舍平板","tablet",now),new("revoked-device-654321","fixture-old-client","TAB001",ControlScope.All,true,now.AddDays(-1)),new("phone-device-112233","fixture-phone","TAB001",ControlScope.Remote,false,now,null,"phone")]);
   var files=new TransferSnapshot(new(),[new("fixture-client","TAB001",new string('A',64))],[]);
@@ -33,6 +34,7 @@ internal static class Program
    if(r.Command is "network-start" or "network-takeover")network=new(true,true,null,"已启用");
    if(r.Command=="status"&&!available)return Task.FromResult(new RuntimeResponse(false,"后台不可用"));
    if(r.Command=="binding-start")binding=new("123456",now.AddMinutes(3),null);
+   if(r.Command=="binding-cancel" && cancelBindingFails)return Task.FromResult(new RuntimeResponse(false,"取消失败"));
    if(r.Command=="binding-cancel")binding=new(null,null,null);
    if(r.Command=="connections-pause")paused=true;if(r.Command=="connections-resume")paused=false;
    if(r.Command=="control-device-rename")bound=bound with{Devices=bound.Devices.Select(d=>d.Id==r.RequestId?d with{Alias=r.Name}:d).ToArray()};
@@ -290,6 +292,29 @@ internal static class Program
     Check(!N<Expander>("ManualBinding").IsExpanded && !N<TextBlock>("BindingAddressText").IsVisible &&
         !N<Button>("CopyFullBindingButton").IsVisible && !N<Expander>("LegacyPairingDetails").IsVisible &&
         N<TextBlock>("BindingRequestText").Text.Contains("附近"), "nearby binding starts with all manual methods collapsed");
+    var networkButton=N<Button>("BindingNetworkButton");
+    string Hint(NetworkAccessState? access,int profiles){
+        typeof(MainWindow).GetMethod("RenderBindingNetworkHint",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(w,[access,profiles]);
+        w.UpdateLayout();
+        return N<TextBlock>("BindingNetworkText").Text;
+    }
+    var restricted=NetworkAccessState.Pending with{ConfigurationValid=true,FirewallApplied=true};
+    Check(Hint(restricted,2).Contains("专用网络")&&!networkButton.IsVisible,"private network shows rule status without asking to open access");
+    Check(Hint(restricted with{AllowPublicLan=true},4).Contains("已应用")&&!networkButton.IsVisible,"allowed public network does not show restriction");
+    Check(Hint(restricted,6).Contains("多种网络")&&networkButton.IsVisible,"mixed profiles do not attribute failure to a specific adapter");
+    Check(Hint(restricted with{FirewallApplied=false},4).Contains("未完整应用")&&Hint(NetworkAccessState.Pending,4).Contains("配置"),"invalid and unapplied policy precede profile hints");
+    Check(Hint(null,4).Contains("无法读取")&&Hint(restricted,0).Contains("无法确定"),"missing status and unknown profiles never report a block");
+    Check(Hint(restricted,4).Contains("仅允许专用")&&networkButton.IsVisible,"restricted public network links to network settings");
+    Save((FrameworkElement)w.Content,Path.Combine(root,"binding-public.png"));
+    cancelBindingFails=true;
+    networkButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();
+    Check(binding.Code=="123456"&&networkButton.IsEnabled&&N<Grid>("BindingDialog").IsVisible&&pages.SelectedItem==N<TabItem>("HomePage"),"failed cancellation stays on the short code");
+    cancelBindingFails=false;
+    networkButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();
+    Check(binding.Code==null&&!N<Grid>("BindingDialog").IsVisible&&pages.SelectedItem==N<TabItem>("SettingsPage")&&
+        N<TabControl>("SettingsCategories").SelectedItem==N<TabItem>("NetworkSettingsCategory")&&
+        !calls.Any(c=>c.Command is "network-access-save" or "network-takeover"),"settings shortcut cancels code without changing access");
+    pages.SelectedItem=N<TabItem>("HomePage");Invoke("OpenDevices_Click");Pump();
     N<Expander>("ManualBinding").IsExpanded=true; Pump();
     Check(N<TextBlock>("BindingAddressText").IsVisible && !N<Button>("CopyFullBindingButton").IsEnabled &&
         N<Expander>("LegacyPairingDetails").IsVisible,"manual mode exposes the address and legacy controls without enabling a disabled shared binding");
@@ -306,6 +331,7 @@ internal static class Program
     binding=binding with{Request=new("fixture-binding","fixture-client","TAB001","246 802","pending",now.AddMinutes(1))};Refresh();
     Check(N<StackPanel>("BindingComparisonPanel").Visibility==Visibility.Visible&&N<TextBlock>("BindingComparisonText").Text=="246 802","comparison remains visible before approval");
     Check(!N<Expander>("ManualBinding").IsVisible,"manual methods are hidden during code comparison");
+    Check(!networkButton.IsVisible&&!N<TextBlock>("BindingNetworkText").IsVisible,"network hints stay out of the approval step");
     Check(N<StackPanel>("BindingEntryPanel").Visibility==Visibility.Collapsed&&N<Button>("BindingGenerateButton").Visibility==Visibility.Collapsed&&N<Button>("BindingApproveButton").Style==w.FindResource("Primary"),"pending approval hides the spent code and regeneration and highlights allow binding");
     Save((FrameworkElement)w.Content,Path.Combine(root,"binding-dialog.png"));Invoke("CloseBinding_Click");Pump();
     Check(binding.Code==null&&N<Grid>("BindingDialog").Visibility==Visibility.Collapsed&&calls.Any(c=>c.Command=="binding-cancel"),"closing dialog invalidates invitation without changing grants");

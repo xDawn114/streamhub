@@ -320,6 +320,8 @@ public partial class MainWindow
         CloseTransientPopovers();
         ManualBinding.IsExpanded = LegacyPairingDetails.IsExpanded = false;
         BindingScroller.ScrollToTop();
+        BindingNetworkText.Text = "";
+        BindingNetworkButton.Visibility = Visibility.Collapsed;
         AppMotion.SetModalOpen(BindingDialog, true, _uiPreferences.ReduceMotion);
         if (!_bindingCountdownStarted)
         {
@@ -330,6 +332,7 @@ public partial class MainWindow
         _bindingCountdown.Start();
         await RefreshLocalBindingAsync();
         if (_bindingSnapshot?.Code is null) await BindingActionAsync("binding-start");
+        if (BindingEntryPanel.IsVisible) _ = ReadNetworkAccessAsync();
         BindingDialog.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
     }
     private void RenderBindingCountdown()
@@ -341,20 +344,22 @@ public partial class MainWindow
         BindingCountdownText.Text = remaining > 0 ? $"有效期剩余 {remaining / 60:00}:{remaining % 60:00}" : "短码已过期，请重新生成";
     }
     private async void CloseBinding_Click(object sender, RoutedEventArgs e) => await CloseBindingAsync();
-    private async Task CloseBindingAsync()
+    private async Task<bool> CloseBindingAsync()
     {
         try
         {
             var response = await _runtime.SendAsync(new("binding-cancel"), _closing.Token);
-            if (!response.Success) { ShowFeedback(response.Message, error: true); return; }
+            if (!response.Success) { ShowFeedback(response.Message, error: true); return false; }
             AppMotion.SetModalOpen(BindingDialog, false, _uiPreferences.ReduceMotion);
             _bindingCountdown.Stop();
             _bindingSnapshot = null; _bindingRequest = null;
             await ReadControlDevicesAsync();
             HomeNavigation.Focus();
+            return true;
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
         catch (Exception ex) { ShowFeedback("关闭绑定失败：" + ex.Message, error: true); }
+        return false;
     }
     private async void BindingDialog_KeyDown(object sender, KeyEventArgs e)
     { if (e.Key == Key.Escape) { e.Handled = true; await CloseBindingAsync(); } }

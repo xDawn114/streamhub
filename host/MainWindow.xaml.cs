@@ -96,7 +96,7 @@ public partial class MainWindow : Window
             await InitializeAssistanceAsync();
             RefreshPowerSettings();
             RefreshHostPolicySettings(_status?.HostPolicy);
-            if (Pages.SelectedItem == SettingsPage) _ = ReadNetworkAccessAsync();
+            if (Pages.SelectedItem == SettingsPage || BindingEntryPanel.IsVisible) _ = ReadNetworkAccessAsync();
             var sessionState = SessionNotificationPolicy.State(_status);
             var sessionNotice = SessionNotificationPolicy.Transition(_lastTraySessionState, sessionState);
             _lastTraySessionState = sessionState;

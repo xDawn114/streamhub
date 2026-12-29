@@ -136,6 +136,7 @@ Check(!state.FirewallApplied && adapter.Rules.Contains(occupied), "foreign execu
 var fw = new MockPolicy();
 using (var com = new WindowsProductFirewallAdapter(fw, () => new MockRule()))
 {
+    Check(com.CurrentProfileTypes == 6 && fw.Rules.Items.Count == 0, "reading mixed firewall profiles preserves bits and leaves rules untouched");
     foreach (var rule in withVpn) com.Add(rule);
     Check(fw.Rules.Items.Count == withVpn.Length, "mock COM adapter installs only completely configured rules");
     var nativeVpn = fw.Rules.Items.Where(r => r.Name.Contains("-VPN-")).ToArray();
@@ -260,7 +261,7 @@ sealed class MemoryFirewall(IEnumerable<ProductFirewallRule> initial) : IProduct
     public void Add(ProductFirewallRule rule) { if (FailAdd?.Invoke(rule) == true) throw new IOException("simulated COM add failure"); Rules.Add(rule); }
     public void Remove(string name) => Rules.RemoveAll(rule => rule.Name == name);
 }
-public sealed class MockPolicy { public MockRules Rules { get; } = new(); }
+public sealed class MockPolicy { public int CurrentProfileTypes => 6; public MockRules Rules { get; } = new(); }
 public sealed class MockRules : IEnumerable
 {
     public List<MockRule> Items { get; } = [];

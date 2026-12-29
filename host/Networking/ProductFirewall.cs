@@ -15,6 +15,7 @@ public sealed class WindowsProductFirewallAdapter : IProductFirewallAdapter, IDi
 
     public WindowsProductFirewallAdapter() : this(Create("HNetCfg.FwPolicy2"), () => Create("HNetCfg.FWRule")) { }
     internal WindowsProductFirewallAdapter(object policy, Func<object> newRule) => (_policy, _newRule) = (policy, newRule);
+    public int CurrentProfileTypes => (int)((dynamic)_policy).CurrentProfileTypes;
     private static object Create(string progId) => Activator.CreateInstance(Type.GetTypeFromProgID(progId, true)!)
         ?? throw new IOException("Windows 防火墙组件不可用。");
 

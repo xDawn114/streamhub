@@ -763,6 +763,19 @@ public class HubMobileUiTest {
             ScrollView scroll=(ScrollView)parent;Rect shown=new Rect(0,0,code.getWidth(),code.getHeight());
             scroll.offsetDescendantRectToMyCoords(code,shown);shown.offset(-scroll.getScrollX(),-scroll.getScrollY());
             assertTrue(shown.toString(),shown.top>=0 && shown.bottom<=scroll.getHeight()-scroll.getPaddingBottom());
+            String message = "未完成：" + HubLocalBinding.connectionError(
+                    new java.net.SocketTimeoutException(), HubLocalBinding.Step.NEARBY).getMessage();
+            var progress = HubActivity.class.getDeclaredMethod("showProgress", String.class);
+            progress.setAccessible(true);
+            progress.invoke(c.get(), message);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            layout(root, 320, 640);
+            TextView hint = text(root, message);
+            assertNotNull(hint);
+            readable(hint);
+            assertEquals(message.length(), hint.getLayout().getLineEnd(hint.getLineCount() - 1));
+            hint.requestRectangleOnScreen(new Rect(0, 0, hint.getWidth(), hint.getHeight()), true);
+            snapshot(root, "phone-binding-timeout-font150.png");
         }
     }
     private EditText findCode(View root) {

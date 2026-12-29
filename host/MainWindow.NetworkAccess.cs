@@ -44,6 +44,54 @@ public partial class MainWindow
         NetworkAccessStateText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, warning ? "WarningText" : "Muted");
     }
 
+    private static int ReadActiveProfiles()
+    {
+        try
+        {
+            using var firewall = new WindowsProductFirewallAdapter();
+            return firewall.CurrentProfileTypes;
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException
+            or System.IO.IOException or TypeLoadException or System.Reflection.TargetInvocationException)
+        {
+            return 0;
+        }
+    }
+
+    private void RenderBindingNetworkHint(NetworkAccessState? access, int profiles)
+    {
+        const int publicProfile = 4;
+        // Active profiles cover all adapters, not necessarily the one used for discovery.
+        string? warning = access switch
+        {
+            null => "暂时无法读取 InPalm 网络访问状态。",
+            { ConfigurationValid: false } => "无法读取网络访问配置，请检查网络设置。",
+            { FirewallApplied: false } => "InPalm 防火墙规则未完整应用，请检查网络设置。",
+            _ when profiles is <= 0 or > NetworkAccessPolicy.AllProfiles => "暂时无法确定 Windows 网络类型。",
+            { AllowPublicLan: false } when profiles == publicProfile =>
+                "当前为公用网络，InPalm 仅允许专用和域网络的局域网连接。请换用可信的专用网络。",
+            { AllowPublicLan: false } when (profiles & publicProfile) != 0 =>
+                "检测到多种网络类型。InPalm 未开放公用网络的局域网连接。",
+            _ => null
+        };
+        string network = profiles switch { 1 => "域网络", 2 => "专用网络", publicProfile => "公用网络", _ => "多种网络类型" };
+        string text = warning ?? $"{network} · InPalm 防火墙规则已应用";
+        if (BindingNetworkText.Text != text) BindingNetworkText.Text = text;
+        BindingNetworkText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, warning is null ? "Muted" : "WarningText");
+        BindingNetworkButton.Visibility = warning is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void BindingNetwork_Click(object sender, RoutedEventArgs args)
+    {
+        if (!BindingEntryPanel.IsVisible || !BindingNetworkButton.IsEnabled) return;
+        BindingNetworkButton.IsEnabled = false;
+        bool closed = await CloseBindingAsync();
+        BindingNetworkButton.IsEnabled = true;
+        if (!closed || _closing.IsCancellationRequested) return;
+        OpenAccount_Click(sender, args);
+        await Dispatcher.InvokeAsync(() => NetworkAccessCard.BringIntoView(), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
     private async Task ReadNetworkAccessAsync()
     {
         if (_savingNetworkAccess || _readingNetworkAccess) return;
@@ -55,11 +103,28 @@ public partial class MainWindow
             if (generation != _networkAccessRequest) return;
             if (response.Success && response.PayloadJson is not null &&
                 JsonSerializer.Deserialize<NetworkAccessState>(response.PayloadJson, RuntimeProtocol.JsonOptions) is {} access)
+            {
                 RenderNetworkAccess(access);
-            else { PublicLanAccessCheck.IsEnabled = false; SetNetworkAccessStatus(response.Message, warning: true); }
+                if (!BindingEntryPanel.IsVisible) return;
+                int profiles = await Task.Run(ReadActiveProfiles, _closing.Token);
+                if (generation == _networkAccessRequest && BindingEntryPanel.IsVisible)
+                    RenderBindingNetworkHint(access, profiles);
+            }
+            else
+            {
+                PublicLanAccessCheck.IsEnabled = false;
+                SetNetworkAccessStatus(response.Message, warning: true);
+                if (BindingEntryPanel.IsVisible) RenderBindingNetworkHint(null, 0);
+            }
         }
         catch (OperationCanceledException) { }
-        catch (Exception error) { PublicLanAccessCheck.IsEnabled = false; SetNetworkAccessStatus("网络访问状态读取失败：" + error.Message, warning: true); }
+        catch (Exception error)
+        {
+            if (generation != _networkAccessRequest) return;
+            PublicLanAccessCheck.IsEnabled = false;
+            SetNetworkAccessStatus("网络访问状态读取失败：" + error.Message, warning: true);
+            if (BindingEntryPanel.IsVisible) RenderBindingNetworkHint(null, 0);
+        }
         finally { _readingNetworkAccess = false; }
     }
 

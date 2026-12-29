@@ -27,15 +27,27 @@ import static org.junit.Assert.*;
 public class HubAddressBindingTest {
     @Test public void bindingTransportErrorsOfferNetworkRecoveryWithoutChangingIdentityErrors() {
         IOException timeout = new java.net.SocketTimeoutException("connect failed after 3000ms");
-        IOException translated = HubLocalBinding.connectionError(timeout);
+        IOException translated = HubLocalBinding.connectionError(timeout, HubLocalBinding.Step.NEARBY);
         assertTrue(translated.getMessage().contains("USB 网络共享"));
         assertFalse(translated.getMessage().contains("3000ms"));
         assertSame(timeout, translated.getCause());
         IOException denied = new IOException("短码无效，请重新生成。");
-        assertSame(denied, HubLocalBinding.connectionError(denied));
+        assertSame(denied, HubLocalBinding.connectionError(denied, HubLocalBinding.Step.NEARBY));
         SSLHandshakeException identity = new SSLHandshakeException("certificate failure");
         identity.initCause(timeout);
-        assertSame(identity, HubLocalBinding.connectionError(identity));
+        assertSame(identity, HubLocalBinding.connectionError(identity, HubLocalBinding.Step.NEARBY));
+    }
+    @Test public void bindingUsesActualSocketFailureRatherThanGuessingFirewallOrRejection() {
+        int[] codes = { android.system.OsConstants.ECONNREFUSED, android.system.OsConstants.ETIMEDOUT,
+                android.system.OsConstants.ENETUNREACH, android.system.OsConstants.EHOSTUNREACH };
+        String[] expected = { "连接被拒绝", "连接超时", "网络不可达", "网络不可达" };
+        for (int i = 0; i < codes.length; i++) {
+            IOException wrapped = new java.net.ConnectException("private");
+            wrapped.initCause(new android.system.ErrnoException("connect", codes[i]));
+            String tip = HubLocalBinding.connectionError(wrapped, HubLocalBinding.Step.NEARBY).getMessage();
+            assertTrue(tip, tip.contains(expected[i]));
+            assertFalse(tip.contains("private") || tip.contains("防火墙拦截"));
+        }
     }
     private static final String ID="11111111-2222-3333-4444-555555555555";
     private static final class Identity {
