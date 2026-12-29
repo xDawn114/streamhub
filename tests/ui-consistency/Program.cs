@@ -104,8 +104,8 @@ internal static class Program
                 var peer = FrameworkElementAutomationPeer.CreatePeerForElement(tabs)!;
                 var tabPeers = peer.GetChildren().Where(p => p.GetAutomationControlType() == AutomationControlType.TabItem).ToList();
                 Check(tabPeers.Select(p => p.GetName()).ToHashSet().SetEquals(
-                    new[] { "常规", "外观", "安全与权限", "输入", "网络", "副屏", "更新与维护" }) && tabPeers.Count == 7,
-                    "all seven settings tabs are exposed to UI Automation");
+                    new[] { "常规", "外观", "安全与权限", "网络", "副屏", "更新与维护" }) && tabPeers.Count == 6,
+                    "all six settings tabs are exposed to UI Automation after moving shortcuts to the handbook");
                 foreach (var tabPeer in tabPeers)
                 {
                     Check(!string.IsNullOrWhiteSpace(tabPeer.GetName()), "accessible tab has a name");

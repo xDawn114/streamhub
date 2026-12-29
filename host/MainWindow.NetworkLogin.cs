@@ -25,7 +25,7 @@ public partial class MainWindow
         try { await action(operation.Token); }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {
-            if (!_closing.IsCancellationRequested) SetNetworkLoginProgress("已取消等待，请刷新状态后重试。");
+            if (!_closing.IsCancellationRequested) SetNetworkLoginProgress("已取消等待，可重新发起连接。");
         }
         catch (Exception error) { SetNetworkLoginProgress("连接操作未完成：" + error.Message, error: true); }
         finally { _networkOperation = null; RefreshNetworkLoginButton(); }
@@ -50,7 +50,7 @@ public partial class MainWindow
         ++_networkCardGeneration;
         StopBrowserWait();
         ClearLoginUrl();
-        SetNetworkLoginProgress("已取消等待浏览器；如已授权，可直接刷新连接状态。");
+        SetNetworkLoginProgress("已取消等待。已完成的授权仍然有效；如未授权，可重新登录。");
     }
 
     private async Task RefreshNetworkCardAsync()
@@ -69,7 +69,7 @@ public partial class MainWindow
             bool expired = _networkLoginTimer.IsEnabled && DateTimeOffset.UtcNow >= _awaitingBrowserUntil;
             if (expired || (_network?.LoggedIn == true && _network.State == "Running")) StopBrowserWait();
             RenderNetwork(response);
-            if (expired && _network?.State != "Running") SetNetworkLoginProgress("浏览器授权尚未完成，可以重试。");
+            if (expired && _network?.State != "Running") SetNetworkLoginProgress("等待授权超时，请重新登录获取新链接。");
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
         catch (JsonException) { NetworkDetailText.Text = "后台组网状态不可读取。"; }

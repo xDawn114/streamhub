@@ -69,6 +69,7 @@ public partial class MainWindow : Window
     }
 
     public async void RefreshStatusFromTray() => await RefreshStatusAsync();
+    internal bool ServiceChangeBlocked => _busy || _installerInFlight || _networkOperation is not null;
     public async void StopServicesFromTray() => await StopAllAsync();
     public async void RecoverPrivacyScreenFromTray() => await RecoverPrivacyScreenAsync();
     public async void DisconnectSessionFromTray() => await RunAction(async () =>
@@ -129,7 +130,7 @@ public partial class MainWindow : Window
                 _ = RefreshDetailsAsync();
             _ = RefreshNetworkCardAsync();
             var first = _addresses.FirstOrDefault() ?? "电脑IPv4地址";
-            ConnectionHelpText.Text = $"远程主屏  {first}:48989\n平板副屏  {first}:49089";
+            ConnectionHelpText.Text = $"远程桌面  {first}:48989\n无线副屏  {first}:49089";
             DiagnosticsText.Text = BuildDiagnostics(local, result);
             if (!_busy) UpdateStatusFeedback(result.Success, result.Message);
         }
@@ -174,19 +175,26 @@ public partial class MainWindow : Window
 
     private void RenderNetwork(RuntimeResponse response)
     {
-        NetworkStateText.Text = _network?.StateText ?? (_status?.Network.Running == true ? "网络内核启动中" : "内置连接尚未启用");
+        NetworkStateText.Text = _network?.StateText ?? (_status?.Network.Running == true ? "正在启动异地连接" : "异地连接尚未启用");
         var lines = new List<string>();
         if (_network?.LoggedIn == true) lines.Add("已登录  " + (string.IsNullOrWhiteSpace(_network.UserName) ? _network.LoginName : _network.UserName));
         if (_network?.Addresses.Length > 0) lines.Add("远程地址  " + string.Join(" / ", UsableIpv4.Filter(_network.Addresses)));
         if (_network?.Health.Length > 0) lines.AddRange(_network.Health);
         if (!string.IsNullOrWhiteSpace(_network?.Error)) lines.Add(_network.Error);
-        if (lines.Count == 0) lines.Add(_status?.Network.Message ?? response.Message);
+        if (lines.Count == 0)
+        {
+            string detail = _status?.Network.Message ?? response.Message;
+            if (detail != NetworkStateText.Text && !(detail == "未启用" && NetworkStateText.Text == "异地连接尚未启用"))
+                lines.Add(detail);
+        }
         NetworkDetailText.Text = string.Join(Environment.NewLine, lines);
         PeerList.ItemsSource = _network?.Peers.Select(p => new { p.Name, Address = string.Join(" / ", UsableIpv4.Filter(p.Addresses)), State = p.Online ? "在线 · " + p.RouteText : "离线" }).ToArray();
         PeerEmptyText.Visibility = _network?.Peers.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         RefreshServiceControls();
-        ClearLoginUrl();
-        if (!string.IsNullOrWhiteSpace(_network?.BrowseUrl)) SetLoginUrl(_network.BrowseUrl);
+        // Polling can omit the link, or still return the old one after cancellation.
+        if (!_networkLoginTimer.IsEnabled) ClearLoginUrl();
+        else if (!string.IsNullOrWhiteSpace(_network?.BrowseUrl) && LoginUrlBox.Text != _network.BrowseUrl)
+            SetLoginUrl(_network.BrowseUrl);
         RefreshNetworkLoginButton();
         if (_networkOperation is null && _network?.LoggedIn == true && _network.State == "Running")
             NetworkLoginProgressText.Visibility = Visibility.Collapsed;
@@ -221,12 +229,16 @@ public partial class MainWindow : Window
             await CommandAsync(new("start", profile));
         });
     }
+    private static string PrivacyStatusText(string message) => message
+        .Replace("远控隐私保护", "InPalm 隐私保护")
+        .Replace("远控串流出画", "远程桌面显示画面");
+
     private async void PrivacyMode_Click(object sender, RoutedEventArgs e)
     {
         if (_renderingPrivacy || _status is null) return;
         var enabled = PrivacyModeCheck.IsChecked == true;
         if (enabled &&
-            MessageBox.Show("远控连接出画后，本机屏幕会显示黑屏。按 Ctrl+Alt+F12 可立即恢复本机屏幕并关闭隐私保护。确定开启？", "远控隐私保护",
+            MessageBox.Show("远程桌面开始显示画面后，本机将尝试遮挡桌面，无法遮挡 Windows 锁屏。按 Ctrl+Alt+F12 可恢复本机画面并关闭 InPalm 隐私保护。确定开启？", "InPalm 隐私保护",
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             _renderingPrivacy = true;
@@ -324,7 +336,7 @@ public partial class MainWindow : Window
             _awaitingBrowserUntil = DateTimeOffset.UtcNow.AddMinutes(2);
             _networkLoginTimer.Start();
             OpenTarget(LoginUrlBox.Text);
-            SetNetworkLoginProgress("等待浏览器完成登录。");
+            SetNetworkLoginProgress("请在浏览器中授权，完成后会自动更新连接状态。等待时间为 2 分钟。");
         });
     }
     private void SetNetworkLoginProgress(string message, bool error = false)
@@ -354,7 +366,7 @@ public partial class MainWindow : Window
         bool loggedIn = _transportConfig?.Transport.UsesAccount == true && _network?.LoggedIn == true &&
             _network.State == "Running";
         bool pending = _networkOperation is not null || _networkLoginTimer.IsEnabled;
-        NetworkLoginButton.Content = pending ? "正在连接…" : loggedIn ? "已登录" :
+        NetworkLoginButton.Content = _networkLoginTimer.IsEnabled ? "等待浏览器授权…" : pending ? "正在连接…" : loggedIn ? "已登录" :
             _status?.Network.Running != true ? "启用异地连接" : _network?.LoggedIn == true ? "重新连接" : "登录账号";
         NetworkLoginButton.Visibility = loggedIn && !pending ? Visibility.Collapsed : Visibility.Visible;
         NetworkLoginButton.IsEnabled = !pending && !loggedIn && _transportConfig?.Transport.UsesAccount == true;
@@ -373,7 +385,7 @@ public partial class MainWindow : Window
         return true;
     }
     private void CopyLogin_Click(object sender, RoutedEventArgs e) => CopyText(LoginUrlBox.Text, "授权地址已复制，可在浏览器完成授权。");
-    private void CopyAddress_Click(object sender, RoutedEventArgs e) => CopyText(string.Join(Environment.NewLine, _addresses.Select(x => x + ":48989")), "远程主屏连接地址已复制。");
+    private void CopyAddress_Click(object sender, RoutedEventArgs e) => CopyText(string.Join(Environment.NewLine, _addresses.Select(x => x + ":48989")), "远程桌面连接地址已复制。");
     private void CopyText(string value, string message)
     {
         if (string.IsNullOrWhiteSpace(value)) { ShowFeedback("暂无可复制内容"); return; }
@@ -457,7 +469,7 @@ public partial class MainWindow : Window
             "内置网络文件：" + (File.Exists(Path.Combine(InstallRoot, "components", "network", "tailscaled.exe")) ? "存在" : "缺失"),
             "主屏：" + (_status?.Remote.Message ?? "不可用"), "副屏：" + (_status?.Tablet.Message ?? "不可用"),
             "异地连接：" + (_network?.StateText ?? _status?.Network.Message ?? "不可用"),
-            "远控隐私保护：" + (_status?.PrivacyScreenMessage ?? "不可用"), "显示：" + DisplayController.Describe() };
+            "InPalm 隐私保护：" + PrivacyStatusText(_status?.PrivacyScreenMessage ?? "不可用"), "显示：" + DisplayController.Describe() };
         foreach (var link in links) lines.Add($"{(link.Usb ? "USB 网络" : "本机网络")}：{link.Name}  {string.Join(" / ", link.Addresses)}");
         lines.Add("诊断摘要不包含账号密钥、配对码或授权链接。");
         return string.Join(Environment.NewLine, lines);

@@ -1,6 +1,5 @@
 package com.limelight.streamhub;
 
-import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -15,13 +14,15 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.TextView;
-import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import java.util.function.Consumer;
 
 final class HubOpticsPanel {
-    private final Activity activity;
-    private final LinearLayout options;
+    private static final String[] MATERIALS = {"纯净", "柔和", "动态"};
+    private final HubActivity activity;
+    private final View material;
     private final LinearLayout details;
+    private final Button advanced;
     private final HubSwitch enabled, reveal, shimmer;
     private final InlineChoice flow, frost;
     private final Button palette, location;
@@ -32,23 +33,24 @@ final class HubOpticsPanel {
     private InlineChoice expandedChoice;
     private boolean loading;
 
-    static void add(Activity activity, LinearLayout parent) { new HubOpticsPanel(activity, parent); }
+    static void add(HubActivity activity, LinearLayout parent) {
+        new HubOpticsPanel(activity, parent);
+    }
 
-    private HubOpticsPanel(Activity activity, LinearLayout parent) {
+    private HubOpticsPanel(HubActivity activity, LinearLayout parent) {
         this.activity = activity;
         state = HubTheme.optics(activity);
-        enabled = toggle(parent, "极光玻璃美化", value -> update(0, value ? 1 : 0));
-        options = new LinearLayout(activity);
-        options.setOrientation(LinearLayout.VERTICAL);
-        parent.addView(options, new LinearLayout.LayoutParams(-1, -2));
-        flow = new InlineChoice("背景极光流动", new String[]{"持续柔动", "交互时流动", "静止光场"}, i -> update(1, i));
-        frost = new InlineChoice("玻璃磨砂", new String[]{"标准磨砂", "高清晰重磨砂"}, i -> update(3, i));
-        reveal = toggle(options, "鼠标随动流光", value -> update(2, value ? 1 : 0));
+        material = activity.settingLink(parent, "背景质感", "", v -> chooseMaterial());
+        advanced = button(parent, "高级外观（可选）", this::toggleAdvanced);
+        androidx.core.view.ViewCompat.setStateDescription(advanced, "已收起");
         details = new LinearLayout(activity);
         details.setOrientation(LinearLayout.VERTICAL);
         details.setVisibility(View.GONE);
-        toggle(options, "调整极光配色与闪烁", open -> details.setVisibility(open ? View.VISIBLE : View.GONE));
-        options.addView(details, new LinearLayout.LayoutParams(-1, -2));
+        parent.addView(details, new LinearLayout.LayoutParams(-1, -2));
+        enabled = toggle(details, "启用背景效果", value -> update(0, value ? 1 : 0));
+        flow = new InlineChoice(details, "背景流动", new String[]{"持续柔动", "交互时流动", "静止光场"}, i -> update(1, i));
+        frost = new InlineChoice(details, "玻璃磨砂", new String[]{"标准磨砂", "高清晰重磨砂"}, i -> update(3, i));
+        reveal = toggle(details, "鼠标随动流光", value -> update(2, value ? 1 : 0));
         palette = choice(details, "配色方案", HubOptics.PALETTES, () -> state.palette, i -> update(4, i));
         for (int i = 0; i < swatches.length; i++) {
             final int channel = i;
@@ -65,30 +67,48 @@ final class HubOpticsPanel {
         intensity = slider(details, "背景浓淡", 100, value -> update(14, value));
         strength = slider(details, "闪烁亮度", 100, value -> update(9, value));
         speed = slider(details, "流动与呼吸速度", 100, value -> update(10, value));
-        button(details, "恢复默认", () -> { store(HubOptics.DEFAULT); sync(true); });
-        sync(false);
+        button(details, "恢复默认", () -> { store(HubOptics.DEFAULT); sync(); });
+        sync();
+    }
+
+    private void chooseMaterial() {
+        HubStreamUi.hubDialog(activity).setTitle("背景质感")
+                .setSingleChoiceItems(MATERIALS, state.material(), (dialog, index) -> {
+                    dialog.dismiss();
+                    store(state.withMaterial(index));
+                    sync();
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void toggleAdvanced() {
+        boolean open = details.getVisibility() != View.VISIBLE;
+        if (!open) showChoice(null);
+        details.setVisibility(open ? View.VISIBLE : View.GONE);
+        advanced.setText(open ? "收起高级外观" : "高级外观（可选）");
+        androidx.core.view.ViewCompat.setStateDescription(advanced, open ? "已展开" : "已收起");
     }
 
     private void update(int index, int value) {
         if (loading) return;
         HubOptics s = state;
-        if (index == 4) { store(s.selectPalette(value)); sync(false); return; }
+        if (index == 4) { store(s.selectPalette(value)); sync(); return; }
         store(new HubOptics(index == 0 ? value != 0 : s.enabled, index == 1 ? value : s.flow,
                 index == 2 ? value != 0 : s.reveal, index == 3 ? value != 0 : s.heavy, s.palette,
                 s.primary, s.secondary, s.highlight, index == 8 ? value != 0 : s.shimmer,
                 index == 9 ? value / 100f : s.strength, index == 10 ? value / 100f : s.speed,
                 index == 11 ? value : s.location, s.x, s.y, index == 14 ? value / 100f : s.intensity));
         if (index == 9 || index == 10 || index == 14) { previewChanged(); return; }
-        sync(index == 0);
+        sync();
     }
 
     private void store(HubOptics next) { state = next; state.save(activity); }
     private void previewChanged() { preview.state = state; preview.invalidate(); }
 
-    private void sync(boolean animate) {
+    private void sync() {
         loading = true;
         enabled.setChecked(state.enabled); reveal.setChecked(state.reveal); shimmer.setChecked(state.shimmer);
-        if (!state.enabled) showChoice(null);
+        activity.settingValue(material, MATERIALS[state.material()]);
         flow.select(state.flow);
         frost.select(state.heavy ? 1 : 0);
         summary(palette, "配色方案", HubOptics.PALETTES[state.palette]);
@@ -102,8 +122,6 @@ final class HubOpticsPanel {
             swatches[i].setCompoundDrawablesRelative(color, null, null, null);
         }
         previewChanged();
-        if (animate) HubMotion.panelVisible(activity, options, state.enabled, null);
-        else options.setVisibility(state.enabled ? View.VISIBLE : View.GONE);
         loading = false;
     }
 
@@ -122,16 +140,16 @@ final class HubOpticsPanel {
         private final RadioGroup group;
         private int selected;
 
-        InlineChoice(String title, String[] labels, IntConsumer onChange) {
+        InlineChoice(LinearLayout target, String title, String[] labels, IntConsumer onChange) {
             this.title = title;
             this.labels = labels;
-            header = button(options, title, () -> showChoice(expandedChoice == this ? null : this));
+            header = button(target, title, () -> showChoice(expandedChoice == this ? null : this));
             group = new RadioGroup(activity);
             group.setOrientation(RadioGroup.VERTICAL);
             group.setVisibility(View.GONE);
             LinearLayout.LayoutParams groupSize = new LinearLayout.LayoutParams(-1, -2);
-            groupSize.setMarginStart(dp(12));
-            options.addView(group, groupSize);
+            groupSize.setMarginStart(dp(16));
+            target.addView(group, groupSize);
             for (int i = 0; i < labels.length; i++) {
                 int index = i;
                 RadioButton option = new RadioButton(activity);
@@ -140,10 +158,10 @@ final class HubOpticsPanel {
                 option.setTextColor(HubTheme.text(activity));
                 option.setButtonTintList(android.content.res.ColorStateList.valueOf(HubTheme.accent(activity)));
                 option.setMinHeight(dp(48));
-                option.setPaddingRelative(dp(12), dp(4), dp(8), dp(4));
+                option.setPaddingRelative(dp(16), dp(8), dp(8), dp(8));
                 option.setBackground(HubGlass.field(activity));
                 RadioGroup.LayoutParams size = new RadioGroup.LayoutParams(-1, -2);
-                size.bottomMargin = dp(6);
+                size.bottomMargin = dp(8);
                 group.addView(option, size);
                 option.setOnClickListener(v -> {
                     if (index != selected) onChange.accept(index);
@@ -242,7 +260,7 @@ final class HubOpticsPanel {
             if (!text.matches("#?[0-9a-fA-F]{6}")) { color.setError("请输入六位十六进制颜色"); return; }
             int rgb = Integer.parseInt(text.startsWith("#") ? text.substring(1) : text, 16);
             store(withSwatch(state, index, rgb));
-            dialog.dismiss(); sync(false);
+            dialog.dismiss(); sync();
         });
     }
 
@@ -265,7 +283,7 @@ final class HubOpticsPanel {
         SeekBar bar = new SeekBar(activity); bar.setMax(max); bar.setContentDescription(name);
         var tint = android.content.res.ColorStateList.valueOf(HubTheme.accent(activity));
         bar.setProgressTintList(tint); bar.setThumbTintList(tint);
-        target.addView(bar, new LinearLayout.LayoutParams(-1,dp(44)));
+        target.addView(bar, new LinearLayout.LayoutParams(-1,dp(48)));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seek, int progress, boolean fromUser) { if (fromUser) change.accept(progress); }
             @Override public void onStartTrackingTouch(SeekBar seek) { }
@@ -278,7 +296,7 @@ final class HubOpticsPanel {
         Button button = new Button(activity); button.setText(name);
         HubButtons.apply(button, false);
         button.setGravity(android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.START);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2); params.bottomMargin = dp(6);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2); params.bottomMargin = dp(8);
         target.addView(button, params); button.setOnClickListener(view -> action.run()); return button;
     }
 

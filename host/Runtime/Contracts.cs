@@ -30,7 +30,13 @@ public sealed record RuntimeRequest(string Command, string? Profile = null, stri
     string? AssistanceCode = null, string? AssistanceProof = null, string? AssistanceMode = null,
     string? AssistanceSource = null, bool? AssistanceEnabled = null, bool TrustDevice = false,
     bool? TrustAllowView = null, bool? TrustAllowControl = null,
-    string? AssistanceCredential = null, string? AssistanceChallengeId = null, string? AssistanceAuthProof = null);
+    string? AssistanceCredential = null, string? AssistanceChallengeId = null, string? AssistanceAuthProof = null,
+    FileShortcutReport? ShortcutReport = null);
+
+public sealed record FileShortcutJob(string Action, DateTimeOffset ExpiresAt, string? Target = null, string? PublishedPath = null,
+    bool SeparatePath = false);
+public sealed record FileShortcutReport(string[]? Paths = null, string? Error = null, string? Target = null,
+    bool CanCopyImage = false, bool PasteUnavailable = false);
 
 public sealed record MediaIdentityRequest(string Mode, string ClientCertificate);
 public sealed record MediaIdentityResult([property: JsonRequired] bool Paired, [property: JsonRequired] string? ServerCertificate);
@@ -68,6 +74,7 @@ public sealed record ClipboardJob(string Id, string Mode, string LeaseId, string
 
 public sealed record TabletDisplayRequest(int Width, int Height, int RefreshRate, int Orientation = 0);
 public sealed record TabletDisplayMode(int Width, int Height, int RefreshRate, int Orientation, bool Degraded = false);
+internal sealed record TabletDisplayNegotiation(TabletDisplayMode Mode, TabletDisplayMode[] SupportedModes, Guid Output);
 public sealed record TabletReceiver(string ClientId, string Name, int Width, int Height, int RefreshRate,
     int[] Orientations, DateTimeOffset LastSeen, bool AutomaticOrientation = false);
 public sealed record TabletConnectionRequest(string Id, string ClientId, string State, int Orientation,
@@ -79,9 +86,14 @@ public sealed record RuntimeResponse(bool Success, string Message, RuntimeStatus
 
 public sealed record ControlApiStatus(bool Running, bool IdentityPresent, string? Invitation, string? LastError);
 
+// Local IPC only. Both endpoints use TimeProvider.System's monotonic timestamp on the same Windows host.
+public sealed record CaptureTiming(long StartedTimestamp, long? FirstServerInfo200Timestamp = null);
+
 public sealed record EngineStatus(string Profile, bool Running, bool Desired, int? ProcessId, int Port, bool Healthy, string Message,
     bool Streaming = false, bool SessionVerified = false, bool BackendBusy = false, bool DesktopCleanupPending = false,
-    bool BackendReleasePending = false, string EncoderCacheState = "unknown");
+    bool BackendReleasePending = false, string EncoderCacheState = "unknown", bool TabletCaptureUnavailable = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CaptureTiming? CaptureTiming = null,
+    bool TabletDisplayCloned = false);
 
 public sealed record NetworkEngineStatus(bool Running, bool Desired, int? ProcessId, string Message);
 
@@ -90,7 +102,8 @@ public sealed record RuntimeStatus(string DeviceId, string DeviceName, EngineSta
     bool PrivacyScreenEnabled = false, bool PrivacyScreenActive = false,
     string PrivacyScreenMessage = "远控隐私保护已关闭", string PreventSleepMode = "streaming",
     bool SleepPreventionActive = false, string SleepPreventionMessage = "", HostPolicySnapshot? HostPolicy = null,
-    ControllerSession? Controller = null, bool ConnectionsPaused = false, AssistanceSnapshot? Assistance = null);
+    ControllerSession? Controller = null, bool ConnectionsPaused = false, AssistanceSnapshot? Assistance = null,
+    long? RemoteLeaseGeneration = null);
 
 public sealed record ControllerSession(string CredentialId, string Name, string Channel, bool IndividuallyAuthenticated);
 

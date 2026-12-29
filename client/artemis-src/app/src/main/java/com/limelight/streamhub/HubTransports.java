@@ -10,7 +10,16 @@ public final class HubTransports {
     public static final String OFFICIAL_URL = "https://controlplane.tailscale.com";
     public static final String[] IDS = {"tailscale", "self-hosted", "lan", "manual"};
     public static final String[] LABELS = {"Tailscale", "自建服务区", "局域网/USB", "手动地址"};
+    private static final int MAX_CANDIDATES = 8;
     private HubTransports() { }
+
+    static List<String> limitCandidates(List<String> hosts, String reserved) {
+        if (hosts.size() <= MAX_CANDIDATES) return hosts;
+        List<String> limited = new ArrayList<>(hosts.subList(0, MAX_CANDIDATES));
+        if (reserved != null && hosts.indexOf(reserved) >= MAX_CANDIDATES)
+            limited.set(MAX_CANDIDATES - 1, reserved);
+        return limited;
+    }
 
     public static final class Settings {
         public final String provider, serverUrl, manualAddresses;
@@ -32,6 +41,25 @@ public final class HubTransports {
         }
         public HubTransport transport() { return get(provider); }
         public String controlUrl() { return "self-hosted".equals(provider) ? serverUrl : OFFICIAL_URL; }
+
+        List<String> tunnelCandidates(List<String> discovered, List<String> saved, boolean preferSaved) {
+            List<String> hosts = new ArrayList<>();
+            if (!transport().usesAccount()) return hosts;
+            HubRoutes routes = HubRoutes.snapshot();
+            List<String> known = transport().candidates(saved, this, "remote", routes);
+            String target = known.isEmpty() ? null : known.get(0);
+            if (preferSaved && target != null) hosts.add(target);
+            // Only a fresh peer list can attest a custom address outside the standard tunnel range.
+            for (String host : discovered) {
+                if (!HubRoutes.isUsableIpv4(host)) continue;
+                String type = routes.classify(host);
+                if (("remote".equals(type) || ("self-hosted".equals(provider) && "lan".equals(type)))
+                        && !hosts.contains(host)) hosts.add(host);
+            }
+            for (String host : known)
+                if (!hosts.contains(host)) hosts.add(host);
+            return limitCandidates(hosts, target);
+        }
     }
 
     public static HubTransport get(String id) {
@@ -81,12 +109,12 @@ public final class HubTransports {
         public String id() { return id; }
         public String label() { return label; }
         public boolean usesAccount() { return id.equals("tailscale") || id.equals("self-hosted"); }
-        public List<String> candidates(List<String> known, Settings settings, String route) {
+        public List<String> candidates(List<String> known, Settings settings, String route, HubRoutes routes) {
             List<String> result = new ArrayList<>();
             List<String> source = "manual".equals(id) ? HubRoutes.usableAddresses(settings.manualAddresses) : known;
             for (String host : source) {
                 if (!HubRoutes.isUsableIpv4(host)) continue;
-                String type = HubRoutes.type(host);
+                String type = routes.classify(host);
                 if ("lan".equals(id) && "remote".equals(type)) continue;
                 if (!("auto".equals(route) || route.equals(type))) continue;
                 if (!result.contains(host)) result.add(host);

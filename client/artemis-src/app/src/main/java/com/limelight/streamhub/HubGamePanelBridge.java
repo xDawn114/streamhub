@@ -3,6 +3,8 @@ package com.limelight.streamhub;
 import android.app.Activity;
 import android.content.Context;
 import android.view.View;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.Toast;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.profiles.ProfilesManager;
@@ -12,6 +14,8 @@ import java.util.function.IntSupplier;
 
 /** Adapts session state to the controls without owning the connection or engine lifecycle. */
 public final class HubGamePanelBridge {
+    public static final int GESTURE_MODE = 3;
+
     private HubGamePanelBridge() {}
 
     public static boolean compatibleTouch(Context context) {
@@ -19,9 +23,18 @@ public final class HubGamePanelBridge {
                 .getBoolean("touch_compatibility", false);
     }
 
+    public static int directTouchMode(Context context) {
+        return compatibleTouch(context) ? 0 : 1;
+    }
+
     public static int inputMode(Context context) {
         return context.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE)
-                .getInt("input_mode", compatibleTouch(context) ? 0 : 1);
+                .getInt("input_mode", directTouchMode(context));
+    }
+
+    // Engine index 3 is the gaming trackpad, not the Hub gesture preference.
+    public static int mouseMode(int inputMode) {
+        return inputMode == 1 ? 0 : inputMode == 2 ? 2 : 1;
     }
 
     public static void diagnostics(Activity activity, HubStreamPage page, String summary) {
@@ -80,22 +93,26 @@ public final class HubGamePanelBridge {
             Runnable changed) {
         releaseTouches.run();
         String[] choices = {"桌面兼容触控（锁屏自动适配）", "原生多点触控（标题栏自动适配）", "触控板鼠标"};
-        boolean compat = compatibleTouch(activity);
-        int selected = trackpad ? 2 : compat ? 0 : 1;
-        return HubStreamPage.choiceList(
-                HubStreamUi.context(activity),
-                choices,
-                selected,
-                index -> {
-                    releaseTouches.run();
-                    activity.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE)
-                            .edit()
-                            .putBoolean("touch_compatibility", index == 0)
-                            .putInt("input_mode", index)
-                            .apply();
-                    applyMouseMode.accept(index == 1 ? 0 : index == 2 ? 2 : 1);
-                    changed.run();
-                });
+        int selected = trackpad ? 2 : directTouchMode(activity);
+        var controls = activity.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE);
+        class ModeSelection implements IntConsumer {
+            final RadioGroup group = HubStreamPage.choiceList(HubStreamUi.context(activity), choices, selected, this);
+
+            @Override public void accept(int index) {
+                // clearCheck() also reports the old row as it is unchecked. A quick button
+                // already saved its new mode and must not overwrite the direct-touch preference.
+                if (!((RadioButton) group.getChildAt(index)).isChecked()
+                        || controls.getInt("input_mode", -1) == index) return;
+                releaseTouches.run();
+                controls.edit()
+                        .putBoolean("touch_compatibility", index == 0)
+                        .putInt("input_mode", index)
+                        .apply();
+                applyMouseMode.accept(mouseMode(index));
+                changed.run();
+            }
+        }
+        return new ModeSelection().group;
     }
 
     public static void audio(

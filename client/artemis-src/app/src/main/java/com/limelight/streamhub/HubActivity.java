@@ -49,7 +49,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.Collections;
 
-/** One device entry, shared trust, remote desktop and tablet display in the same APK. */
+/** Saved PCs keep independent trust; one active PC owns the current controls. */
 public final class HubActivity extends Activity {
     @Override
     public void onUserInteraction() {
@@ -71,9 +71,10 @@ public final class HubActivity extends Activity {
                 if (this.foreground && !this.busy && updates != null) updates.maybeCheck();
             };
     private TextView status, computerName, networkStatus;
-    private TextView lastConnectionSummary, homeChannel, networkDetails;
+    private LinearLayout connectionInfo, homeActions;
+    private TextView lastConnectionSummary, lastConnectionHint, networkDetails;
     private TextView shortcutsState;
-    private TextView deviceState, detailsState, previewCaption;
+    private TextView deviceState, detailsState, detailsFeedback, previewCaption;
     private ImageView homePreview, detailsPreview;
     private View deviceStateDot;
     private boolean computerOnline, lastOperationFailed;
@@ -93,7 +94,7 @@ public final class HubActivity extends Activity {
     private final List<Button> actions = new ArrayList<>();
     private boolean busy, foreground, networkChecking;
     private volatile HubSessionCoordinator activeCoordinator;
-    private Button cancelConnection, applyProvider;
+    private Button cancelConnection, applyProvider, failureDetails;
     private Button loginAccountButton,
             authorizationButton,
             copyAuthorizationButton,
@@ -102,7 +103,9 @@ public final class HubActivity extends Activity {
             logoutAccountButton;
     private TextView bindingSummary;
     private TextView bindingFeedback, accountFeedback;
-    private Button checkComputerButton;
+    private Button nearbyButton, manualButton;
+    private LinearLayout manualAddress;
+    private AlertDialog nearbyDialog;
     private EditText bindingAddressInput, bindingCodeInput;
     private boolean renderingProvider;
     private boolean providerChoicePending;
@@ -123,6 +126,7 @@ public final class HubActivity extends Activity {
     private java.util.concurrent.atomic.AtomicBoolean loginConnectRequest;
     private String browserLoginRevision;
     private boolean loginVpnConsent, loginTunnelStarting, loginPollInFlight;
+    private boolean loginBrowserOpen, loginReadyNotified;
     private long loginPollUntil;
     private final Runnable loginPoll = this::pollBrowserLogin;
     private Button cancelNetworkLoginButton;
@@ -132,7 +136,7 @@ public final class HubActivity extends Activity {
     private int currentPage, selectedOrientationIndex;
     private boolean pageShown;
 
-    private static final class FallbackWait {
+    static final class FallbackWait {
         final CountDownLatch done = new CountDownLatch(1);
         volatile List<String> hosts = Collections.emptyList();
         volatile Exception error;
@@ -140,6 +144,7 @@ public final class HubActivity extends Activity {
         HubConnectBudget budget;
         HubSessionCoordinator owner;
         EmbeddedNetwork.Status networkState;
+        boolean trySavedFirst;
     }
 
     private void refreshPalette() {
@@ -240,6 +245,7 @@ public final class HubActivity extends Activity {
             browserLoginRevision = state.getString("hubBrowserLoginRevision");
             loginVpnConsent = state.getBoolean("hubLoginVpnConsent");
             loginTunnelStarting = state.getBoolean("hubLoginTunnelStarting");
+            loginBrowserOpen = state.getBoolean("hubLoginBrowserOpen");
         }
         build();
         if (HubReceiverService.isEnabled(this) && store.bound())
@@ -248,32 +254,8 @@ public final class HubActivity extends Activity {
         if (state == null && getIntent().hasExtra("HubPage"))
             showPage(getIntent().getIntExtra("HubPage", 0));
         if (getIntent().getBooleanExtra("HubReconnect", false)) {
-            int degrees = getIntent().getIntExtra("HubOrientation", 0);
-            String reconnectLink = getIntent().getStringExtra("HubLink");
-            String reconnectMode = getIntent().getStringExtra("HubReconnectMode");
-            String reconnectLease = getIntent().getStringExtra("HubLeaseId");
-            String reconnectRequest = getIntent().getStringExtra("HubRequestId");
-            if (reconnectMode == null || reconnectMode.isEmpty()) reconnectMode = "tablet";
-            final String mode = reconnectMode;
-            final String lease = reconnectLease == null ? "" : reconnectLease;
-            final String request = reconnectRequest == null ? "" : reconnectRequest;
-            final int targetWidth = getIntent().getIntExtra("HubTargetWidth", 0),
-                    targetHeight = getIntent().getIntExtra("HubTargetHeight", 0),
-                    targetFps = getIntent().getIntExtra("HubTargetFps", 0);
-            final boolean automatic = getIntent().getBooleanExtra("HubAutoRotate", false);
-            main.post(
-                    () ->
-                            startSession(
-                                    mode,
-                                    reconnectLink,
-                                    true,
-                                    degrees,
-                                    request,
-                                    lease,
-                                    targetWidth,
-                                    targetHeight,
-                                    targetFps,
-                                    automatic));
+            Intent reconnect = getIntent();
+            main.post(() -> resumeSession(reconnect));
             setIntent(new Intent(this, HubActivity.class));
         }
     }
@@ -283,20 +265,22 @@ public final class HubActivity extends Activity {
         super.onNewIntent(intent);
         handleReceiverIntent(intent);
         if (intent.hasExtra("HubPage")) showPage(intent.getIntExtra("HubPage", 0));
-        if (intent.getBooleanExtra("HubReconnect", false)) {
-            String mode = intent.getStringExtra("HubReconnectMode");
-            startSession(
-                    mode == null || mode.isEmpty() ? "tablet" : mode,
-                    intent.getStringExtra("HubLink"),
-                    true,
-                    intent.getIntExtra("HubOrientation", 0),
-                    intent.getStringExtra("HubRequestId"),
-                    intent.getStringExtra("HubLeaseId"),
-                    intent.getIntExtra("HubTargetWidth", 0),
-                    intent.getIntExtra("HubTargetHeight", 0),
-                    intent.getIntExtra("HubTargetFps", 0),
-                    intent.getBooleanExtra("HubAutoRotate", false));
-        }
+        if (intent.getBooleanExtra("HubReconnect", false)) resumeSession(intent);
+    }
+
+    private void resumeSession(Intent intent) {
+        HubSessionLease.Reconnect reconnect = HubSessionLease.takeReconnect(intent);
+        if (reconnect == null) return;
+        startSession(
+                intent.getStringExtra("HubReconnectMode"),
+                intent.getStringExtra("HubLink"),
+                reconnect,
+                intent.getIntExtra("HubOrientation", 0),
+                intent.getStringExtra("HubRequestId"),
+                intent.getIntExtra("HubTargetWidth", 0),
+                intent.getIntExtra("HubTargetHeight", 0),
+                intent.getIntExtra("HubTargetFps", 0),
+                intent.getBooleanExtra("HubAutoRotate", false));
     }
 
     @Override
@@ -304,6 +288,7 @@ public final class HubActivity extends Activity {
         super.onResume();
         if (returningFromFiles && pageSlot != null) {
             returningFromFiles = false;
+            androidx.core.view.OneShotPreDrawListener.add(navigation.view, () -> navigation.arriveFrom(3));
             View selected = pageSlot.getFocusedChild();
             if (selected == null)
                 for (int i = 0; i < pageSlot.getChildCount(); i++) {
@@ -330,22 +315,40 @@ public final class HubActivity extends Activity {
         HubReceiverService.listen(this::showPcRequest);
         if (!busy && activeCoordinator == null) {
             store.put("sessionWasLaunched", "false");
-            status.setVisibility(store.bound() ? View.GONE : View.VISIBLE);
-            if (!store.bound()) showProgress("请先绑定电脑。");
+            status.setVisibility(View.GONE);
             refreshBindingSummary();
             cancelConnection.setVisibility(View.GONE);
-            updateComputerAddress();
             refreshDiagnosticsCard();
             if (!hosts.hasFocus()) hosts.setText(bindingAddresses());
         }
         // Restore only a tunnel the user previously enabled; manual disconnect clears this flag.
         if (browserLoginRevision != null) {
+            EmbeddedVpnService.clearLoginReady(this);
+            loginBrowserOpen = loginReadyNotified = false;
             loginPollUntil = android.os.SystemClock.elapsedRealtime() + 25000;
             main.removeCallbacks(loginPoll);
             main.post(loginPoll);
         } else network.resumeIfNeeded(this::renderNetwork);
         main.removeCallbacks(checkAppUpdates);
         main.postDelayed(checkAppUpdates, 15000);
+        if (hasWindowFocus()) showPickerStopNotice();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) showPickerStopNotice();
+    }
+
+    private void showPickerStopNotice() {
+        if (!foreground || isFinishing() || isDestroyed()) return;
+        String message = HubPickerWindow.consumeStopNotice(this, store);
+        if (message != null)
+            HubStreamUi.hubDialog(this)
+                    .setTitle("远程桌面已断开")
+                    .setMessage(message)
+                    .setPositiveButton("知道了", null)
+                    .show();
     }
 
     @Override
@@ -359,7 +362,8 @@ public final class HubActivity extends Activity {
     @Override
     protected void onPause() {
         foreground = false;
-        main.removeCallbacks(loginPoll);
+        if (nearbyDialog != null) nearbyDialog.dismiss();
+        if (!loginBrowserOpen) main.removeCallbacks(loginPoll);
         cancelLocalBinding.set(true);
         if (localBinding != null) localBinding.cancel();
         if (presenceCoordinator != null) presenceCoordinator.cancel();
@@ -372,6 +376,7 @@ public final class HubActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (loginRequest != null) loginRequest.set(true);
+        EmbeddedVpnService.clearLoginReady(this);
         main.removeCallbacks(loginPoll);
         if (Build.VERSION.SDK_INT >= 33 && pageBack != null) Api33Back.unregister(this, pageBack);
         main.removeCallbacks(checkAppUpdates);
@@ -379,6 +384,7 @@ public final class HubActivity extends Activity {
         if (activeCoordinator != null) activeCoordinator.cancel();
         if (presenceCoordinator != null) presenceCoordinator.cancel();
         presenceProbe.close();
+        dismissPcRequest();
         FallbackWait pending = pendingFallback;
         if (pending != null)
             completeFallback(pending, Collections.emptyList(), new java.io.IOException("连接界面已关闭。"));
@@ -394,6 +400,7 @@ public final class HubActivity extends Activity {
         state.putString("hubBrowserLoginRevision", browserLoginRevision);
         state.putBoolean("hubLoginVpnConsent", loginVpnConsent);
         state.putBoolean("hubLoginTunnelStarting", loginTunnelStarting);
+        state.putBoolean("hubLoginBrowserOpen", loginBrowserOpen);
         super.onSaveInstanceState(state);
     }
 
@@ -440,7 +447,7 @@ public final class HubActivity extends Activity {
     }
 
     private void openAccount() {
-        accountParentPage = currentPage == 2 ? 2 : 0;
+        accountParentPage = currentPage == 1 || currentPage == 2 ? currentPage : 0;
         showPage(4);
     }
 
@@ -574,7 +581,7 @@ public final class HubActivity extends Activity {
         view.setDropDownWidth(-1);
         view.setDropDownVerticalOffset(dp(4));
         view.setDropDownHorizontalOffset(0);
-        view.setPopupBackgroundDrawable(new HubGlass(this, 10).veil());
+        view.setPopupBackgroundDrawable(new HubGlass(this, HubTheme.CONTROL_RADIUS).veil());
         view.setElevation(0);
         view.setStateListAnimator(null);
         return view;
@@ -609,18 +616,18 @@ public final class HubActivity extends Activity {
         size.bottomMargin = dp(16);
         content.addView(section, size);
         if (!title.isEmpty()) {
-            TextView heading = label(title, 13, ACCENT_DARK);
+            TextView heading = label(title, 13, MUTED);
             heading.setTypeface(null, Typeface.BOLD);
             LinearLayout.LayoutParams headingSize = new LinearLayout.LayoutParams(-1, -2);
-            headingSize.topMargin = dp(12);
+            headingSize.topMargin = dp(8);
             headingSize.bottomMargin = dp(8);
             section.addView(heading, headingSize);
         }
         LinearLayout card = column();
-        card.setPadding(dp(16), dp(8), dp(16), dp(12));
-        card.setBackground(new HubGlass(this, 16));
-        HubEdge.attach(card, 16);
-        card.setElevation(0);
+        card.setPadding(dp(16), dp(8), dp(16), dp(8));
+        card.setBackground(new HubGlass(this, HubTheme.CARD_RADIUS));
+        HubEdge.attach(card, HubTheme.CARD_RADIUS);
+        HubUiKit.lift(card, 3);
         section.addView(card, new LinearLayout.LayoutParams(-1, -2));
         return card;
     }
@@ -655,11 +662,7 @@ public final class HubActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(8), 0, dp(8));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.TRANSPARENT);
-        bg.setCornerRadius(dp(8));
-        row.setBackground(
-                new RippleDrawable(android.content.res.ColorStateList.valueOf(RIPPLE), bg, null));
+        HubButtons.rowFeedback(row);
         LinearLayout text = column();
         text.setGravity(Gravity.CENTER_VERTICAL);
         TextView heading = label(title, 15, TEXT);
@@ -669,15 +672,15 @@ public final class HubActivity extends Activity {
         secondary.setVisibility(View.GONE);
         text.addView(secondary);
         row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView arrow = label("›", 28, ACCENT_DARK);
+        TextView arrow = label("›", 24, MUTED);
         arrow.setGravity(Gravity.CENTER);
         arrow.setIncludeFontPadding(false);
         arrow.setContentDescription(title + "，打开");
-        row.addView(arrow, new LinearLayout.LayoutParams(dp(28), dp(44)));
+        row.addView(arrow, new LinearLayout.LayoutParams(dp(32), dp(40)));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.topMargin = dp(8);
         parent.addView(row, size);
-        row.setMinimumHeight(dp(52));
+        row.setMinimumHeight(dp(56));
         row.setClickable(true);
         row.setFocusable(true);
         row.setOnClickListener(action);
@@ -749,66 +752,39 @@ public final class HubActivity extends Activity {
         return (TextView) text.getChildAt(1);
     }
 
-    /** Compact entry cards keep the common actions visible without a long settings scroll. */
-    private View moduleCell(
-            String title, String detail, boolean primary, View.OnClickListener action) {
+    private View moduleCell(String title, String glyph, boolean primary, View.OnClickListener action) {
         LinearLayout cell = column();
         cell.setGravity(Gravity.CENTER);
-        cell.setPadding(dp(16), dp(14), dp(16), dp(14));
-        cell.setBackground(moduleBackground(primary, false));
-        TextView name = label(title, 16, primary ? HubTheme.onAccent(this) : ACCENT_DARK);
+        cell.setPadding(dp(6), dp(9), dp(6), dp(8));
+        cell.setBackground(HubButtons.background(this, primary, false));
+        HubUiKit.lift(cell, primary ? 5 : 3);
+        HubMotion.tapFeedback(cell);
+        modeActions.add(cell);
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(new HubControlGlyph(glyph, primary ? ON_ACCENT : ACCENT_DARK, dp(23)));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        cell.addView(icon, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        TextView name = label(title, 14, primary ? ON_ACCENT : ACCENT_DARK);
+        name.setDuplicateParentStateEnabled(true);
         name.setGravity(Gravity.CENTER);
         name.setTypeface(null, Typeface.BOLD);
-        TextView caption = label(detail, 12, MUTED);
-        caption.setMaxLines(2);
-        cell.addView(name);
-        caption.setVisibility(View.GONE);
-        cell.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-        cell.setMinimumHeight(dp(56));
+        LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(-2, -2);
+        labelSize.topMargin = dp(5);
+        cell.addView(name, labelSize);
+        cell.setMinimumHeight(dp(80));
         cell.setClickable(true);
         cell.setFocusable(true);
         cell.setOnClickListener(action);
-        HubMotion.tapFeedback(cell);
-        cell.setTag(Boolean.valueOf(primary));
-        modeActions.add(cell);
+        HubEdge.attach(cell, HubTheme.CONTROL_RADIUS);
         return cell;
     }
 
-    private android.graphics.drawable.Drawable moduleBackground(boolean primary, boolean disabled) {
-        GradientDrawable face = new GradientDrawable();
-        face.setColor(disabled ? FIELD : primary ? HubTheme.primary(this) : SELECTED);
-        face.setCornerRadius(dp(12));
-        if (disabled) face.setStroke(dp(1), BORDER);
-        return new RippleDrawable(android.content.res.ColorStateList.valueOf(RIPPLE), face, null);
-    }
-
-    private void moduleRow(LinearLayout parent, View first, View second) {
-        HubWindowLayout.ActionRow row = new HubWindowLayout.ActionRow(this, 176, 12);
-        row.addView(first);
-        row.addView(second);
+    private LinearLayout moduleRow(LinearLayout parent, View... items) {
+        HubWindowLayout.ActionRow row = new HubWindowLayout.ActionRow(this, 160, 8);
+        row.setClipChildren(false);
+        for (View item : items) row.addView(item);
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private void moduleRow3(LinearLayout parent, View first, View second, View third) {
-        if (!isLandscapeWindow() || HubWindowLayout.of(this).compact()) {
-            LinearLayout stack = column();
-            addStackedMode(stack, first);
-            addStackedMode(stack, second);
-            addStackedMode(stack, third);
-            parent.addView(stack, new LinearLayout.LayoutParams(-1, -2));
-            return;
-        }
-        HubWindowLayout.ActionRow row = new HubWindowLayout.ActionRow(this, 160, 16);
-        row.addView(first);
-        row.addView(second);
-        row.addView(third);
-        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private void addStackedMode(LinearLayout parent, View item) {
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
-        size.bottomMargin = dp(8);
-        parent.addView(item, size);
+        return row;
     }
 
     private Button button(
@@ -901,11 +877,13 @@ public final class HubActivity extends Activity {
         FrameLayout centered = new FrameLayout(this);
         scroll.addView(centered, new ScrollView.LayoutParams(-1, -2));
         HubWindowLayout layout = HubWindowLayout.of(this);
+        scroll.setPadding(0, 0, 0, dp(HubNavigation.dockInset(layout)));
+        scroll.setClipToPadding(false);
         page.setPadding(
                 dp(layout.pageInsetDp()),
                 dp(layout.compact() ? 16 : 24),
                 dp(layout.pageInsetDp()),
-                dp(30 + HubNavigation.dockInset(layout)));
+                dp(32));
         scroll.setVerticalScrollBarEnabled(false);
         int width = dp(Math.max(1, Math.min(layout.widthDp - layout.railWidthDp(), maxDp)));
         int gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
@@ -921,13 +899,9 @@ public final class HubActivity extends Activity {
         return new Rect(0, 0, point.x, point.y);
     }
 
-    private boolean isLandscapeWindow() {
-        Rect bounds = windowBounds();
-        return bounds.width() > bounds.height();
-    }
-
     private void showPage(int pageIndex) {
         if (pageSlot == null || pageIndex < 0 || pageIndex > 6 || pageIndex == 3) return;
+        if (pageIndex != 1 && nearbyDialog != null) nearbyDialog.dismiss();
         boolean entering = !pageShown || currentPage != pageIndex;
         View previous = pageShown ? pageSlot.getChildAt(pageSlotIndex(currentPage)) : null;
         boolean forward = pageIndex > currentPage;
@@ -954,6 +928,7 @@ public final class HubActivity extends Activity {
                 if (frame instanceof FrameLayout
                         && ((FrameLayout) frame).getChildAt(0) instanceof LinearLayout)
                     HubMotion.cardsIn((LinearLayout) ((FrameLayout) frame).getChildAt(0));
+                if (pageIndex == 0) HubMotion.actionRailIn(homeActions);
             }
         }
         pageShown = true;
@@ -974,6 +949,7 @@ public final class HubActivity extends Activity {
     }
 
     private void build() {
+        if (nearbyDialog != null) nearbyDialog.dismiss();
         pageShown = false;
         actions.clear();
         modeActions.clear();
@@ -1002,10 +978,8 @@ public final class HubActivity extends Activity {
                         pageSlot,
                         navigationPage(currentPage),
                         index -> {
-                            if (index == 3) {
-                                returningFromFiles = true;
-                                HubFilesActivity.open(this);
-                            } else showPage(index);
+                            if (index == 3) openFiles();
+                            else showPage(index);
                         });
         page.addView(navigation.view, new FrameLayout.LayoutParams(-1, -1));
 
@@ -1021,11 +995,33 @@ public final class HubActivity extends Activity {
         setBusy(busy);
     }
 
+    void rebuildLayout() {
+        if (!isFinishing() && (Build.VERSION.SDK_INT < 17 || !isDestroyed())) build();
+    }
+
+    private void openFiles() {
+        returningFromFiles = true;
+        HubFilesActivity.open(this, navigationPage(currentPage));
+    }
+
+    private void buildWelcome() {
+        LinearLayout welcome = card("");
+        welcome.setPadding(dp(16), dp(16), dp(16), dp(16));
+        welcome.addView(label("1　电脑端点「绑定设备」", 16, TEXT));
+        gap(welcome, 8);
+        welcome.addView(label("2　查找附近电脑，输入 6 位短码", 16, TEXT));
+        gap(welcome, 8);
+        welcome.addView(label("3　核对校验码，在电脑确认", 16, TEXT));
+        gap(welcome, 8);
+        button(welcome, "添加电脑", true, v -> showPage(1));
+    }
+
     private void buildHomePage(LinearLayout home) {
         content = home;
         LinearLayout homeHeader = new LinearLayout(this);
         homeHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label("全部设备", 24, TEXT);
+        boolean bound = store.bound();
+        TextView title = label(bound ? "全部设备" : "InPalm", 24, TEXT);
         title.setTypeface(null, Typeface.BOLD);
         homeHeader.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         Button add =
@@ -1077,36 +1073,45 @@ public final class HubActivity extends Activity {
         more.setContentDescription("更多");
         more.setGravity(Gravity.CENTER);
         more.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        ((LinearLayout.LayoutParams) more.getLayoutParams()).setMarginStart(dp(8));
         HubButtons.apply(add, false);
         HubButtons.apply(more, false);
+        if (HubWindowLayout.of(this).compact()) add.setTextSize(22);
+        more.setTextSize(20);
+        if (!bound) add.setVisibility(View.GONE);
+        // Keep the usual 48dp target, but allow the line box to grow with accessibility text.
+        add.getLayoutParams().height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        if (HubWindowLayout.of(this).compact()) add.setPadding(0, dp(8), 0, dp(8));
         more.setPadding(0, 0, 0, 0);
         home.addView(homeHeader, new LinearLayout.LayoutParams(-1, -2));
-        gap(home, 8);
+        if (!bound) {
+            gap(home, 16);
+            buildWelcome();
+        }
         HubHomeDeviceView device =
                 new HubHomeDeviceView(
                         this,
                         home,
-                        store.get("deviceName", "未绑定电脑"),
+                        store.get("deviceName", store.bound() ? "我的电脑" : "未绑定电脑"),
                         TEXT,
                         MUTED,
                         SELECTED,
                         ACCENT_DARK,
                         () -> showPage(6));
         LinearLayout computer = device.computer;
+        if (!bound) computer.setVisibility(View.GONE);
         homePreview = device.preview;
         computerName = device.computerName;
         deviceStateDot = device.stateDot;
         deviceState = device.state;
-        gap(computer, 18);
+        gap(computer, 16);
         computer.setOnClickListener(v -> showPage(6));
         computer.setFocusable(true);
-        moduleRow(
+        homeActions = moduleRow(
                 computer,
+                moduleCell("远程桌面", "screen", true, v -> startSession("remote", "auto", 0)),
                 moduleCell(
-                        "远程控制", "查看并操作电脑主屏", true, v -> startSession("remote", "auto", false, 0)),
-                moduleCell(
-                        "用作副屏",
-                        "作为电脑第二块屏幕",
+                        "用作副屏", "windows",
                         false,
                         v ->
                                 HubStreamUi.hubDialog(this)
@@ -1117,27 +1122,15 @@ public final class HubActivity extends Activity {
                                                         startSession(
                                                                 "tablet",
                                                                 which == 0 ? "lan" : "usb",
-                                                                false,
                                                                 selectedOrientation()))
-                                        .show()));
+                                        .show()),
+                moduleCell("文件与传图", "file", false, v -> openFiles()));
 
-        gap(computer, 20);
-        View connectionDivider = new View(this);
-        connectionDivider.setBackgroundColor(BORDER);
-        computer.addView(connectionDivider, new LinearLayout.LayoutParams(-1, dp(1)));
-        gap(computer, 16);
-        homeChannel = label("", 13, MUTED);
-        computer.addView(homeChannel);
-        gap(computer, 8);
-        lastConnectionSummary = label("", 13, MUTED);
-        computer.addView(lastConnectionSummary);
-        refreshDiagnosticsCard();
-        updateComputerAddress();
-        textButton(computer, "查看设备详情 ›", ACCENT_DARK, v -> showPage(6));
-        status = label(store.bound() ? "" : "点“+ 添加电脑”绑定。", 14, MUTED);
-        status.setVisibility(store.bound() ? View.GONE : View.VISIBLE);
+        status = label("", 14, TEXT);
+        status.setPadding(0, dp(8), 0, 0);
+        status.setVisibility(View.GONE);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        computer.addView(status);
+        (bound ? computer : home).addView(status);
         renderDeviceState();
         cancelConnection =
                 button(
@@ -1153,6 +1146,68 @@ public final class HubActivity extends Activity {
                             }
                         });
         cancelConnection.setVisibility(View.GONE);
+        connectionInfo = column();
+        computer.addView(connectionInfo);
+        gap(connectionInfo, 16);
+        View connectionDivider = new View(this);
+        connectionDivider.setBackgroundColor(BORDER);
+        connectionInfo.addView(connectionDivider, new LinearLayout.LayoutParams(-1, dp(1)));
+        LinearLayout issue = new HubWindowLayout.ActionRow(this, 120, 8);
+        issue.setGravity(Gravity.CENTER_VERTICAL);
+        connectionInfo.addView(issue, -1, -2);
+        lastConnectionSummary = label("", 14, WARNING);
+        lastConnectionSummary.setTypeface(null, Typeface.BOLD);
+        issue.addView(lastConnectionSummary);
+        failureDetails = textButton(issue, "查看连接诊断 ›", ACCENT_DARK, v -> showConnectionDiagnostics());
+        failureDetails.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        lastConnectionHint = label("", 14, TEXT);
+        lastConnectionHint.setPadding(0, 0, 0, dp(8));
+        connectionInfo.addView(lastConnectionHint);
+        refreshDiagnosticsCard();
+        for (HubBindings.Device saved : store.bindings()) {
+            if (saved.active) continue;
+            HubHomeDeviceView other = new HubHomeDeviceView(this, home, saved.name, TEXT, MUTED,
+                    SELECTED, ACCENT_DARK, () -> selectComputer(saved.id));
+            other.state.setText("已保存");
+            other.computer.setContentDescription("切换至 " + saved.name);
+            other.computer.getChildAt(0).setContentDescription("切换至 " + saved.name);
+            other.computer.setOnClickListener(v -> selectComputer(saved.id));
+            other.computer.setFocusable(true);
+        }
+    }
+
+    private boolean canChangeComputer() {
+        if (busy || activeCoordinator != null || HubFileService.busy()
+                || Game.isHubConnectionStopping() || HubSessionLease.bindingChangeBlocked(this)) {
+            showProgress("请先结束当前连接或文件传输；若上次收尾未完成，请重连当前电脑后再切换。");
+            return false;
+        }
+        return true;
+    }
+
+    private void resetComputerViews() {
+        if (presenceCoordinator != null) presenceCoordinator.cancel();
+        computerOnline = false;
+        presenceValidUntil = 0;
+        nextPresenceAt = 0;
+        presenceHost = "";
+        mediaState = "";
+        lastOperationFailed = false;
+        if (receiverDialog != null) receiverDialog.dismiss();
+        receiverDialogId = "";
+        currentPage = 0;
+        build();
+    }
+
+    private void selectComputer(String id) {
+        if (!canChangeComputer()) return;
+        try {
+            store.selectBinding(id);
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            showProgress(error.getMessage());
+            return;
+        }
+        resetComputerViews();
     }
 
     private void buildBindingPage(LinearLayout connection) {
@@ -1160,19 +1215,11 @@ public final class HubActivity extends Activity {
         pageHeader(connection, "添加电脑", "返回全部设备");
         bindingFeedback = pageFeedback(connection);
         buildAddressBinding();
-        LinearLayout binding = card("其他绑定方式");
-        bindingSummary = label("", 15, TEXT);
-        binding.addView(bindingSummary);
-        bindingForm = column();
-        binding.addView(bindingForm);
-        textButton(
-                binding,
-                "使用完整绑定码",
-                ACCENT_DARK,
-                v -> {
-                    fullBindingOpen = !fullBindingOpen;
-                    HubMotion.panelVisible(this, bindingForm, fullBindingOpen, null);
-                });
+        bindingForm = card("");
+        TextView heading = label("使用完整绑定码", 16, TEXT);
+        heading.setTypeface(null, Typeface.BOLD);
+        bindingForm.addView(heading);
+        bindingForm.addView(label("旧版共享绑定无需短码，无法单独撤销，请勿转发。", 14, MUTED));
         hosts = field(bindingForm, "电脑地址", "输入电脑地址", false);
         hosts.setId(View.generateViewId());
         hosts.setContentDescription("电脑地址");
@@ -1181,7 +1228,9 @@ public final class HubActivity extends Activity {
         invitation.setContentDescription("电脑端设备绑定码");
         invitation.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         button(bindingForm, "验证并绑定", true, v -> bindComputer());
-        checkComputerButton = null;
+        Button remote = textButton(connection, "设置异地连接 ›", ACCENT_DARK, v -> openAccount());
+        remote.setGravity(Gravity.CENTER);
+        ((LinearLayout.LayoutParams) remote.getLayoutParams()).topMargin = 0;
         refreshBindingSummary();
     }
 
@@ -1190,7 +1239,7 @@ public final class HubActivity extends Activity {
         pageHeader(accountPage, "账号与连接", "返回上一级");
         accountFeedback = pageFeedback(accountPage);
         buildProviderCard();
-        LinearLayout account = card("账号与异地连接");
+        LinearLayout account = card("异地连接");
         networkStatus = label("正在读取异地网络状态…", 14, MUTED);
         account.addView(networkStatus);
         networkDetails = label("", 14, TEXT);
@@ -1214,7 +1263,7 @@ public final class HubActivity extends Activity {
         account.addView(remoteAccount);
         loginAccountButton = button(remoteAccount, "登录连接账号", false, v -> loginAccount());
         cancelNetworkLoginButton = button(remoteAccount, "取消等待授权", false, v -> {
-            endBrowserLogin("已取消等待。已保存的连接账号不受影响。");
+            endBrowserLogin("已停止等待，已保存的账号不受影响。可重新登录或连接。");
         });
         authorizationButton = button(remoteAccount, "打开账号授权页", false, v -> openAuthorization());
         copyAuthorizationButton =
@@ -1230,7 +1279,7 @@ public final class HubActivity extends Activity {
                             ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
                                     .setPrimaryClip(
                                             ClipData.newPlainText("InPalm账号授权", authorizationUrl));
-                            showProgress("授权链接已复制。");
+                            showProgress("授权链接已复制。请在浏览器里打开，完成授权后回到 InPalm。");
                         });
         connectNetworkButton =
                 button(
@@ -1271,7 +1320,6 @@ public final class HubActivity extends Activity {
         updateAccountActions(accountRequired, false, false);
         gap(account, 12);
         account.addView(label("账号内的电脑", 15, TEXT));
-        account.addView(label("离线电脑可从本机列表移除；彻底删除账号内设备需到相应账号后台。", 13, MUTED));
         peerList = column();
         account.addView(peerList);
     }
@@ -1281,15 +1329,15 @@ public final class HubActivity extends Activity {
         TextView settingsTitle = label("设置", 24, TEXT);
         settingsTitle.setTypeface(null, Typeface.BOLD);
         settings.addView(settingsTitle);
-        gap(settings, 18);
+        gap(settings, 16);
         HubSettingsGroups.appearance(this, this::switchTheme);
         LinearLayout connectionSettings = card("连接");
         settingLink(connectionSettings, "账号与连接", "", v -> openAccount());
 
         HubSettingsGroups.tablet(this, store, TEXT,
                 orientation -> selectedOrientationIndex = orientation, this::showProgress);
-        LinearLayout display = card("远程控制");
-        settingLink(display, "远程控制画质", "", v -> showQualityPresets());
+        LinearLayout display = card("远程桌面");
+        settingLink(display, "远程桌面画质", "", v -> showQualityPresets());
         final View[] panelMode = {null};
         panelMode[0] =
                 settingLink(
@@ -1341,34 +1389,28 @@ public final class HubActivity extends Activity {
                                     .show());
         LinearLayout help = card("帮助");
         settingLink(help, "使用手册", "", v -> showManual());
-        LinearLayout authorization = card("设备授权");
-        Button clearBinding =
-                textButton(
+        LinearLayout authorization = card("安全与权限");
+        authorization.addView(label("电脑端「设备权限」可撤销短码授权。", 14, MUTED));
+        textButton(
                         authorization,
                         "清除当前电脑绑定",
                         DANGER,
                         v ->
                                 HubStreamUi.hubDialog(this)
                                         .setTitle("清除电脑绑定？")
-                                        .setMessage("清除后需要重新输入电脑端绑定码，已保存的串流证书也会失效。")
+                                        .setMessage("将清除本机的绑定、预览和旧版登录密码，之后需要重新配对。要撤销短码授权，请在电脑的「设备权限」中操作。")
                                         .setNegativeButton("取消", null)
                                         .setPositiveButton(
                                                 "清除",
                                                 (dialog, which) -> {
+                                                    if (!canChangeComputer()) return;
                                                     store.clearBinding();
-                                                    refreshBindingSummary();
-                                                    refreshPreview();
-                                                    computerOnline = false;
-                                                    presenceValidUntil = 0;
-                                                    lastOperationFailed = false;
-                                                    mediaState = "";
-                                                    computerName.setText("未绑定电脑");
+                                                    resetComputerViews();
                                                     showProgress("电脑绑定已清除。");
                                                 })
                                         .show()
                                         .getButton(AlertDialog.BUTTON_POSITIVE)
                                         .setTextColor(DANGER));
-        settings.addView(label("InPalm — Control stays in your palm.", 13, MUTED));
     }
 
     private void buildAudioVideoPage(LinearLayout advancedPage) {
@@ -1383,38 +1425,44 @@ public final class HubActivity extends Activity {
         detailsState = label("", 14, MUTED);
         detailsState.setPadding(dp(48), 0, 0, dp(8));
         devicePage.addView(detailsState);
+        detailsFeedback = label("", 14, MUTED);
+        detailsFeedback.setVisibility(View.GONE);
+        detailsFeedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        devicePage.addView(detailsFeedback);
         LinearLayout preview = card("");
         preview.setPadding(dp(16), dp(16), dp(16), dp(16));
         FrameLayout previewArea = new FrameLayout(this);
         GradientDrawable previewSurface =
                 new GradientDrawable(
-                        GradientDrawable.Orientation.TOP_BOTTOM, new int[] {FIELD, SELECTED});
+                        GradientDrawable.Orientation.TOP_BOTTOM, new int[] {SURFACE, FIELD});
         previewSurface.setCornerRadius(dp(8));
         previewArea.setBackground(previewSurface);
         previewArea.setClipToOutline(true);
         preview.addView(previewArea, new LinearLayout.LayoutParams(-1, dp(220)));
         detailsPreview = new ImageView(this);
         detailsPreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        detailsPreview.setContentDescription("上次连接预览，仅保存在此平板");
+        detailsPreview.setContentDescription("本机缓存的上次连接预览");
         previewArea.addView(detailsPreview, new FrameLayout.LayoutParams(-1, -1));
-        previewCaption = label("连接成功后显示预览\n仅保存在此平板", 13, MUTED);
+        previewCaption = label("暂无预览", 13, MUTED);
         previewCaption.setGravity(Gravity.CENTER);
         previewCaption.setPadding(dp(16), dp(16), dp(16), dp(16));
         previewArea.addView(previewCaption, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout operations = card("连接与操作");
         moduleRow(
                 operations,
-                moduleCell("远程控制", "进入电脑桌面", true, v -> startSession("remote", "auto", false, 0)),
+                moduleCell("远程桌面", "screen", true, v -> startSession("remote", "auto", 0)),
                 moduleCell(
-                        "用作副屏",
-                        "作为电脑第二块屏幕",
+                        "用作副屏", "windows",
                         false,
-                        v -> startSession("tablet", "auto", false, selectedOrientation())));
-        settingLink(operations, "文件传输", "浏览电脑文件和传输任务", v -> HubFilesActivity.open(this));
+                        v -> startSession("tablet", "auto", selectedOrientation())));
+        settingLink(operations, "文件与传图", "浏览共享文件夹和传输任务", v -> openFiles());
         settingLink(operations, "连接诊断", "查看最近连接记录并检查连接", v -> showConnectionDiagnostics());
         settingLink(operations, "连接地址", "已绑定电脑的地址信息", v -> showConnectionAddresses());
         settingLink(operations, "设备设置", "方向、画质、输入与声音", v -> showPage(2));
-        LinearLayout previews = card("本机预览");
+        LinearLayout previews = card("安全与权限");
+        previews.addView(label("仅可浏览电脑授权的目录。", 14, TEXT));
+        gap(previews, 8);
+        previews.addView(label("InPalm 隐私保护：电脑按 Ctrl+Alt+F12 恢复。", 14, MUTED));
         textButton(
                 previews,
                 "清除上次连接预览",
@@ -1422,7 +1470,7 @@ public final class HubActivity extends Activity {
                 v ->
                         HubStreamUi.hubDialog(this)
                                 .setTitle("清除电脑预览？")
-                                .setMessage("只清除此平板缓存的预览图片；下次连接成功后会重新生成。")
+                                .setMessage("只清除本机缓存的预览图片；下次连接成功后会重新生成。")
                                 .setNegativeButton("取消", null)
                                 .setPositiveButton(
                                         "清除",
@@ -1452,8 +1500,8 @@ public final class HubActivity extends Activity {
                     target.setImageResource(R.drawable.ic_hub_computer);
                     target.setImageTintList(
                             android.content.res.ColorStateList.valueOf(ACCENT_DARK));
-                    target.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-                    target.setPadding(dp(12), dp(12), dp(12), dp(12));
+                    target.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    target.setPadding(dp(16), dp(16), dp(16), dp(16));
                 }
             }
     }
@@ -1513,15 +1561,15 @@ public final class HubActivity extends Activity {
         LinearLayout sections = column();
         sections.setPadding(dp(24), dp(8), dp(24), dp(16));
         scroll.addView(sections);
-        manualSection(sections, "添加电脑", "电脑点“+ 绑定设备”，平板填写显示的 IPv4 和六位短码；核对两端校验码后，在电脑点“允许绑定”。");
+        manualSection(sections, "添加电脑", "两端连接同一网络或使用 USB 网络共享。电脑点「绑定设备」，本机点「添加电脑」→「查找附近电脑」。选中电脑并输入 6 位短码，两端校验码一致才在电脑点「允许绑定」。");
         manualSection(sections, "连接", "同一网络直接连接。外出前，在“账号与连接”中选择两端相同的异地通道并登录。");
-        manualSection(sections, "副屏", "平板点“用作副屏”；电脑发起时，先在平板开启接收请求，再在电脑“全部设备”的对应卡片点“连接副屏”。");
-        manualSection(sections, "文件", "电脑在设备权限中允许访问并选择目录。平板文件页可浏览、下载或发送；删除权限单独开启。");
+        manualSection(sections, "无线副屏", "点「用作副屏」并选择「无线网络」。由电脑发起时，先在本机「设置 → 副屏」开启「接收电脑副屏请求」，再在电脑点「连接副屏」。");
+        manualSection(sections, "文件与传图", "在电脑的「设备权限」中开启文件访问，选择共享目录。在手机或平板点「文件与传图」，浏览、下载或发送文件和图片。");
         manualSection(
                 sections,
                 "键盘",
                 "Ctrl+Alt+Tab 切换电脑窗口。可选“系统快捷键”需手动授权：Alt+Tab 按住选择、松开确认，Win+Tab 打开任务视图。");
-        manualSection(sections, "停止连接", "电脑顶栏可断开连接或暂停接受连接。暂停会断开当前连接，重启后仍保持暂停。Ctrl+Alt+F12 恢复隐私屏。");
+        manualSection(sections, "停止连接", "点电脑顶栏的连接状态，可断开或暂停接受连接。重启后仍保持暂停，可在同一位置恢复。使用 InPalm 隐私保护时，在电脑按 Ctrl+Alt+F12 恢复画面。");
         HubStreamUi.hubDialog(this)
                 .setTitle("使用手册")
                 .setView(scroll)
@@ -1601,6 +1649,7 @@ public final class HubActivity extends Activity {
         }
         java.util.concurrent.atomic.AtomicBoolean request = new java.util.concurrent.atomic.AtomicBoolean();
         loginRequest = request;
+        accountFeedback.setVisibility(View.GONE);
         String revision = store.get("transportRevision", "");
         renderLoginActions();
         networkStatus.setText("正在获取账号授权地址…");
@@ -1648,16 +1697,21 @@ public final class HubActivity extends Activity {
         loginConnectRequest = null;
         browserLoginRevision = null;
         loginVpnConsent = loginTunnelStarting = false;
+        loginBrowserOpen = loginReadyNotified = false;
+        EmbeddedVpnService.clearLoginReady(this);
         main.removeCallbacks(loginPoll);
         renderLoginActions();
-        if (message != null) networkStatus.setText(message);
+        if (message != null) {
+            accountFeedback.setVisibility(View.GONE);
+            networkStatus.setText(message);
+        }
     }
 
     private void pollBrowserLogin() {
-        if (!foreground || isFinishing() || browserLoginRevision == null || loginVpnConsent) return;
+        if ((!foreground && !loginBrowserOpen) || isFinishing() || browserLoginRevision == null || loginVpnConsent) return;
         if (!liveBrowserLogin()) { endBrowserLogin(null); return; }
         if (android.os.SystemClock.elapsedRealtime() >= loginPollUntil) {
-            endBrowserLogin(loginTunnelStarting ? "隧道仍未就绪，请重试连接。" : "等待浏览器授权超时，可以重试。");
+            endBrowserLogin(loginTunnelStarting ? "异地连接超时，请重新连接。" : "等待授权超时。请检查浏览器中的授权结果，再重试登录。");
             return;
         }
         main.removeCallbacks(loginPoll);
@@ -1667,8 +1721,15 @@ public final class HubActivity extends Activity {
         long attemptDeadline = loginPollUntil;
         network.status((state, error) -> {
             loginPollInFlight = false;
-            if (!foreground || isDestroyed() || !liveBrowserLogin() || attemptDeadline != loginPollUntil ||
+            if ((!foreground && !loginBrowserOpen) || isDestroyed() || !liveBrowserLogin() || attemptDeadline != loginPollUntil ||
                     state == null || !state.revision.equals(browserLoginRevision)) return;
+            if (!foreground) {
+                if (error == null && state.loggedIn() && !"NeedsMachineAuth".equals(state.state) && !loginReadyNotified) {
+                    loginReadyNotified = true;
+                    EmbeddedVpnService.showLoginReady(this);
+                }
+                return;
+            }
             renderNetwork(state, null);
             if (state.vpnActive && state.loggedIn()) { endBrowserLogin(null); return; }
             if (!state.loggedIn() || "NeedsMachineAuth".equals(state.state) || loginTunnelStarting || loginVpnConsent) return;
@@ -1711,6 +1772,8 @@ public final class HubActivity extends Activity {
             providerManual.setEnabled(!value);
         }
         busy = value;
+        homeActions.setVisibility(busy ? View.GONE : View.VISIBLE);
+        connectionInfo.setVisibility(busy ? View.GONE : lastConnectionHint.getVisibility());
         if (value && presenceCoordinator != null) presenceCoordinator.cancel();
         for (Button button : actions)
             if (button != cancelConnection) {
@@ -1720,11 +1783,6 @@ public final class HubActivity extends Activity {
         for (View view : modeActions) {
             view.setEnabled(!value);
             view.setAlpha(1f);
-            if (!(view.getTag() instanceof Boolean)) continue;
-            boolean primary = Boolean.TRUE.equals(view.getTag());
-            view.setBackground(moduleBackground(primary, value));
-            ((TextView) ((LinearLayout) view).getChildAt(0))
-                    .setTextColor(value ? MUTED : primary ? HubTheme.onAccent(this) : ACCENT_DARK);
         }
         renderDeviceState();
         updateProviderApply();
@@ -1778,7 +1836,6 @@ public final class HubActivity extends Activity {
                                 nextPresenceAt = android.os.SystemClock.elapsedRealtime() + 12000;
                                 setBusy(false);
                                 computerName.setText(store.get("deviceName", "我的电脑"));
-                                updateComputerAddress();
                                 refreshBindingSummary();
                                 refreshDiagnosticsCard();
                                 if (!hosts.hasFocus()) hosts.setText(bindingAddresses());
@@ -1797,14 +1854,21 @@ public final class HubActivity extends Activity {
         }
         long now = android.os.SystemClock.elapsedRealtime();
         String networkKey = HubNetworkStamp.current();
-        if (now >= presenceValidUntil || !networkKey.equals(presenceNetwork)) {
+        if (!networkKey.equals(presenceNetwork)) {
+            presenceNetwork = networkKey;
+            presenceValidUntil = nextPresenceAt = 0;
+            if (presenceCoordinator != null) presenceCoordinator.cancel();
+        }
+        if (now >= presenceValidUntil) {
             computerOnline = false;
             mediaState = "";
+            presenceHost = "";
             renderDeviceState();
         }
         if (busy || presenceChecking || !store.bound() || now < nextPresenceAt) return;
         presenceChecking = true;
         nextPresenceAt = now + 12000;
+        if (!computerOnline) renderDeviceState();
         final String revision = store.get("bindingRevision", "");
         HubSessionCoordinator checker = presenceProbe.create(this);
         presenceCoordinator = checker;
@@ -1818,9 +1882,9 @@ public final class HubActivity extends Activity {
                             || !foreground
                             || busy
                             || checker.isCancelled()
+                            || !networkKey.equals(presenceNetwork)
                             || !revision.equals(store.get("bindingRevision", ""))) return;
                     computerOnline = checked != null;
-                    presenceNetwork = networkKey;
                     presenceHost = checked == null ? "" : checker.selectedHost();
                     presenceValidUntil =
                             checked == null ? 0 : android.os.SystemClock.elapsedRealtime() + 15000;
@@ -1833,10 +1897,12 @@ public final class HubActivity extends Activity {
                                 || (tablet != null && tablet.optBoolean("streaming")))
                             mediaState = " · 正在串流";
                         else if (tablet != null && tablet.optBoolean("desktopCleanupPending"))
-                            mediaState = " · 正在回收副屏";
+                            mediaState =
+                                    tablet.optBoolean("tabletDisplayCloned")
+                                            ? " · 请在电脑显示设置中断开复制的虚拟屏"
+                                            : " · 正在回收副屏";
                     }
                     renderDeviceState();
-                    updateComputerAddress();
                 });
     }
 
@@ -1847,11 +1913,12 @@ public final class HubActivity extends Activity {
                     TextView target =
                             currentPage == 1
                                     ? bindingFeedback
-                                    : currentPage == 4 ? accountFeedback : status;
+                                    : currentPage == 4 ? accountFeedback
+                                    : currentPage == 6 ? detailsFeedback : status;
                     if (target == null) return;
                     target.setText(message == null ? "操作未完成，请重试。" : message);
                     target.setVisibility(View.VISIBLE);
-                    if (currentPage == 1 || currentPage == 4)
+                    if (currentPage == 1 || currentPage == 4 || currentPage == 6)
                         target.post(
                                 () ->
                                         target.requestRectangleOnScreen(
@@ -1866,20 +1933,28 @@ public final class HubActivity extends Activity {
 
     private void refreshDiagnosticsCard() {
         if (lastConnectionSummary == null) return;
-        String summary = "尚无连接记录";
+        connectionInfo.setVisibility(!busy && store.bound() ? View.VISIBLE : View.GONE);
+        JSONObject record;
         try {
-            JSONObject record = new JSONObject(HubSessionDiagnostics.read(this));
-            long started = record.optLong("startedAt", 0);
-            if (started > 0) {
-                JSONObject phases = record.optJSONObject("phases");
-                boolean shown = phases != null && phases.has("first-frame");
-                summary =
-                        (shown ? "最近连接 " : "最近尝试 ")
-                                + android.text.format.DateFormat.format("MM-dd HH:mm", started);
-            }
-        } catch (Exception ignored) {
+            record = new JSONObject(store.get("sessionDiagnostics", "{}"));
+        } catch (org.json.JSONException ignored) {
+            record = new JSONObject();
         }
-        lastConnectionSummary.setText(summary);
+        long started = store.bound() ? record.optLong("startedAt", 0) : 0;
+        String hint = started > 0 ? HubConnectionFeedback.sessionHint(record) : null;
+        lastConnectionHint.setText(hint);
+        lastConnectionHint.setVisibility(hint == null ? View.GONE : View.VISIBLE);
+        connectionInfo.setVisibility(busy ? View.GONE : lastConnectionHint.getVisibility());
+        failureDetails.setVisibility(lastConnectionHint.getVisibility());
+        lastConnectionSummary.setVisibility(lastConnectionHint.getVisibility());
+        if (hint == null) {
+            lastConnectionSummary.setText("");
+            return;
+        }
+        JSONObject phases = record.optJSONObject("phases");
+        long first = phases == null ? -1 : phases.optLong("first-frame", -1);
+        String mode = "tablet".equals(record.optString("mode")) ? "副屏" : "远程桌面";
+        lastConnectionSummary.setText("上次" + mode + (first >= 0 ? "中断" : "未完成"));
     }
 
     private void showConnectionDiagnostics() {
@@ -1916,9 +1991,13 @@ public final class HubActivity extends Activity {
                                         v -> {
                                             Button check =
                                                     dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+                                            result.setVisibility(View.VISIBLE);
+                                            if (!store.bound()) {
+                                                result.setText("请先点「添加电脑」→「查找附近电脑」完成绑定。");
+                                                return;
+                                            }
                                             check.setEnabled(false);
                                             result.setText("正在检查…");
-                                            result.setVisibility(View.VISIBLE);
                                             worker.execute(
                                                     () -> {
                                                         String message;
@@ -1964,47 +2043,72 @@ public final class HubActivity extends Activity {
         String addresses = android.text.TextUtils.join("\n\n", annotated);
         String detail = addresses.isEmpty() ? "尚未发现可用的 IPv4 地址" : addresses;
         if (store.bound()) detail += "\n\n已绑定，可检查电脑状态或开始连接。";
-        HubStreamUi.hubDialog(this)
+        AlertDialog.Builder dialog = HubStreamUi.hubDialog(this)
                 .setTitle("连接地址")
                 .setMessage(detail)
-                .setPositiveButton("取消", null)
-                .show();
+                .setPositiveButton("取消", null);
+        if (store.bound())
+            dialog.setNeutralButton("更新地址", (d, w) -> showAddressUpdate());
+        dialog.show();
     }
 
-    private void updateComputerAddress() {
-        if (homeChannel != null) {
-            String channel = "通道待设置";
-            try {
-                channel =
-                        computerOnline && !presenceHost.isEmpty()
-                                ? actualRoute(presenceHost) + " · " + presenceHost
-                                : "实际连接待检测";
-            } catch (IllegalArgumentException ignored) {
-            }
-            homeChannel.setText(store.bound() ? channel : "添加电脑后显示连接信息");
-        }
+    private void showAddressUpdate() {
+        if (busy || !store.bound()) return;
+        LinearLayout panel = column();
+        panel.setPadding(dp(24), dp(8), dp(24), dp(8));
+        EditText address = field(panel, "电脑 IPv4 地址", "输入电脑当前显示的 IPv4", false);
+        address.setInputType(InputType.TYPE_CLASS_TEXT);
+        address.setSingleLine(true);
+        address.setText(store.get("lastHost", ""));
+        AlertDialog dialog = HubStreamUi.hubDialog(this)
+                .setTitle("更新电脑地址")
+                .setView(panel)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("验证并保存", null)
+                .create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String host = address.getText().toString().trim();
+                    if (!HubRoutes.isUsableIpv4(host)) {
+                        address.setError("请输入 IPv4 地址，不含端口或网址。");
+                        return;
+                    }
+                    if (busy) return;
+                    HubSessionCoordinator checker = new HubSessionCoordinator(this, this::showProgress);
+                    dialog.dismiss();
+                    run("正在验证电脑地址…", () -> {
+                        activeCoordinator = checker;
+                        try {
+                            checker.updateAddress(host);
+                            return "电脑地址已更新，原绑定保留。";
+                        } finally {
+                            activeCoordinator = null;
+                        }
+                    }, () -> {
+                        presenceHost = checker.selectedHost();
+                        renderDeviceState();
+                    });
+                }));
+        dialog.show();
     }
 
     private void renderDeviceState() {
         if (deviceState == null || deviceStateDot == null) return;
         int color =
                 busy ? WARNING : lastOperationFailed ? DANGER : computerOnline ? SUCCESS : MUTED;
-        if (detailsState != null)
-            detailsState.setText(
-                    (computerOnline ? "在线" : store.bound() ? "正在检查连接" : "尚未绑定电脑")
-                            + (computerOnline && !presenceHost.isEmpty()
-                                    ? " · " + actualRoute(presenceHost) + " · " + presenceHost
-                                    : ""));
-        deviceState.setText(
-                busy
-                        ? "正在连接"
-                        : Game.isHubConnectionStopping()
-                                ? "正在结束连接"
-                                : lastOperationFailed
-                                        ? "连接未完成"
-                                        : computerOnline
-                                                ? "在线" + mediaState
-                                                : store.bound() ? "暂不可达" : "未绑定");
+        boolean bound = store.bound();
+        String presence = computerOnline ? "在线" : presenceChecking || nextPresenceAt == 0
+                ? "正在检查连接" : "暂不可达";
+        String route = computerOnline && !presenceHost.isEmpty() ? " · " + actualRoute(presenceHost) : "";
+        if (detailsState != null) {
+            String address = route.isEmpty() ? "" : route + " · " + presenceHost;
+            detailsState.setText(bound ? presence + address : "尚未绑定电脑");
+        }
+        if (busy) deviceState.setText("正在连接");
+        else if (Game.isHubConnectionStopping()) deviceState.setText("正在结束连接");
+        else if (lastOperationFailed) deviceState.setText("连接未完成");
+        else if (computerOnline) deviceState.setText("在线" + route + mediaState);
+        else deviceState.setText(bound ? presence : "未绑定");
         deviceState.setTextColor(busy || lastOperationFailed ? color : MUTED);
         GradientDrawable dot = new GradientDrawable();
         dot.setShape(GradientDrawable.OVAL);
@@ -2021,7 +2125,7 @@ public final class HubActivity extends Activity {
     }
 
     private void buildProviderCard() {
-        LinearLayout card = card("连接通道");
+        LinearLayout card = card("连接方式");
         providerSaved = label("正在读取通道设置…", 14, MUTED);
         card.addView(providerSaved);
         gap(card, 12);
@@ -2030,7 +2134,7 @@ public final class HubActivity extends Activity {
         provider.setOrientation(RadioGroup.VERTICAL);
         provider.setContentDescription("连接通道");
         String[] descriptions = {
-            "跨网络连接，使用 Tailscale 账号", "连接自己的 Headscale 服务", "同一网络或 USB 共享，无需账号", "指定电脑 IPv4 地址，无需账号"
+            "异地连接，使用 Tailscale 账号", "异地连接，使用自己的 Headscale 服务", "同一网络或 USB 共享，无需账号", "指定电脑地址，无需账号"
         };
         for (int i = 0; i < HubTransports.IDS.length; i++) {
             RadioButton choice = new RadioButton(this);
@@ -2064,12 +2168,12 @@ public final class HubActivity extends Activity {
         providerServer =
                 field(providerServerPanel, "服务区 HTTPS 地址", "https://vpn.example.com", false);
         providerServer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        providerServerPanel.addView(label("兼容 Headscale；电脑与平板须使用同一服务区。", 14, MUTED));
+        providerServerPanel.addView(label("兼容 Headscale；两端须使用同一服务区。", 14, MUTED));
         providerManualPanel = column();
         card.addView(providerManualPanel);
         providerManual = field(providerManualPanel, "电脑 IPv4 地址", "最多 8 个，用逗号或换行分隔", false);
         providerManualPanel.addView(label("仅使用填写的地址，不自动启用 VPN。首次使用仍需电脑绑定码。", 14, MUTED));
-        providerMessage = label("选择后自动应用；地址输入需保存。更换服务区前请先退出连接账号。", 14, MUTED);
+        providerMessage = label("更换服务区前请先退出账号。", 14, MUTED);
         card.addView(providerMessage);
         try {
             HubTransports.Settings settings = store.transport();
@@ -2205,10 +2309,12 @@ public final class HubActivity extends Activity {
 
     private void refreshBindingSummary() {
         if (bindingSummary == null) return;
-        bindingSummary.setText(store.bound() ? "已绑定 · " + store.get("deviceName", "我的电脑") : "尚未绑定");
-        HubMotion.panelVisible(this, bindingForm, fullBindingOpen, null);
-        if (checkComputerButton != null)
-            checkComputerButton.setVisibility(store.bound() ? View.VISIBLE : View.GONE);
+        bindingSummary.setText(store.bound() ? "已绑定 · " + store.get("deviceName", "我的电脑") : "");
+        bindingSummary.setVisibility(store.bound() ? View.VISIBLE : View.GONE);
+        manualButton.setText(fullBindingOpen ? "返回附近发现" : "手动方式");
+        nearbyButton.setVisibility(fullBindingOpen ? View.GONE : View.VISIBLE);
+        manualAddress.setVisibility(fullBindingOpen ? View.VISIBLE : View.GONE);
+        ((View) bindingForm.getParent()).setVisibility(fullBindingOpen ? View.VISIBLE : View.GONE);
     }
 
     private void updateProviderApply() {
@@ -2294,19 +2400,61 @@ public final class HubActivity extends Activity {
     }
 
     private void buildAddressBinding() {
-        LinearLayout binding = card("绑定电脑");
-        binding.addView(label("首次绑定需同一局域网或 USB 网络共享，填写电脑对应网络的 IPv4 和短码。", 14, MUTED));
-        bindingAddressInput = field(binding, "电脑 IPv4", "例如 192.168.1.10", false);
+        LinearLayout binding = card("");
+        binding.setPadding(dp(16), dp(16), dp(16), dp(16));
+        binding.addView(label("连接同一网络或使用 USB 网络共享", 14, MUTED));
+        gap(binding, 8);
+        LinearLayout methods = new HubWindowLayout.ActionRow(this, 120, 8);
+        binding.addView(methods, -1, -2);
+        nearbyButton = button(methods, "查找附近电脑", false, v -> {
+            nearbyDialog = HubNearbyPicker.show(this, new HubLanDiscovery(this), this::selectNearby,
+                    dismissed -> {
+                        if (nearbyDialog == dismissed) nearbyDialog = null;
+                    });
+        });
+        nearbyButton.setPadding(dp(8), dp(8), dp(8), dp(8));
+        manualButton = textButton(methods, "手动方式", ACCENT_DARK, v -> {
+            fullBindingOpen = !fullBindingOpen;
+            bindingAddressInput.setText("");
+            bindingAddressInput.setError(null);
+            bindingCodeInput.setText("");
+            bindingCodeInput.setError(null);
+            bindingFeedback.setVisibility(View.GONE);
+            nearbyButton.setText("查找附近电脑");
+            refreshBindingSummary();
+        });
+        manualButton.setGravity(Gravity.CENTER);
+        manualAddress = column();
+        binding.addView(manualAddress);
+        bindingAddressInput = field(manualAddress, "电脑 IPv4", "例如 192.168.1.10", false);
         bindingAddressInput.setInputType(InputType.TYPE_CLASS_PHONE);
         bindingAddressInput.setSingleLine(true);
         bindingAddressInput.setContentDescription("电脑 IPv4");
-        bindingCodeInput = HubShortCodeForm.style(field(binding, "六位短码", "例如 012345", false));
-        button(binding, "绑定", true, v -> submitAddressBinding());
-        button(binding, "设置异地连接", false, v -> openAccount());
+        bindingCodeInput = HubShortCodeForm.style(field(binding, "6 位短码", "例如 012345", false));
+        bindingCodeInput.setSelectAllOnFocus(true);
+        button(binding, "核对校验码", true, v -> submitAddressBinding());
+        gap(binding, 16);
+        binding.addView(label("短码见电脑端「绑定设备」", 14, MUTED));
+        bindingSummary = label("", 13, MUTED);
+        bindingSummary.setPadding(0, dp(8), 0, 0);
+        binding.addView(bindingSummary);
+    }
+
+    private void selectNearby(HubLanDiscovery.Device device) {
+        if (!device.address.contentEquals(bindingAddressInput.getText())) bindingCodeInput.setText("");
+        bindingAddressInput.setText(device.address);
+        nearbyButton.setText("已选：" + device.name + " · 更换");
+        bindingFeedback.setVisibility(View.GONE);
+        bindingCodeInput.requestFocus();
     }
 
     private void submitAddressBinding() {
-        if (busy) return;
+        if (!canChangeComputer()) return;
+        if (!fullBindingOpen && bindingAddressInput.length() == 0) {
+            showProgress("请先点「查找附近电脑」，选择要绑定的电脑。");
+            nearbyButton.requestFocus();
+            return;
+        }
         HubShortCodeForm.Input input = HubShortCodeForm.read(bindingAddressInput, bindingCodeInput);
         if (input == null) return;
         finishBindingInput();
@@ -2317,13 +2465,13 @@ public final class HubActivity extends Activity {
         cancelLocalBinding.set(false);
         LinearLayout confirmation = column();
         confirmation.setPadding(dp(24), dp(8), dp(24), dp(8));
-        TextView comparisonView = label("正在获取核对码…", 28, TEXT);
+        TextView comparisonView = label("正在获取校验码…", 28, TEXT);
         comparisonView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         comparisonView.setGravity(Gravity.CENTER);
         comparisonView.setLetterSpacing(0.12f);
         comparisonView.setPadding(0, dp(16), 0, dp(16));
         confirmation.addView(comparisonView, new LinearLayout.LayoutParams(-1, -2));
-        TextView confirmationHint = label("正在提交设备确认…", 14, MUTED);
+        TextView confirmationHint = label("", 14, MUTED);
         confirmation.addView(confirmationHint);
         AlertDialog waiting =
                 HubStreamUi.hubDialog(this)
@@ -2369,8 +2517,8 @@ public final class HubActivity extends Activity {
                                 () -> {
                                     if (waiting.isShowing()) {
                                         comparisonView.setText(comparison);
-                                        comparisonView.setContentDescription("设备核对码：" + comparison);
-                                        confirmationHint.setText("核对两端校验码后，在电脑点“允许绑定”。");
+                                        comparisonView.setContentDescription("设备校验码：" + comparison);
+                                        confirmationHint.setText("请在 90 秒内核对两端校验码，一致才在电脑点「允许绑定」。");
                                     }
                                 });
                         long deadline = android.os.SystemClock.elapsedRealtime() + 90000;
@@ -2383,6 +2531,12 @@ public final class HubActivity extends Activity {
                                 String trust = client.verifiedInvitation(result);
                                 if (cancelLocalBinding.get())
                                     throw new java.util.concurrent.CancellationException("绑定已取消。");
+                                main.post(() -> {
+                                    if (!waiting.isShowing()) return;
+                                    waiting.setTitle("电脑已确认");
+                                    comparisonView.setVisibility(View.GONE);
+                                    confirmationHint.setText("正在验证电脑身份…");
+                                });
                                 JSONObject info =
                                         new HubControlClient(device.address, trust).probeInfo();
                                 if (!device.id.equalsIgnoreCase(info.optString("deviceId")))
@@ -2391,17 +2545,21 @@ public final class HubActivity extends Activity {
                                         new HubSessionCoordinator(this, this::showProgress);
                                 activeCoordinator = binder;
                                 try {
-                                    binder.bind(device.address, trust);
+                                    binder.bind(device.address, trust, this::confirmBindingReplacement);
                                 } finally {
                                     activeCoordinator = null;
                                 }
                                 return "已绑定 " + device.name + "。";
                             }
                             if (!"pending".equals(state))
-                                throw new java.io.IOException("电脑已拒绝或确认已过期，请重新生成短码。");
+                                throw new java.io.IOException(HubConnectionFeedback.confirmationFailure(state));
                         }
-                        throw new java.util.concurrent.CancellationException("绑定已取消或确认超时，原绑定已保留。");
+                        throw new java.util.concurrent.CancellationException(cancelLocalBinding.get()
+                                ? "绑定已取消，原绑定已保留。"
+                                : HubConnectionFeedback.CONFIRMATION_TIMEOUT);
                     } catch (java.io.IOException error) {
+                        if (cancelLocalBinding.get())
+                            throw new java.util.concurrent.CancellationException("绑定已取消，原绑定已保留。");
                         throw HubLocalBinding.connectionError(error);
                     } finally {
                         if (client != null) client.cancel();
@@ -2419,11 +2577,43 @@ public final class HubActivity extends Activity {
         invitation.setText("");
         bindingCodeInput.setText("");
         fullBindingOpen = false;
-        refreshBindingSummary();
-        showPage(0);
+        resetComputerViews();
+    }
+
+    private boolean confirmBindingReplacement(String name) throws Exception {
+        CountDownLatch answered = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean approved = new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicReference<AlertDialog> shown = new AtomicReference<>();
+        main.post(() -> {
+            if (isDestroyed() || isFinishing()) { answered.countDown(); return; }
+            AlertDialog dialog = HubStreamUi.hubDialog(this)
+                    .setTitle("替换电脑绑定？")
+                    .setMessage("继续将替换当前绑定的 " + name + "，" + name + " 的凭据会被清除。")
+                    .setNegativeButton("取消", (d, which) -> answered.countDown())
+                    .setPositiveButton("确认替换", (d, which) -> {
+                        approved.set(true);
+                        answered.countDown();
+                    }).create();
+            dialog.setOnCancelListener(d -> answered.countDown());
+            shown.set(dialog);
+            dialog.show();
+        });
+        try {
+            long deadline = android.os.SystemClock.elapsedRealtime() + 60000;
+            while (!answered.await(200, TimeUnit.MILLISECONDS)) {
+                if (isDestroyed() || isFinishing() || cancelLocalBinding.get()
+                        || (activeCoordinator != null && activeCoordinator.isCancelled())
+                        || android.os.SystemClock.elapsedRealtime() >= deadline) return false;
+            }
+            return approved.get();
+        } finally {
+            main.post(() -> { if (shown.get() != null) shown.get().dismiss(); });
+        }
     }
 
     private void bindComputer() {
+        if (!canChangeComputer()) return;
+        cancelLocalBinding.set(false);
         String address = hosts.getText().toString().trim(),
                 code = invitation.getText().toString().trim();
         try {
@@ -2445,7 +2635,7 @@ public final class HubActivity extends Activity {
                             new HubSessionCoordinator(this, this::showProgress);
                     activeCoordinator = binder;
                     try {
-                        binder.bind(bindingAddress, code);
+                        binder.bind(bindingAddress, code, this::confirmBindingReplacement);
                     } finally {
                         activeCoordinator = null;
                     }
@@ -2454,64 +2644,38 @@ public final class HubActivity extends Activity {
                 this::returnHomeAfterBinding);
     }
 
-    private void startSession(String mode, String link, boolean reconnect, int degrees) {
-        startSession(mode, link, reconnect, degrees, "", "");
-    }
-
-    private void startSession(
-            String mode, String link, boolean reconnect, int degrees, String pcRequestId) {
-        startSession(mode, link, reconnect, degrees, pcRequestId, "");
+    private void startSession(String mode, String link, int degrees) {
+        startSession(mode, link, null, degrees, "", 0, 0, 0, selectedOrientationIndex == 0);
     }
 
     private void startSession(
             String mode,
             String link,
-            boolean reconnect,
+            HubSessionLease.Reconnect reconnect,
             int degrees,
             String pcRequestId,
-            String reuseLeaseId) {
-        startSession(
-                mode,
-                link,
-                reconnect,
-                degrees,
-                pcRequestId,
-                reuseLeaseId,
-                0,
-                0,
-                0,
-                selectedOrientationIndex == 0);
-    }
-
-    private void startSession(
-            String mode,
-            String link,
-            boolean reconnect,
-            int degrees,
-            String pcRequestId,
-            String reuseLeaseId,
             int targetWidth,
             int targetHeight,
             int targetFps,
             boolean requestedAutomatic) {
-        pcRequestId = pcRequestId == null ? "" : pcRequestId;
-        reuseLeaseId = reuseLeaseId == null ? "" : reuseLeaseId;
-        final String requestId = pcRequestId, leaseId = reuseLeaseId;
-        if (isDestroyed() || isFinishing()) return;
-        if (busy) {
-            showProgress("正在处理当前连接，请稍候。");
-            return;
-        }
-        if (!store.bound()) {
-            showPage(1);
-            showProgress("点“+ 添加电脑”绑定。");
+        if (isDestroyed() || isFinishing() || busy || !store.bound()) {
+            if (reconnect != null) new Thread(reconnect::abandon, "Hub-AbandonedSwitch").start();
+            if (isDestroyed() || isFinishing()) return;
+            if (busy) showProgress("正在处理当前连接，请稍候。");
+            else {
+                showPage(1);
+                showProgress("请先添加电脑。");
+            }
             return;
         }
         showPage(0);
         finishBindingInput();
         final String route = link == null ? "auto" : link;
         final boolean automatic = requestedAutomatic;
-        run(
+        final boolean recovering = reconnect != null && reconnect.recovering();
+        String progress = recovering ? "串流中断，正在尝试恢复（1/1）…"
+                : reconnect != null ? "正在调整画面并自动重连…" : "正在检查已绑定的电脑…";
+        run(progress,
                 () -> {
                     final long operation = operationGeneration;
                     HubSessionCoordinator coordinator =
@@ -2532,15 +2696,14 @@ public final class HubActivity extends Activity {
                                 cancelConnection.setEnabled(true);
                             });
                     try {
-                        if (reconnect) showProgress("正在调整画面并自动重连…");
                         Intent session =
                                 coordinator.prepare(
                                         mode,
                                         degrees,
                                         route,
                                         automatic,
-                                        requestId,
-                                        leaseId,
+                                        pcRequestId,
+                                        reconnect,
                                         targetWidth,
                                         targetHeight,
                                         targetFps);
@@ -2548,9 +2711,13 @@ public final class HubActivity extends Activity {
                                 () -> {
                                     if (!isDestroyed()
                                             && !isFinishing()
+                                            && (!recovering || foreground)
                                             && !coordinator.isCancelled()) {
                                         store.put("sessionWasLaunched", "true");
                                         startActivity(session);
+                                        if (reconnect != null) reconnect.delivered();
+                                    } else if (reconnect != null) {
+                                        new Thread(reconnect::abandon, "Hub-AbandonedSwitch").start();
                                     } else
                                         new Thread(
                                                         () -> {
@@ -2577,16 +2744,17 @@ public final class HubActivity extends Activity {
     }
 
     private void handleReceiverIntent(Intent intent) {
-        String data = intent.getStringExtra(HubReceiverService.EXTRA_REQUEST);
-        if (data == null) return;
+        String id = intent.getStringExtra(HubReceiverService.EXTRA_REQUEST);
+        if (id == null) return;
         intent.removeExtra(HubReceiverService.EXTRA_REQUEST);
-        // The foreground service rechecks expiry/state before a request can be accepted.
-        main.post(() -> HubReceiverService.listen(this::showPcRequest));
+        JSONObject request = HubReceiverService.current(this);
+        if (request != null && id.equals(request.optString("id"))) showPcRequest(request);
     }
 
     private void showPcRequest(JSONObject request) {
         if (!foreground || isFinishing() || isDestroyed()) return;
-        if (request == null || !"waiting".equals(request.optString("state"))) {
+        if (request == null || request != HubReceiverService.current(this)
+                || HubReceiverService.streamBusy()) {
             dismissPcRequest();
             return;
         }
@@ -2610,7 +2778,7 @@ public final class HubActivity extends Activity {
                         .setPositiveButton(
                                 "接受",
                                 (dialog, which) -> {
-                                    if (busy) {
+                                    if (busy || !foreground || HubReceiverService.streamBusy()) {
                                         receiverDialogId = "";
                                         showProgress("请先完成或取消当前连接，再接受电脑请求。");
                                         return;
@@ -2640,6 +2808,7 @@ public final class HubActivity extends Activity {
                                                                                 .getMessage());
                                                                 return;
                                                             }
+                                                            if (!foreground || HubReceiverService.streamBusy()) return;
                                                             int initialOrientation =
                                                                     automatic
                                                                             ? HubDisplayCapabilities
@@ -2649,10 +2818,9 @@ public final class HubActivity extends Activity {
                                                             startSession(
                                                                     "tablet",
                                                                     link,
-                                                                    false,
+                                                                    null,
                                                                     initialOrientation,
                                                                     id,
-                                                                    "",
                                                                     0,
                                                                     0,
                                                                     0,
@@ -2691,7 +2859,8 @@ public final class HubActivity extends Activity {
                 });
     }
 
-    private List<String> enableTailnetFallback(HubConnectBudget budget) throws Exception {
+    private List<String> enableTailnetFallback(HubConnectBudget budget, boolean allowSnapshot)
+            throws Exception {
         if (!store.transport().transport().usesAccount())
             throw new java.io.IOException("当前通道不会自动启用异地连接。");
         HubSessionCoordinator owner = activeCoordinator;
@@ -2702,6 +2871,7 @@ public final class HubActivity extends Activity {
         pending.budget = budget;
         pending.owner = owner;
         pending.networkState = current;
+        pending.trySavedFirst = allowSnapshot;
         pendingFallback = pending;
         main.post(
                 () -> {
@@ -2722,7 +2892,7 @@ public final class HubActivity extends Activity {
                             pendingFallback = null;
                             completeFallback(pending, Collections.emptyList(), error);
                         }
-                    } else startFallbackTunnel(pending);
+                    } else startFallbackTunnel(pending, true);
                 });
         while (!pending.done.await(100, TimeUnit.MILLISECONDS)) if (fallbackExpired(pending)) break;
         if (pending.error != null) throw pending.error;
@@ -2742,8 +2912,18 @@ public final class HubActivity extends Activity {
         }
     }
 
-    private void startFallbackTunnel(FallbackWait pending) {
+    private static boolean tunnelRunning(EmbeddedNetwork.Status state) {
+        return state != null && state.vpnActive && "Running".equals(state.state);
+    }
+
+    private void startFallbackTunnel(FallbackWait pending, boolean useInitialStatus) {
         if (fallbackExpired(pending)) return;
+        boolean running = tunnelRunning(pending.networkState);
+        if (useInitialStatus && pending.trySavedFirst && running && EmbeddedVpnService.isTunnelActive()) {
+            renderNetwork(pending.networkState, null);
+            completeFallback(pending, windowsPeerHosts(pending.networkState), null);
+            return;
+        }
         showProgress("正在启动异地连接，可随时取消…");
         EmbeddedNetwork.Callback ready =
                 (state, error) -> {
@@ -2769,22 +2949,9 @@ public final class HubActivity extends Activity {
                                             }
                                             if (fallbackExpired(pending)) return;
                                             if (!EmbeddedVpnService.isTunnelActive())
-                                                throw new java.io.IOException("异地连接启动超时，请重试。");
+                                                throw HubSessionCoordinator.FallbackTimeout.tunnel();
                                             showProgress("异地通道已建立，正在查找已绑定电脑…");
-                                            long peerUntil =
-                                                    android.os.SystemClock.elapsedRealtime()
-                                                            + pending.budget.remaining(6000);
-                                            List<String> hosts = Collections.emptyList();
-                                            do {
-                                                if (fallbackExpired(pending)) return;
-                                                EmbeddedNetwork.Status status =
-                                                        awaitNetworkStatus(pending.budget, 3000);
-                                                hosts = windowsPeerHosts(status);
-                                                if (!hosts.isEmpty()) break;
-                                                Thread.sleep(250);
-                                            } while (android.os.SystemClock.elapsedRealtime()
-                                                    < peerUntil);
-                                            completeFallback(pending, hosts, null);
+                                            awaitFallbackPeers(pending);
                                         } catch (Exception failure) {
                                             completeFallback(
                                                     pending, Collections.emptyList(), failure);
@@ -2794,11 +2961,24 @@ public final class HubActivity extends Activity {
                     waiter.setDaemon(true);
                     waiter.start();
                 };
-        if (pending.networkState != null
-                && pending.networkState.vpnActive
-                && "Running".equals(pending.networkState.state))
-            ready.complete(pending.networkState, null);
+        if (running) ready.complete(pending.networkState, null);
         else network.connect(ready);
+    }
+
+    void awaitFallbackPeers(FallbackWait pending) throws Exception {
+        long peerUntil = android.os.SystemClock.elapsedRealtime() + pending.budget.remaining(6000);
+        List<String> hosts;
+        do {
+            if (fallbackExpired(pending)) return;
+            EmbeddedNetwork.Status status = awaitNetworkStatus(pending.budget, 3000);
+            hosts = windowsPeerHosts(status);
+            if (!hosts.isEmpty()) break;
+            // After consent or a cold start, only a fresh running tunnel can skip peer discovery.
+            if (pending.trySavedFirst && tunnelRunning(status) && status.loggedIn()
+                    && EmbeddedVpnService.isTunnelActive()) break;
+            Thread.sleep(250);
+        } while (android.os.SystemClock.elapsedRealtime() < peerUntil);
+        completeFallback(pending, hosts, null);
     }
 
     private EmbeddedNetwork.Status awaitNetworkStatus(HubConnectBudget budget, long maximumMs)
@@ -2816,7 +2996,7 @@ public final class HubActivity extends Activity {
         while (!done.await(100, TimeUnit.MILLISECONDS)) {
             budget.check();
             if (android.os.SystemClock.elapsedRealtime() >= until)
-                throw new java.io.IOException("读取连接账号状态超时，请重试。");
+                throw HubSessionCoordinator.FallbackTimeout.status();
         }
         budget.check();
         if (error.get() != null) throw new java.io.IOException(error.get());
@@ -2837,9 +3017,9 @@ public final class HubActivity extends Activity {
         if (pending.completed) return;
         synchronized (pending) {
             if (pending.completed) return;
-            pending.completed = true;
             pending.hosts = hosts;
             pending.error = error;
+            pending.completed = true;
         }
         if (pendingFallback == pending) pendingFallback = null;
         pending.done.countDown();
@@ -2877,8 +3057,11 @@ public final class HubActivity extends Activity {
                                 ? state.loggedIn() ? " · 已登录" : " · 需要登录"
                                 : "")
                         + (settings.transport().usesAccount()
-                                ? state.vpnActive ? " · 隧道已连接" : " · 隧道未启用"
+                                ? state.vpnActive ? " · VPN 已连接" : " · VPN 未连接"
                                 : ""));
+        if (liveBrowserLogin() && !state.loggedIn())
+            networkStatus.setText(authorizationUrl.isEmpty() ? "等待浏览器授权。完成后请回到 InPalm。"
+                    : "等待浏览器授权。完成后回到 InPalm，或复制授权链接在浏览器中打开。");
         renderNetworkDetails(state);
         updateAccountActions(settings.transport().usesAccount(), state.loggedIn(), state.vpnActive);
         peerList.removeAllViews();
@@ -2949,7 +3132,7 @@ public final class HubActivity extends Activity {
                                                                 + "\n"
                                                                 + android.text.TextUtils.join(
                                                                         "、", peer.addresses)
-                                                                + "\n仅从此平板隐藏离线记录，不删除账号内设备，也不会更换当前绑定。")
+                                                                + "\n仅从本机隐藏离线记录，不删除账号内设备，也不会更换当前绑定。")
                                                 .setNegativeButton("取消", null)
                                                 .setPositiveButton(
                                                         "移除",
@@ -3147,11 +3330,17 @@ public final class HubActivity extends Activity {
             showProgress("授权地址未通过当前通道校验。");
             return;
         }
-        Uri uri = Uri.parse(safe);
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, uri));
             beginBrowserWait();
+            networkStatus.setText("等待浏览器授权。完成后请回到 InPalm。");
+            loginBrowserOpen = true;
+            loginReadyNotified = false;
+            loginPollUntil = android.os.SystemClock.elapsedRealtime() + 120000;
+            startActivity(HubBrowserAuthorization.open(this, store.transport(), safe));
+            main.removeCallbacks(loginPoll);
+            main.postDelayed(loginPoll, 1500);
         } catch (Exception e) {
+            endBrowserLogin(null);
             showProgress("请复制授权链接，在浏览器中打开。");
         }
     }
@@ -3171,7 +3360,7 @@ public final class HubActivity extends Activity {
             pendingFallback = null;
             if (pending == null) return;
             if (pending.completed) return;
-            if (result == RESULT_OK) startFallbackTunnel(pending);
+            if (result == RESULT_OK) startFallbackTunnel(pending, false);
             else
                 completeFallback(
                         pending,

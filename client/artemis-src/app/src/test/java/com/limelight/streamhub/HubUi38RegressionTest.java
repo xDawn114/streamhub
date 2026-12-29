@@ -5,7 +5,11 @@ import android.graphics.*;
 import android.os.Looper;
 import android.view.*;
 import android.widget.*;
+import com.limelight.profiles.ProfilesManager;
+import com.limelight.profiles.SettingsProfile;
 import java.io.*;
+import java.util.Map;
+import java.util.UUID;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.*;
@@ -42,6 +46,193 @@ public class HubUi38RegressionTest {
         try(var out=new FileOutputStream(file)){image.compress(Bitmap.CompressFormat.PNG,100,out);}finally{image.recycle();}
     }
 
+    @Test public void bitrateDialogRestoresAutoAfterEightMbpsWithoutChangingOtherSettings() throws Exception {
+        var app = RuntimeEnvironment.getApplication();
+        var manager = ProfilesManager.getInstance();
+        var profile = new SettingsProfile(UUID.randomUUID(), "tablet", 0, 0, Map.of(
+                "list_fps", "60", "custom_refresh_rate", "60", "video_format", "forceh265",
+                "seekbar_metered_bitrate_kbps", 4250));
+        manager.add(profile);
+        manager.setActive(profile.getUuid());
+        var original = profile.getOptions();
+        var store = new HubStore(app);
+        store.put("qualityPreset", "advanced");
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            page(controller.get(), 5);
+            View root = root(controller.get());
+            layout(root, 800, 1200);
+            assertNotNull(described(root, "码率，自动"));
+            open(root, "码率");
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            edit(dialog.getWindow().getDecorView()).setText("8");
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            assertFalse(dialog.isShowing());
+            assertNotNull(described(root, "码率，8 Mbps"));
+            assertTrue(HubTransportPolicy.manualBitrate(HubAdvancedPreferences.active(app), false, "advanced"));
+
+            open(root, "码率");
+            dialog = ShadowAlertDialog.getLatestAlertDialog();
+            EditText value = edit(dialog.getWindow().getDecorView());
+            assertEquals("8", value.getText().toString());
+            value.setText("151");
+            assertEquals("自动", dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getText().toString());
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            assertFalse(dialog.isShowing());
+            assertNotNull(described(root, "码率，自动"));
+            assertEquals(original, profile.getOptions());
+            assertEquals("advanced", store.get("qualityPreset", ""));
+            assertEquals("60 FPS / 自动码率 / HEVC", HubAdvancedPreferences.summary(app));
+            assertFalse(HubTransportPolicy.manualBitrate(HubAdvancedPreferences.active(app), false, "advanced"));
+            assertTrue(HubTransportPolicy.manualBitrate(HubAdvancedPreferences.active(app), true, "advanced"));
+            open(root, "码率");
+            dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("", edit(dialog.getWindow().getDecorView()).getText().toString());
+            dialog.dismiss();
+        } finally {
+            manager.delete(profile.getUuid());
+        }
+    }
+
+    @Test public void automaticBitrateClearsCurrentAndLegacyKeysFromBaseOnly() {
+        var app = RuntimeEnvironment.getApplication();
+        var prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(app);
+        prefs.edit().putString("list_fps", "60").putInt("seekbar_metered_bitrate_kbps", 4500).commit();
+        var original = prefs.getAll();
+        prefs.edit().putString("edit_diy_bitrate", "8.25").commit();
+        assertEquals("8.25", HubAdvancedPreferences.bitrateMbps(prefs));
+        assertTrue(HubTransportPolicy.manualBitrate(prefs, false, "advanced"));
+        prefs.edit().putInt("seekbar_bitrate", 12).commit();
+        assertEquals("12", HubAdvancedPreferences.bitrateMbps(prefs));
+        prefs.edit().putInt("seekbar_bitrate_kbps", 8000).commit();
+        assertTrue(HubAdvancedPreferences.saveBitrate(app, 0));
+        assertEquals(original, prefs.getAll());
+        assertFalse(HubTransportPolicy.manualBitrate(prefs, false, "advanced"));
+        assertTrue(HubTransportPolicy.manualBitrate(prefs, true, "advanced"));
+    }
+
+    @Test public void profileAutoMasksInheritedBitrateAcrossReloadAndCanReturnToManual() {
+        var app = RuntimeEnvironment.getApplication();
+        var base = androidx.preference.PreferenceManager.getDefaultSharedPreferences(app);
+        base.edit().putInt("seekbar_bitrate_kbps", 16000).putInt("seekbar_bitrate", 18)
+                .putString("edit_diy_bitrate", "10").commit();
+        var original = base.getAll();
+        var manager = ProfilesManager.getInstance();
+        var tablet = new SettingsProfile(UUID.randomUUID(), "tablet", 0, 0, Map.of(
+                "list_fps", "60", "seekbar_bitrate_kbps", 8000, "seekbar_bitrate", 7, "edit_diy_bitrate", "6"));
+        var other = new SettingsProfile(UUID.randomUUID(), "other", 0, 0, Map.of("seekbar_bitrate_kbps", 22000));
+        manager.add(tablet);
+        manager.add(other);
+        manager.setActive(tablet.getUuid());
+        try {
+            assertTrue(HubAdvancedPreferences.saveBitrate(app, 0));
+            assertFalse(tablet.getOptions().containsKey("seekbar_bitrate"));
+            assertFalse(tablet.getOptions().containsKey("edit_diy_bitrate"));
+            assertTrue(manager.load(app));
+            var prefs = HubAdvancedPreferences.active(app);
+            assertEquals(0, prefs.getInt("seekbar_bitrate_kbps", -1));
+            assertFalse(HubTransportPolicy.manualBitrate(prefs, false, "advanced"));
+            assertEquals("60 FPS / 自动码率 / 自动编码", HubAdvancedPreferences.summary(app));
+            manager.setActive(other.getUuid());
+            assertEquals("22", HubAdvancedPreferences.bitrateMbps(HubAdvancedPreferences.active(app)));
+            manager.setActive(tablet.getUuid());
+            assertTrue(HubAdvancedPreferences.saveBitrate(app, 8125));
+            prefs = HubAdvancedPreferences.active(app);
+            assertTrue(HubTransportPolicy.manualBitrate(prefs, false, "advanced"));
+            assertEquals("8.125", HubAdvancedPreferences.bitrateMbps(prefs));
+            assertEquals(original, base.getAll());
+        } finally {
+            manager.delete(tablet.getUuid());
+            manager.delete(other.getUuid());
+        }
+    }
+
+    @Test public void fpsAndTabletQualityKeepNativeTapsAndCancelWithoutSaving() throws Exception {
+        HubMotionClock.start();
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = controller.get();
+            HubTheme.setMode(activity, HubTheme.DARK);
+            var store = new HubStore(activity);
+            store.put("tabletQuality", "stable");
+            store.put("qualityPreset", "smooth");
+            assertTrue(HubAdvancedPreferences.save(activity, Map.of("list_fps", "60", "custom_refresh_rate", "60")));
+            for (boolean tablet : new boolean[]{true, false}) {
+                page(activity, tablet ? 2 : 5);
+                View root = root(activity);
+                layout(root, 800, 1200);
+                open(root, tablet ? "副屏画质" : "帧率");
+                AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+                HubMotionClock.frames(24);
+                ListView list = dialog.getListView();
+                int target = tablet ? 1 : 2;
+                View row = list.getChildAt(target);
+                int y = (row.getTop() + row.getBottom()) / 2;
+                press(list, MotionEvent.ACTION_DOWN, y);
+                HubMotionClock.frames(6);
+                snapshot(dialog.getWindow().getDecorView(), tablet ? "motion-tablet-quality.png" : "motion-fps.png");
+                Bitmap image = Bitmap.createBitmap(list.getWidth(), list.getHeight(), Bitmap.Config.ARGB_8888);
+                list.draw(new Canvas(image));
+                assertEquals(HubTheme.accent(activity), image.getPixel(10, y));
+                image.recycle();
+                press(list, MotionEvent.ACTION_MOVE, y - 32);
+                press(list, MotionEvent.ACTION_CANCEL, y - 32);
+                assertTrue(dialog.isShowing());
+                assertEquals(tablet ? 0 : 1, list.getCheckedItemPosition());
+                assertEquals("smooth", store.get("qualityPreset", ""));
+                assertEquals("60", HubAdvancedPreferences.active(activity).getString("list_fps", ""));
+                assertEquals(tablet ? "stable" : "clear", store.get("tabletQuality", ""));
+                press(list, MotionEvent.ACTION_DOWN, y);
+                press(list, MotionEvent.ACTION_UP, y);
+                HubMotionClock.frames(12);
+                assertFalse(dialog.isShowing());
+                assertEquals("clear", store.get("tabletQuality", ""));
+                assertEquals(tablet ? "smooth" : "advanced", store.get("qualityPreset", ""));
+                assertEquals(tablet ? "60" : "90", HubAdvancedPreferences.active(activity).getString("list_fps", ""));
+            }
+        }
+    }
+
+    private static void press(ListView list, int action, int y) {
+        long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent event = MotionEvent.obtain(now, now, action, 72, y, 0);
+        list.dispatchTouchEvent(event);
+        event.recycle();
+    }
+
+    @Test public void customFpsValidatesBeforeSavingBothKeysAndUpdatingTheRow() throws Exception {
+        var app = RuntimeEnvironment.getApplication();
+        assertTrue(HubAdvancedPreferences.save(app, java.util.Map.of("list_fps", "60", "custom_refresh_rate", "60")));
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = controller.get();
+            page(activity, 5);
+            View root = root(activity);
+            open(root, "帧率");
+            ShadowAlertDialog.getLatestAlertDialog().getListView().performItemClick(null, 4, 4);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            EditText value = edit(dialog.getWindow().getDecorView());
+            assertEquals("60", value.getText().toString());
+            for (String invalid : new String[]{"", "29", "121"}) {
+                value.setText(invalid);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                assertTrue(dialog.isShowing());
+                assertNotNull(value.getError());
+                assertEquals("60", HubAdvancedPreferences.active(app).getString("list_fps", ""));
+                assertEquals("60", HubAdvancedPreferences.active(app).getString("custom_refresh_rate", ""));
+            }
+            value.setText("72");
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            assertFalse(dialog.isShowing());
+            assertNotNull(find(root, "72 FPS"));
+            assertEquals("72", HubAdvancedPreferences.active(app).getString("list_fps", ""));
+            assertEquals("72", HubAdvancedPreferences.active(app).getString("custom_refresh_rate", ""));
+            open(root, "帧率");
+            dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(4, dialog.getListView().getCheckedItemPosition());
+            dialog.getListView().performItemClick(null, 1, 1);
+            assertEquals("60", HubAdvancedPreferences.active(app).getString("custom_refresh_rate", ""));
+        }
+    }
+
     @Test public void currentFpsAndDecimalBitrateSurviveOpeningSavingAndReopening()throws Exception{
         var app=RuntimeEnvironment.getApplication();
         HubAdvancedPreferences.save(app,java.util.Map.of("list_fps","90","custom_refresh_rate","90","seekbar_bitrate_kbps",49500,"seekbar_metered_bitrate_kbps",14250));
@@ -76,23 +267,23 @@ public class HubUi38RegressionTest {
             LinearLayout panel=(LinearLayout)field(toolbar,"panel");ScrollView body=(ScrollView)field(toolbar,"body");
             assertTrue(panel.getHeight()>=1200*.45f);assertTrue("body="+body.getHeight(),body.getHeight()>=240);
             assertNull(find(root,"快捷键使用说明"));
-            View tabs=(HubTabStrip)find(root,"快捷键").getParent();
+            View tabs=(HubTabStrip)find(root,"快捷").getParent();
             int tabTop=tabs.getTop(), bodyTop=body.getTop(), bodyHeight=body.getHeight();
             toolbar.setWarning(true,"解码或渲染负载较高");layout(root,800,1200);
+            find(root,"协同与画面").performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();layout(root,800,1200);
             Button diagnostics=(Button)find(root,"诊断");
             assertTrue(diagnostics.getContentDescription().toString().contains("解码或渲染负载较高"));
             assertEquals(tabTop,tabs.getTop());assertEquals(bodyTop,body.getTop());assertEquals(bodyHeight,body.getHeight());
             LinearLayout fixed=(LinearLayout)find(root,"键盘").getParent();
             View footerView=(View)fixed.getParent();
             for(int i=1;i<fixed.getChildCount();i++)assertEquals(8,fixed.getChildAt(i).getLeft()-fixed.getChildAt(i-1).getRight());
-            find(root,"画面").performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();layout(root,800,1200);
-            for(String label:new String[]{"本机隐私屏","画质与编码设置"}){
+            for(String label:new String[]{"InPalm 隐私保护","画质与编码设置"}){
                 View target=find(root,label);Rect bounds=new Rect(0,0,target.getWidth(),target.getHeight());
                 ((ViewGroup)body.getChildAt(0)).offsetDescendantRectToMyCoords(target,bounds);
                 body.scrollTo(0,Math.max(0,bounds.bottom-body.getHeight()));layout(root,800,1200);
                 Rect visible=new Rect(),footer=new Rect();assertTrue(label,target.getGlobalVisibleRect(visible));assertEquals(label,target.getHeight(),visible.height());
                 assertTrue(footerView.getGlobalVisibleRect(footer));assertTrue(visible.bottom<=footer.top);
-                snapshot(root,label.equals("本机隐私屏")?"letterbox-panel-privacy.png":"letterbox-panel.png");
+                snapshot(root,label.equals("InPalm 隐私保护")?"letterbox-panel-privacy.png":"letterbox-panel.png");
             }
             toolbar.dispose();
         }

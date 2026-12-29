@@ -116,22 +116,27 @@ public partial class MainWindow
             menu.Placement = PlacementMode.Custom;
             menu.CustomPopupPlacementCallback = (size, target, offset) =>
             {
+                // WPF supplies the visible menu size in pixels but positions the transparent outer window.
+                var dpi = VisualTreeHelper.GetDpi(button);
                 var origin = owner.TranslatePoint(new Point(), button);
-                double left = origin.X + 8, top = origin.Y + 8;
-                double right = origin.X + owner.ActualWidth - size.Width - 8;
-                double bottom = origin.Y + owner.ActualHeight - size.Height - 8;
+                double left = (origin.X + 8) * dpi.DpiScaleX, top = (origin.Y + 8) * dpi.DpiScaleY;
+                double right = (origin.X + owner.ActualWidth - 8) * dpi.DpiScaleX - size.Width;
+                double bottom = (origin.Y + owner.ActualHeight - 8) * dpi.DpiScaleY - size.Height;
                 double x = Math.Clamp(target.Width - size.Width, left, Math.Max(left, right));
-                double y = target.Height + 4;
-                if (y > bottom) y = -size.Height - 4;
+                double gap = 8 * dpi.DpiScaleY;
+                double y = target.Height + gap;
+                if (y > bottom) y = -size.Height - gap;
                 y = Math.Clamp(y, top, Math.Max(top, bottom));
-                return [new CustomPopupPlacement(new Point(x, y), PopupPrimaryAxis.None)];
+                var position = new Point(x - menu.Margin.Left * dpi.DpiScaleX, y - menu.Margin.Top * dpi.DpiScaleY);
+                return [new CustomPopupPlacement(position, PopupPrimaryAxis.None)];
             };
         }
         menu.IsOpen = true;
     }
     private void OpenLegacyPairing_Click(object sender, RoutedEventArgs args)
     {
-        AppMotion.SetModalOpen(BindingDialog, true, _uiPreferences.ReduceMotion); LegacyPairingDetails.IsExpanded = true;
+        AppMotion.SetModalOpen(BindingDialog, true, _uiPreferences.ReduceMotion);
+        ManualBinding.IsExpanded = LegacyPairingDetails.IsExpanded = true;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => LegacyPairingDetails.BringIntoView()));
     }
 
@@ -146,7 +151,7 @@ public partial class MainWindow
     private void RenderBoundDevicesSummary() => RenderUnifiedDevices();
     private void OpenDevicePermissions_Click(object sender, RoutedEventArgs args)
     {
-        ShowDevicePermissionsDialog();
+        ShowDevicePermissionsDialog(selectDevice: true);
         if (sender is FrameworkElement { Tag: string id }) {
             ControlDeviceBox.SelectedValue = id;
             var device = _controlDeviceList?.Devices.FirstOrDefault(d => d.Id == id);

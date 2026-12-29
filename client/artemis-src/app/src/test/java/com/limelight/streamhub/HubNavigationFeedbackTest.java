@@ -74,8 +74,8 @@ public class HubNavigationFeedbackTest {
         try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
             HubActivity activity = controller.get(); page(activity, 1);
             assertNotNull(text(root(activity), "添加电脑")); assertNull(text(root(activity), "账号与连接"));
-            assertNotNull(text(root(activity), "电脑 IPv4")); assertNotNull(text(root(activity), "六位短码"));
-            assertNull(text(root(activity), "查找附近电脑"));
+            assertNull(text(root(activity), "电脑 IPv4")); assertNotNull(text(root(activity), "6 位短码"));
+            assertNotNull(text(root(activity), "查找附近电脑"));
             snapshot(root(activity), "tablet-add-computer.png", 800, 1200);
             activity.onBackPressed(); assertEquals(0, page(activity)); assertFalse(activity.isFinishing());
             page(activity, 1); ImageButton target = back(root(activity)); assertNotNull(target);
@@ -83,12 +83,107 @@ public class HubNavigationFeedbackTest {
             target.performClick(); assertEquals(0, page(activity)); assertFalse(activity.isFinishing());
         }
     }
+    @Test public void nearbyOnlyFillsTheShortCodeFormAndStopsWhenDismissed() throws Exception {
+        try (var discovery = org.mockito.Mockito.mockConstruction(HubLanDiscovery.class);
+             var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = controller.get();
+            text(root(activity), "添加电脑").performClick();
+            assertEquals(1, page(activity));
+            text(root(activity), "核对校验码").performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertNotNull(text(root(activity), "请先点「查找附近电脑」，选择要绑定的电脑。"));
+            text(root(activity), "查找附近电脑").performClick();
+            HubLanDiscovery search = discovery.constructed().get(0);
+            var listener = org.mockito.ArgumentCaptor.forClass(HubLanDiscovery.Listener.class);
+            org.mockito.Mockito.verify(search).start(listener.capture());
+            var device = new HubLanDiscovery.Device("service", "fixture", "书房电脑", "192.168.1.20", "");
+            listener.getValue().update(java.util.Collections.singletonList(device), "");
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            text(dialog.getWindow().getDecorView(), "书房电脑\n192.168.1.20").performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            org.mockito.Mockito.verify(search).stop();
+            assertFalse(dialog.isShowing());
+            assertNull(org.robolectric.util.ReflectionHelpers.getField(activity, "nearbyDialog"));
+            assertNotNull(text(root(activity), "已选：书房电脑 · 更换"));
+            android.widget.EditText address = org.robolectric.util.ReflectionHelpers.getField(activity, "bindingAddressInput");
+            android.widget.EditText code = org.robolectric.util.ReflectionHelpers.getField(activity, "bindingCodeInput");
+            assertEquals(device.address, address.getText().toString());
+            assertNull(HubShortCodeForm.read(address, code));
+            code.setText("123456");
+            assertEquals(device.address, HubShortCodeForm.read(address, code).address);
+            text(root(activity), "手动方式").performClick();
+            assertEquals(0, address.length());
+            assertEquals(0, code.length());
+            address.setText("192.168.1.40");
+            text(root(activity), "返回附近发现").performClick();
+            assertEquals(0, address.length());
+            assertFalse(new HubStore(activity).bound());
+            text(root(activity), "查找附近电脑").performClick();
+            activity.onBackPressed();
+            shadowOf(Looper.getMainLooper()).idle();
+            org.mockito.Mockito.verify(discovery.constructed().get(1)).stop();
+        }
+    }
+    @Test public void emptyNearbySearchExplainsTheNextStepAndRetryClearsIt() {
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = controller.get();
+            HubLanDiscovery search = org.mockito.Mockito.spy(new HubLanDiscovery(activity));
+            org.mockito.Mockito.doNothing().when(search).start(org.mockito.Mockito.any());
+            Object stats = org.robolectric.util.ReflectionHelpers.getField(search, "stats");
+            org.robolectric.util.ReflectionHelpers.setField(stats, "state", "查找中");
+            AlertDialog dialog = HubNearbyPicker.show(activity, search, device -> fail(), d -> {});
+            View content = dialog.getWindow().getDecorView();
+            shadowOf(Looper.getMainLooper()).idleFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            String empty = search.summary();
+            assertNotNull(text(content, empty));
+            assertTrue(empty.contains("同一网络") && empty.contains("绑定设备") && empty.contains("重新查找"));
+            assertFalse(empty.contains("地址") || empty.contains("隔离"));
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            assertNull(text(content, empty));
+            org.robolectric.util.ReflectionHelpers.setField(stats, "state", "没有可用的局域网接口");
+            shadowOf(Looper.getMainLooper()).idleFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(text(content, search.summary()));
+            assertTrue(search.summary().contains("USB 网络共享"));
+            dialog.dismiss();
+        }
+    }
+    @Test public void unboundConnectionCheckPointsToNearbyInsteadOfAnAddress() throws Exception {
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            invoke(controller.get(), "showConnectionDiagnostics", new Class<?>[]{});
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            shadowOf(Looper.getMainLooper()).idle();
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            assertNotNull(text(dialog.getWindow().getDecorView(), "请先点「添加电脑」→「查找附近电脑」完成绑定。"));
+            dialog.dismiss();
+        }
+    }
+    @Test public void waitingForAuthorizationCanCopyLinkOrCancelAndRetry() throws Exception {
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = controller.get();
+            invoke(activity, "openAccount", new Class<?>[]{});
+            String url = "https://login.tailscale.com/";
+            org.robolectric.util.ReflectionHelpers.setField(activity, "authorizationUrl", url);
+            invoke(activity, "beginBrowserWait", new Class<?>[]{});
+            invoke(activity, "updateAccountActions", new Class<?>[]{boolean.class, boolean.class, boolean.class},
+                    true, false, false);
+            assertFalse(text(root(activity), "登录连接账号").isEnabled());
+            text(root(activity), "复制授权链接").performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            android.content.ClipboardManager clipboard = activity.getSystemService(android.content.ClipboardManager.class);
+            assertEquals(url, clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            text(root(activity), "取消等待授权").performClick();
+            assertNull(text(root(activity), "授权链接已复制。请在浏览器里打开，完成授权后回到 InPalm。"));
+            assertNull(text(root(activity), "取消等待授权"));
+            assertTrue(text(root(activity), "登录连接账号").isEnabled());
+            assertNotNull(text(root(activity), "已停止等待，已保存的账号不受影响。可重新登录或连接。"));
+        }
+    }
     @Test public void accountHasItsOwnDestinationAndReturnsToItsSettingsParent() throws Exception {
         try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
             HubActivity activity = controller.get(); page(activity, 2);
             invoke(activity, "openAccount", new Class<?>[]{});
             assertEquals(4, page(activity)); assertNotNull(text(root(activity), "账号与连接"));
-            assertNull(text(root(activity), "附近电脑")); assertNotNull(text(root(activity), "连接通道"));
+            assertNull(text(root(activity), "附近电脑")); assertNotNull(text(root(activity), "连接方式"));
             snapshot(root(activity), "tablet-account-connection.png", 800, 1200);
             activity.onBackPressed(); assertEquals(2, page(activity)); assertFalse(activity.isFinishing());
         }
@@ -109,13 +204,19 @@ public class HubNavigationFeedbackTest {
             invoke(activity, "checkComputer", new Class<?>[]{}); shadowOf(Looper.getMainLooper()).idle();
             assertNotNull(text(root(activity), "请先添加电脑。"));
             assertNull(text(root(activity), "电脑地址"));
-            text(root(activity), "使用完整绑定码").performClick(); assertNotNull(text(root(activity), "电脑地址"));
+            assertNull(text(root(activity), "使用完整绑定码"));
+            text(root(activity), "手动方式").performClick();
+            assertNotNull(text(root(activity), "电脑 IPv4"));
+            assertNotNull(text(root(activity), "使用完整绑定码")); assertNotNull(text(root(activity), "电脑地址"));
             invoke(activity, "refreshBindingSummary", new Class<?>[]{}); assertNotNull(text(root(activity), "电脑地址"));
             invoke(activity, "openAccount", new Class<?>[]{});
             invoke(activity, "showProgress", new Class<?>[]{String.class}, "正在获取账号授权地址…"); shadowOf(Looper.getMainLooper()).idle();
             assertNotNull(text(root(activity), "正在获取账号授权地址…"));
             invoke(activity, "showProgress", new Class<?>[]{String.class}, "授权请求超时，请重试。"); shadowOf(Looper.getMainLooper()).idle();
             assertNotNull(text(root(activity), "授权请求超时，请重试。"));
+            activity.onBackPressed();
+            assertEquals(1, page(activity));
+            assertNotNull(text(root(activity), "电脑 IPv4"));
         }
     }
     @Test public void transientAccountErrorKeepsTheLoginRetryAction() throws Exception {
@@ -125,9 +226,26 @@ public class HubNavigationFeedbackTest {
             assertNotNull(text(root(activity), "网络暂不可用")); assertNotNull(text(root(activity), "登录连接账号"));
         }
     }
+    @Test public void deviceAddressFeedbackRemainsVisibleAfterPresenceRefresh() throws Exception {
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = controller.get();
+            page(activity, 6);
+            for (String message : new String[] {"正在验证电脑地址…", "未完成：连接超时", "电脑地址已更新，原绑定保留。"}) {
+                invoke(activity, "showProgress", new Class<?>[]{String.class}, message);
+                shadowOf(Looper.getMainLooper()).idle();
+                invoke(activity, "renderDeviceState", new Class<?>[]{});
+                TextView feedback = text(root(activity), message);
+                assertNotNull("device page shows operation result", feedback);
+                assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, feedback.getAccessibilityLiveRegion());
+            }
+            snapshot(root(activity), "device-address-feedback.png", 800, 1200);
+        }
+    }
     @Test public void bindingReturnsHomeOnlyAfterSuccessAndRetainsInputOnFailure() throws Exception {
         for (boolean success : new boolean[]{false, true}) {
-            try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            try (var network = org.mockito.Mockito.mockStatic(HubNetworkStamp.class);
+                    var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+                network.when(HubNetworkStamp::current).thenReturn("test-network");
                 HubActivity activity = controller.get(); page(activity, 1);
                 java.lang.reflect.Field codeField = HubActivity.class.getDeclaredField("bindingCodeInput"); codeField.setAccessible(true);
                 android.widget.EditText code = (android.widget.EditText)codeField.get(activity); code.setText("012345");

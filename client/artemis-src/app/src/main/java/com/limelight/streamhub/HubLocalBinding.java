@@ -108,7 +108,8 @@ public final class HubLocalBinding {
                 byte[] buffer=new byte[4096];int read;
                 while((read=stream.read(buffer))!=-1){if(bytes.size()+read>65536)throw new IOException("电脑返回的确认信息过大。");bytes.write(buffer,0,read);}
                 JSONObject result=new JSONObject(bytes.toString("UTF-8"));
-                if(!response.isSuccessful() || !result.optBoolean("success"))throw new IOException(result.optString("message","绑定未完成，请重试。"));
+                if (!response.isSuccessful() || !result.optBoolean("success"))
+                    throw new IOException(HubConnectionFeedback.bindingReply(result.optString("message")));
                 return result.getJSONObject("result");
             }
         }
@@ -121,14 +122,16 @@ public final class HubLocalBinding {
         } else cancelTransport();
     }
     static IOException connectionError(IOException error) {
-        // Keep identity and server replies intact; only translate transport failures.
+        if (error instanceof HubFileRetryPolicy.HttpFailure)
+            return new IOException(HubTransportProbe.explanation(error));
+        // An identity failure can wrap a timeout. Never present it as a discovery miss.
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof javax.net.ssl.SSLException || cause instanceof CertificateException) return error;
         }
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof java.net.SocketTimeoutException || cause instanceof java.net.ConnectException ||
                     cause instanceof java.net.NoRouteToHostException || cause instanceof java.net.UnknownHostException)
-                return new IOException("连接电脑超时，请连接同一局域网或开启 USB 网络共享，并填写电脑对应网络的 IPv4。", error);
+                return new IOException("未连上电脑，请连接同一局域网或开启 USB 网络共享，再重新查找电脑。", error);
         }
         return error;
     }

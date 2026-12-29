@@ -86,10 +86,10 @@ public class HubControlsTest {
         Fixture f = new Fixture();
         assertTrue(icon(f.root, "断开当前电脑连接并返回设备页").isShown());
         assertEquals(1, buttons(f.root).stream().filter(v -> v.getText().toString().contains("性能信息")).count());
-        assertEquals(1, buttons(f.root).stream().filter(v -> v.getText().toString().contains("鼠标模式")).count());
+        assertEquals(1, buttons(f.root).stream().filter(v -> v.getText().toString().contains("更多模式")).count());
         assertFalse(buttons(f.root).stream().anyMatch(v -> v.getText().toString().matches("会话|设置|打开更多设置|安全与输入权限|高级菜单|终止会话")));
         assertEquals(1, buttons(f.root).stream().filter(v -> "诊断".contentEquals(v.getText())).count());
-        button(f.root, "画面").performClick();
+        button(f.root, "协同与画面").performClick();
         button(f.root, "诊断").performClick();
         assertTrue(button(f.root, "‹ 返回").isShown());
         f.toolbar.dispose();
@@ -106,6 +106,7 @@ public class HubControlsTest {
     }
     @Test public void disconnectCanCancelAndConfirmsExactlyOnce() {
         Fixture f = new Fixture();
+        f.activity.getIntent().putExtra(RtStreamSession.EXTRA_MODE, RtStreamSession.REMOTE);
         ArrayList<View> matches = new ArrayList<>();
         f.root.findViewsWithText(matches, "断开当前电脑连接并返回设备页", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
         assertEquals(1, matches.size());
@@ -113,6 +114,7 @@ public class HubControlsTest {
         exit.performClick();
         AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
         assertNotNull(dialog);
+        assertEquals("断开远程连接？", shadowOf(dialog).getTitle());
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
         shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(0, f.disconnects);
@@ -122,14 +124,27 @@ public class HubControlsTest {
         assertEquals(1, f.disconnects);
         f.toolbar.dispose();
     }
-    @Test public void shortcutsOpenFirstAndKeyboardStaysVisibleAcrossTabs() {
+    @Test public void tabletDisconnectNamesWirelessDisplay() {
+        Fixture f = new Fixture();
+        f.activity.getIntent().putExtra(RtStreamSession.EXTRA_MODE, RtStreamSession.TABLET);
+        icon(f.root, "断开当前电脑连接并返回设备页").performClick();
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertEquals("断开无线副屏？", shadowOf(dialog).getTitle());
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(0, f.disconnects);
+        f.toolbar.dispose();
+    }
+    @Test public void controlsOpenFirstAndKeyboardStaysVisibleAcrossTabs() {
         Fixture f=new Fixture();
-        assertTrue(button(f.root,"切换窗口 · Alt+Tab").isShown());
-        for(String tab:new String[]{"输入","画面","快捷键"}) {
+        assertTrue(button(f.root,"屏幕触控").isShown());
+        assertFalse(button(f.root,"切换窗口 · Alt+Tab").isShown());
+        for(String tab:new String[]{"操控","协同与画面","快捷"}) {
             button(f.root,tab).performClick();
+            assertEquals("快捷".equals(tab), button(f.root,"切换窗口 · Alt+Tab").isShown());
             assertTrue(button(f.root,"键盘").isShown());
-            assertEquals("输入".equals(tab), button(f.root, "发送剪贴板到电脑").isShown());
-            assertEquals("输入".equals(tab), button(f.root, "获取电脑剪贴板").isShown());
+            assertEquals("操控".equals(tab), button(f.root, "发送剪贴板").isShown());
+            assertEquals("操控".equals(tab), button(f.root, "获取剪贴板").isShown());
         }
         f.toolbar.dispose();
     }
@@ -137,9 +152,10 @@ public class HubControlsTest {
         Fixture f = new Fixture();
         android.provider.Settings.Global.putFloat(f.activity.getContentResolver(),
                 android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+        button(f.root, "协同与画面").performClick();
         button(f.root, "诊断").performClick();
         assertTrue(f.toolbar.collapseOrConsumeBack());
-        assertTrue(button(f.root, "快捷键").isShown());
+        assertTrue(button(f.root, "快捷").isShown());
         assertTrue(f.toolbar.collapseOrConsumeBack());
         assertFalse(f.toolbar.collapseOrConsumeBack());
         assertEquals(0, f.disconnects);

@@ -97,6 +97,24 @@ public class HubRotationPolicyTest {
         assertEquals(1, fixture.reconnects.size());
         fixture.monitor.close();
     }
+    @Test public void expiredDisplayMismatchAllowsTheSameRotationToDebounceAgain() {
+        RotationFixture fixture = new RotationFixture();
+        fixture.rotate(Surface.ROTATION_90);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900));
+        // The display changed without a matching sensor callback before the commit.
+        shadowOf(fixture.display).setRotation(Surface.ROTATION_0);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+        assertTrue(fixture.reconnects.isEmpty());
+
+        fixture.rotate(Surface.ROTATION_90);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(999));
+        assertTrue(fixture.reconnects.isEmpty());
+        fixture.rotate(Surface.ROTATION_90);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1));
+        assertEquals(1, fixture.reconnects.size());
+        assertEquals(Integer.valueOf(0), fixture.reconnects.get(0));
+        fixture.monitor.close();
+    }
     private static final class RotationFixture {
         final Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         final List<Integer> reconnects = new ArrayList<>();

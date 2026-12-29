@@ -6,16 +6,21 @@ using Point = System.Windows.Point;
 namespace StreamHub.Host;
 
 internal sealed record AuroraAppearance(bool Enabled = true, int Flow = 1, bool Reveal = true, bool Heavy = true,
-    int Palette = 0, uint Primary = 0x357AFF, uint Secondary = 0x23D6CF, uint Highlight = 0xC965FA,
+    int Palette = 0, uint Primary = 0x47749C, uint Secondary = 0x658694, uint Highlight = 0x9AB2C1,
     bool Shimmer = true, double Strength = 0.4, double Speed = 0.45, int Location = 0, double X = 0.2, double Y = 0.2,
     double Intensity = 0.78)
 {
-    internal static readonly string[] Palettes = ["深空霓虹", "极光冰薄荷", "星云暮紫", "琥珀晨光", "自定义"];
+    // Missing Optics means a clean first run. Partial legacy JSON keeps its constructor defaults.
+    internal static readonly AuroraAppearance Default = new(Enabled: false, Flow: 2, Reveal: false, Shimmer: false);
+    internal int TextureIndex => !Enabled ? 0 : Flow == 2 && !Reveal && !Shimmer ? 1 : 2;
+    internal double FieldIntensity => TextureIndex == 1 ? Intensity * 0.22 : Intensity;
+
+    internal static readonly string[] Palettes = ["石板蓝", "冷杉绿", "雾紫灰", "暖沙", "自定义"];
     internal static readonly string[] Locations = ["中心柔光", "右上角", "左下角", "右下角", "对角双星", "自定义", "左上柔光"];
     private static readonly int[] LocationValues = [0, 2, 3, 4, 5, 6, 7];
     private static readonly (uint Primary, uint Secondary, uint Highlight)[] Colors =
-    [ (0x357AFF, 0x23D6CF, 0xC965FA), (0x59BBE2, 0x63C8A0, 0x95E8D8),
-      (0x9287EB, 0xC180BD, 0xACB7FF), (0xF5AB64, 0xE88793, 0xFFD19B) ];
+    [ (0x47749C, 0x658694, 0x9AB2C1), (0x4D796D, 0x729083, 0xADBDB1),
+      (0x746F83, 0x968997, 0xC2B8C0), (0xA57853, 0xB88B7D, 0xD7BCA1) ];
 
     internal AuroraAppearance Normalize() => this with
     {
@@ -50,7 +55,8 @@ internal sealed record AuroraAppearance(bool Enabled = true, int Flow = 1, bool 
         {
             double basisY = basis.R * r + basis.G * g + basis.B * b;
             double tintY = color.R * r + color.G * g + color.B * b;
-            return Mist(basis, rgb, Math.Min(0.48, (basisY - 204) / Math.Max(1, basisY - tintY)));
+            // Keep even full-strength tints readable behind the muted text on the canvas.
+            return Mist(basis, rgb, Math.Min(0.48, (basisY - 218) / Math.Max(1, basisY - tintY)));
         }
         // Bound the luminance of even full-strength custom swatches without desaturating them.
         double low = 0, high = 1;
@@ -58,7 +64,7 @@ internal sealed record AuroraAppearance(bool Enabled = true, int Flow = 1, bool 
         {
             double scale = (low + high) / 2;
             double luminance = r * Linear(color.R * scale) + g * Linear(color.G * scale) + b * Linear(color.B * scale);
-            if (luminance <= 0.086) low = scale;
+            if (luminance <= 0.069) low = scale;
             else high = scale;
         }
         return Color.FromRgb((byte)(color.R * low), (byte)(color.G * low), (byte)(color.B * low));

@@ -4,7 +4,30 @@ using System.Text.Json;
 using StreamHub.Host.Runtime;
 using StreamHub.Service;
 
-var root = Path.GetFullPath(args.Single());
+if (args is ["--display-fixture-exit"]) return;
+if (args is ["--signal", var pid] && int.TryParse(pid, out _)) return;
+if (args is [var config, var argument] && argument.StartsWith("output_name=") &&
+    AppContext.BaseDirectory.StartsWith(Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests", "stage129")) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+    AppContext.BaseDirectory.EndsWith(@"\components\streaming\tablet\", StringComparison.OrdinalIgnoreCase))
+{
+    File.WriteAllLines("received.txt", [config, argument]);
+    await Task.Delay(750);
+    return;
+}
+if (args is ["--display-fixture-reply", var name, var parent, var scenario])
+{
+    await DisplayReplyChecks.WriteAsync(name, int.Parse(parent), scenario);
+    return;
+}
+if (args is ["--tablet-verify", var pipeName, var serverId, var output])
+{
+    await TabletVerifierChecks.ServeAsync(pipeName, int.Parse(serverId), Guid.ParseExact(output, "N"));
+    return;
+}
+var verifierOnly = args is ["--tablet-verifier-checks", _];
+var timingOnly = args is ["--capture-timing", _];
+var root = Path.GetFullPath(verifierOnly || timingOnly ? args[1] : args.Single());
+if (verifierOnly) root = Path.Combine(root, "verifier");
 var scratch = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inpalm-host-tests", "stage129"))
     .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 if (!root.StartsWith(scratch, StringComparison.OrdinalIgnoreCase) ||
@@ -15,6 +38,17 @@ if (Directory.Exists(root)) throw new Exception("Choose a fresh fixture director
 Directory.CreateDirectory(root);
 int checks = 0;
 void Check(bool ok, string label) { if (!ok) throw new Exception(label); checks++; Console.WriteLine("PASS " + label); }
+if (verifierOnly)
+{
+    await TabletVerifierChecks.RunAsync(root, Check);
+    return;
+}
+await WireChecks.CaptureTimingAsync(root, Check);
+if (timingOnly)
+{
+    Console.WriteLine($"{checks} isolated service capture timing checks passed");
+    return;
+}
 async Task Error(Func<Task> operation, int status, string label)
 {
     try { await operation(); throw new Exception(label + " unexpectedly succeeded"); }
@@ -249,5 +283,18 @@ foreach (var xml in new[] { "", "<root/>", freeXml.Replace("200", "503"), freeXm
     freeXml.Replace("<currentgame>0", "<currentgame>1"), freeXml.Replace("<currentgame>0</currentgame>", ""),
     freeXml.Replace("</root>", "<state>SUNSHINE_SERVER_FREE</state></root>") })
     Check(!RemoteBackendRelease.IsFree(xml), "unknown/malformed/busy serverinfo is never idle");
-checks += await WireChecks.RunAsync();
-Console.WriteLine($"{checks} focused checks passed; injected HTTP/native callbacks only, no sockets, pipes, desktop or installed state.");
+Check(HostRuntime.LegacyNetworkConflict(() => true) && !HostRuntime.LegacyNetworkConflict(() => false),
+    "legacy service conflicts are reported only when running");
+var shutdown = new InvalidOperationException("SCM", new System.ComponentModel.Win32Exception(1115));
+Check(!HostRuntime.LegacyNetworkConflict(() => throw shutdown), "SCM shutdown defers the periodic conflict check");
+foreach (var failure in new Exception[] { new InvalidOperationException("SCM", new System.ComponentModel.Win32Exception(5)),
+    new InvalidOperationException("no inner error"), new System.ComponentModel.Win32Exception(1115) })
+{
+    try { HostRuntime.LegacyNetworkConflict(() => throw failure); throw new Exception("unexpectedly suppressed SCM error"); }
+    catch (Exception actual) when (ReferenceEquals(actual, failure)) { Check(true, "unrelated failures propagate unchanged"); }
+}
+checks += await WireChecks.RunAsync(root);
+await PipeChecks.RunAsync(root, Check);
+await DisplayWaitChecks.RunAsync(root, Check);
+await TabletVerifierChecks.RunAsync(root, Check);
+Console.WriteLine($"{checks} focused checks passed; isolated local pipes and injected HTTP/native callbacks, no sockets, desktop or installed state.");

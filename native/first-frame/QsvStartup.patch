@@ -1,0 +1,533 @@
+diff --git a/src/QsvStartup.h b/src/QsvStartup.h
+new file mode 100644
+--- /dev/null
++++ b/src/QsvStartup.h
+@@ -0,0 +1,143 @@
++#pragma once
++
++#include <chrono>
++#include <iterator>
++#include <memory>
++#include <system_error>
++#include <thread>
++#include <d3d11_4.h>
++#include <dxgi.h>
++#include <wrl/client.h>
++
++extern "C" {
++#include <libavutil/hwcontext.h>
++#include <libavutil/hwcontext_d3d11va.h>
++}
++
++namespace streamhub {
++  inline HRESULT create_encode_device(IDXGIAdapter1 *adapter, UINT flags, ID3D11Device **device) {
++    constexpr D3D_FEATURE_LEVEL levels[] {
++      D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
++      D3D_FEATURE_LEVEL_9_3, D3D_FEATURE_LEVEL_9_2, D3D_FEATURE_LEVEL_9_1
++    };
++    return D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
++                             levels, std::size(levels), D3D11_SDK_VERSION, device, nullptr, nullptr);
++  }
++
++  inline int init_d3d_buffer(AVBufferRef *base, ID3D11Device *device) {
++    if (!base) return AVERROR(ENOMEM);
++    auto *d = static_cast<AVD3D11VADeviceContext *>(reinterpret_cast<AVHWDeviceContext *>(base->data)->hwctx);
++    device->AddRef();
++    d->device = device;
++    d->lock_ctx = d;
++    d->lock = d->unlock = [](void *) {};
++    return av_hwdevice_ctx_init(base);
++  }
++
++  // A single accepted stream owns the work. Never capture or open a codec before the video ping.
++  class QsvStartup {
++    template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
++    struct Unref {
++      void operator()(AVBufferRef *p) const { av_buffer_unref(&p); }
++    };
++    using Buffer = std::unique_ptr<AVBufferRef, Unref>;
++
++  public:
++    struct Device {
++      Ptr<ID3D11Device> d3d;
++      Buffer qsv;
++    };
++
++    static bool eligible(bool passed_hevc_qsv, int codec, int depth, int chroma) {
++      return passed_hevc_qsv && codec == 1 && depth == 0 && chroma == 0;
++    }
++
++    QsvStartup(const QsvStartup &) = delete;
++    QsvStartup &operator=(const QsvStartup &) = delete;
++
++    explicit QsvStartup(bool enabled) {
++      if (!enabled) return;
++      try {
++        worker = std::jthread([this](std::stop_token cancel) { prepare(cancel); });
++      } catch (const std::system_error &) {
++        // A missing worker must not prevent ordinary device creation on the video thread.
++      }
++    }
++
++    bool pending() const { return worker.joinable(); }
++
++    void discard() {
++      if (!pending()) return;
++      worker.request_stop();
++      worker.join();
++      device = {};
++      factory.Reset();
++    }
++
++    Device take(IDXGIFactory1 *display, IDXGIAdapter1 *adapter) {
++      if (!pending()) return {};
++      worker.join();
++      auto candidate = std::move(device);
++      auto snapshot = std::move(factory);
++      DXGI_ADAPTER_DESC1 actual {};
++      if (!candidate.qsv || !display || !adapter || FAILED(adapter->GetDesc1(&actual)) ||
++          !matches(expected, actual) || !snapshot->IsCurrent() || !display->IsCurrent() ||
++          FAILED(candidate.d3d->GetDeviceRemovedReason())) return {};
++      return candidate;
++    }
++
++    static bool matches(const DXGI_ADAPTER_DESC1 &a, const DXGI_ADAPTER_DESC1 &b) {
++      return a.VendorId == 0x8086 && a.VendorId == b.VendorId && a.DeviceId == b.DeviceId &&
++             !((a.Flags | b.Flags) & DXGI_ADAPTER_FLAG_SOFTWARE) &&
++             a.AdapterLuid.HighPart == b.AdapterLuid.HighPart && a.AdapterLuid.LowPart == b.AdapterLuid.LowPart;
++    }
++
++    long long derive_us = 0;
++
++  private:
++    void prepare(std::stop_token cancel) {
++      if (cancel.stop_requested() || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
++      Ptr<IDXGIAdapter1> intel;
++      for (UINT i = 0; !cancel.stop_requested(); ++i) {
++        Ptr<IDXGIAdapter1> adapter;
++        DXGI_ADAPTER_DESC1 desc {};
++        const auto status = factory->EnumAdapters1(i, &adapter);
++        if (status == DXGI_ERROR_NOT_FOUND) break;
++        if (FAILED(status) || FAILED(adapter->GetDesc1(&desc))) return;
++        if (desc.VendorId != 0x8086 || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
++        // DXGI may also expose a render-only adapter with the same vendor and device ID.
++        for (UINT j = 0; !cancel.stop_requested(); ++j) {
++          Ptr<IDXGIOutput> output;
++          DXGI_OUTPUT_DESC target {};
++          const auto hr = adapter->EnumOutputs(j, &output);
++          if (hr == DXGI_ERROR_NOT_FOUND) break;
++          if (FAILED(hr) || FAILED(output->GetDesc(&target))) return;
++          if (!target.AttachedToDesktop) continue;
++          if (intel) return;  // More than one Intel GPU drives a display. Wait for capture to choose.
++          intel = std::move(adapter);
++          expected = desc;
++          break;
++        }
++      }
++      if (cancel.stop_requested() || !intel || !factory->IsCurrent()) return;
++      Device result;
++      Ptr<ID3D11Multithread> mt;
++      if (cancel.stop_requested() || FAILED(create_encode_device(intel.Get(), 0, &result.d3d)) ||
++          FAILED(result.d3d.As(&mt))) return;
++      mt->SetMultithreadProtected(TRUE);
++      Buffer base {av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA)};
++      if (!mt->GetMultithreadProtected() || init_d3d_buffer(base.get(), result.d3d.Get()) || cancel.stop_requested()) return;
++      AVBufferRef *qsv = nullptr;
++      const auto start = std::chrono::steady_clock::now();
++      if (av_hwdevice_ctx_create_derived(&qsv, AV_HWDEVICE_TYPE_QSV, base.get(), 0)) return;
++      result.qsv.reset(qsv);
++      derive_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
++      if (!cancel.stop_requested()) device = std::move(result);
++    }
++
++    DXGI_ADAPTER_DESC1 expected {};
++    Ptr<IDXGIFactory1> factory;
++    Device device;
++    std::jthread worker;  // Destroy first: request stop and join before releasing any worker-owned state.
++  };
++}  // namespace streamhub
+diff --git a/src/video.h b/src/video.h
+--- a/src/video.h
++++ b/src/video.h
+@@ -20,6 +20,7 @@
+ }
+ 
+ struct AVPacket;
++namespace streamhub { class QsvStartup; }
+ 
+ namespace video {
+ 
+@@ -700,6 +701,8 @@
+    */
+   config_t resolve_dynamic_range(const encoder_t &encoder, config_t config);
+ 
++  bool can_prepare_qsv(const config_t &config);
++
+   /**
+    * @brief Capture and encode video for a streaming session.
+    *
+@@ -710,7 +713,8 @@
+   void capture(
+     safe::mail_t mail,
+     config_t config,
+-    void *channel_data
++    void *channel_data,
++    streamhub::QsvStartup &startup
+   );
+ 
+   /**
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -33,6 +33,7 @@
+ #include "platform/common.h"
+ #include "process.h"
+ #include "stream.h"
++#include "QsvStartup.h"
+ #include "streamhub_first_frame.h"
+ #include "sync.h"
+ #include "system_tray.h"
+@@ -2182,6 +2183,7 @@
+ 
+     auto ref = broadcast.ref();
+     first_frame_mark(session, streamhub::first_frame_phase::video_wait_begin);
++    streamhub::QsvStartup startup(session->state == session::state_e::RUNNING && video::can_prepare_qsv(session->config.monitor));
+     auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, config::stream.ping_timeout);
+     if (error < 0) {
+       return;
+@@ -2194,7 +2196,9 @@
+     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
+ 
+     BOOST_LOG(debug) << "Start capturing Video"sv;
+-    video::capture(session->mail, session->config.monitor, session);
++    if (session->state == session::state_e::RUNNING) {
++      video::capture(session->mail, session->config.monitor, session, startup);
++    }
+   }
+ 
+   /**
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -26,6 +26,7 @@
+ #include "src/nvenc/nvenc_config.h"
+ #include "src/nvenc/nvenc_dynamic_factory.h"
+ #include "src/video.h"
++#include "src/QsvStartup.h"
+ #include "utf_utils.h"
+ 
+ #if !defined(SUNSHINE_SHADERS_DIR)  // for testing this needs to be defined in cmake as we don't do an install
+@@ -849,33 +850,15 @@
+           return -1;
+       }
+ 
+-      D3D_FEATURE_LEVEL featureLevels[] {
+-        D3D_FEATURE_LEVEL_11_1,
+-        D3D_FEATURE_LEVEL_11_0,
+-        D3D_FEATURE_LEVEL_10_1,
+-        D3D_FEATURE_LEVEL_10_0,
+-        D3D_FEATURE_LEVEL_9_3,
+-        D3D_FEATURE_LEVEL_9_2,
+-        D3D_FEATURE_LEVEL_9_1
+-      };
+-
+-      HRESULT status = D3D11CreateDevice(
+-        adapter_p,
+-        D3D_DRIVER_TYPE_UNKNOWN,
+-        nullptr,
+-        D3D11_CREATE_DEVICE_FLAGS | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+-        featureLevels,
+-        sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
+-        D3D11_SDK_VERSION,
+-        &device,
+-        nullptr,
+-        &device_ctx
+-      );
+-
+-      if (FAILED(status)) {
+-        BOOST_LOG(error) << "Failed to create encoder D3D11 device [0x"sv << util::hex(status).to_string_view() << ']';
+-        return -1;
+-      }
++      HRESULT status;
++      if (!device) {
++        status = streamhub::create_encode_device(adapter_p, D3D11_CREATE_DEVICE_FLAGS, &device);
++        if (FAILED(status)) {
++          BOOST_LOG(error) << "Failed to create encoder D3D11 device [0x"sv << util::hex(status).to_string_view() << ']';
++          return -1;
++        }
++      }
++      device->GetImmediateContext(&device_ctx);
+ 
+       dxgi::dxgi_t dxgi;
+       status = device->QueryInterface(IID_IDXGIDevice, (void **) &dxgi);
+@@ -1099,6 +1082,8 @@
+    */
+   class d3d_avcodec_encode_device_t: public avcodec_encode_device_t {
+   public:
++    ::video::avcodec_buffer_t prepared_qsv;
++
+     /**
+      * @brief Initialize the D3D11 AVCodec encode device.
+      *
+@@ -1107,7 +1092,10 @@
+      * @param pix_fmt Sunshine pixel format to convert or allocate for.
+      * @return 0 on success; nonzero or negative platform status on failure.
+      */
+-    int init(std::shared_ptr<platf::display_t> display, adapter_t::pointer adapter_p, pix_fmt_e pix_fmt) {
++    int init(std::shared_ptr<platf::display_t> display, adapter_t::pointer adapter_p, pix_fmt_e pix_fmt,
++             streamhub::QsvStartup::Device prepared = {}) {
++      base.device.reset(prepared.d3d.Detach());
++      prepared_qsv.reset(prepared.qsv.release());
+       int result = base.init(display, adapter_p, pix_fmt);
+       data = base.device.get();
+       return result;
+@@ -2122,6 +2110,31 @@
+     return true;
+   }
+ 
++  std::unique_ptr<avcodec_encode_device_t> make_qsv_device(display_t &display, pix_fmt_e format, streamhub::QsvStartup &startup) {
++    auto *vram = dynamic_cast<display_vram_t *>(&display);
++    const auto start = std::chrono::steady_clock::now();
++    auto prepared = startup.take(vram ? vram->factory.get() : nullptr, vram ? vram->adapter.get() : nullptr);
++    const auto wait_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
++    const char *result = "miss";
++    std::unique_ptr<d3d_avcodec_encode_device_t> device;
++    if (prepared.qsv) {
++      device = std::make_unique<d3d_avcodec_encode_device_t>();
++      if (device->init(vram->shared_from_this(), vram->adapter.get(), format, std::move(prepared)) != 0) {
++        device.reset();
++      }
++      result = device ? "ready" : "init-failed";
++    }
++    BOOST_LOG(info) << "[StreamHub] qsv-prepare result=" << result << " derive_us=" << startup.derive_us << " wait_us=" << wait_us;
++    if (!device) return display.make_avcodec_encode_device(format);
++    return device;
++  }
++
++  ::video::avcodec_buffer_t take_qsv_context(avcodec_encode_device_t &device) {
++    auto *d3d = dynamic_cast<d3d_avcodec_encode_device_t *>(&device);
++    if (!d3d) return {};
++    return std::move(d3d->prepared_qsv);
++  }
++
+   std::unique_ptr<avcodec_encode_device_t> display_vram_t::make_avcodec_encode_device(pix_fmt_e pix_fmt) {
+     auto device = std::make_unique<d3d_avcodec_encode_device_t>();
+     if (device->init(shared_from_this(), adapter.get(), pix_fmt) != 0) {
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -52,6 +52,13 @@
+   #include <libavutil/hwcontext_d3d11va.h>
+ }
+ #endif
++
++#include "QsvStartup.h"
++
++namespace platf::dxgi {
++  std::unique_ptr<avcodec_encode_device_t> make_qsv_device(display_t &, pix_fmt_e, streamhub::QsvStartup &);
++  ::video::avcodec_buffer_t take_qsv_context(avcodec_encode_device_t &);
++}
+ 
+ using namespace std::literals;
+ 
+@@ -1534,6 +1541,12 @@
+   };
+ 
+   static encoder_t *chosen_encoder;
++
++  bool can_prepare_qsv(const config_t &config) {
++    return streamhub::QsvStartup::eligible(chosen_encoder == &quicksync && quicksync.hevc[encoder_t::PASSED],
++                                          config.videoFormat, config.dynamicRange, config.chromaSamplingType);
++  }
++
+   int active_hevc_mode;  ///< HEVC mode selected by the most recent encoder probe.
+   int active_av1_mode;  ///< AV1 mode selected by the most recent encoder probe.
+   static streamhub::probe_cache_gate streamhub_probe_cache;
+@@ -2136,6 +2149,8 @@
+     // to try applying each set.
+     avcodec_ctx_t ctx;
+     for (int retries = 0; retries < 2; retries++) {
++      // A retry cannot reuse the context moved out on the first attempt.
++      bool prepared = false;
+       std::int64_t derive_us = 0;
+       ctx.reset(avcodec_alloc_context3(codec));
+       ctx->width = config.width;
+@@ -2213,15 +2228,17 @@
+ 
+         ctx->pix_fmt = platform_formats->avcodec_dev_pix_fmt;
+ 
+-        // Create the base hwdevice context
+-        auto buf_or_error = platform_formats->init_avcodec_hardware_input_buffer(encode_device.get());
+-        if (buf_or_error.has_right()) {
+-          return nullptr;
+-        }
+-        encoding_stream_context = std::move(buf_or_error.left());
+-
+-        // If this encoder requires derivation from the base, derive the desired type
+-        if (platform_formats->avcodec_derived_dev_type != AV_HWDEVICE_TYPE_NONE) {
++        if (video_format.name == "hevc_qsv") {
++          encoding_stream_context = platf::dxgi::take_qsv_context(*encode_device);
++        }
++        prepared = !!encoding_stream_context;
++        if (!prepared) {
++          auto buf_or_error = platform_formats->init_avcodec_hardware_input_buffer(encode_device.get());
++          if (buf_or_error.has_right()) return nullptr;
++          encoding_stream_context = std::move(buf_or_error.left());
++        }
++
++        if (!prepared && platform_formats->avcodec_derived_dev_type != AV_HWDEVICE_TYPE_NONE) {
+           avcodec_buffer_t derived_context;
+ 
+           // Allow the hwdevice to prepare for this type of context to be derived
+@@ -2373,7 +2390,13 @@
+       streamhub::AdaptiveRateQsv::configure(ctx.get(), &options, adaptive, retries);
+ 
+       const auto open_start = std::chrono::steady_clock::now();
+-      if (auto status = avcodec_open2(ctx.get(), codec, &options)) {
++      const auto status = avcodec_open2(ctx.get(), codec, &options);
++      if (video_format.name == "hevc_qsv") {
++        const auto open_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - open_start).count();
++        BOOST_LOG(info) << "[StreamHub] " << (status ? "qsv-init-failed" : "qsv-init") << " attempt=" << retries + 1
++                        << " source=" << (prepared ? "prepared" : "inline") << " derive_us=" << derive_us << " open_us=" << open_us;
++      }
++      if (status) {
+         char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+ 
+         if (!video_format.fallback_options.empty() && retries == 0) {
+@@ -2392,10 +2415,6 @@
+         }
+       }
+ 
+-      if (video_format.name == "hevc_qsv") {
+-        const auto open_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - open_start).count();
+-        BOOST_LOG(info) << "[StreamHub] qsv-init attempt=" << retries + 1 << " derive_us=" << derive_us << " open_us=" << open_us;
+-      }
+       // Successfully opened the codec
+       break;
+     }
+@@ -2514,7 +2533,7 @@
+   }
+ 
+   input::touch_port_t make_port(platf::display_t *display, const config_t &config);
+-  std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &disp, const encoder_t &encoder, const config_t &config);
++  std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &disp, const encoder_t &encoder, const config_t &config, streamhub::QsvStartup *startup = nullptr);
+ 
+   // One summary per encoder window. Captures count deliveries before the single-slot mailbox.
+   struct frame_window_t {
+@@ -2588,10 +2607,15 @@
+     std::shared_ptr<platf::display_t> disp,
+     const capture_display_t &handoff,
+     const encoder_t &encoder,
+-    void *channel_data
++    void *channel_data,
++    streamhub::QsvStartup &startup
+   ) {
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encode_device_begin);
+-    auto encode_device = make_encode_device(*disp, encoder, config);
++    auto encode_device = make_encode_device(*disp, encoder, config, &startup);
++    startup.discard();  // A skipped preparation cannot be used on a later display.
++    if (handoff.reinitializing() || !images->running() || mail->event<bool>(mail::shutdown)->peek()) {
++      return encode_e::ok;
++    }
+     if (!encode_device) {
+       return encode_e::error;
+     }
+@@ -2805,7 +2829,7 @@
+    * @param config Configuration values to apply.
+    * @return Constructed encode device object.
+    */
+-  std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &disp, const encoder_t &encoder, const config_t &config) {
++  std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &disp, const encoder_t &encoder, const config_t &config, streamhub::QsvStartup *startup) {
+     std::unique_ptr<platf::encode_device_t> result;
+ 
+     auto colorspace = colorspace_from_client_config(config, disp.is_hdr());
+@@ -2844,7 +2868,11 @@
+     }
+ 
+     if (dynamic_cast<const encoder_platform_formats_avcodec *>(encoder.platform_formats.get())) {
+-      result = disp.make_avcodec_encode_device(pix_fmt);
++      if (startup && startup->pending() && &encoder == &quicksync && config.videoFormat == 1 && pix_fmt == platf::pix_fmt_e::nv12) {
++        result = platf::dxgi::make_qsv_device(disp, pix_fmt, *startup);
++      } else {
++        result = disp.make_avcodec_encode_device(pix_fmt);
++      }
+     } else if (dynamic_cast<const encoder_platform_formats_nvenc *>(encoder.platform_formats.get())) {
+       result = disp.make_nvenc_encode_device(pix_fmt);
+     }
+@@ -3134,7 +3162,8 @@
+   void capture_async(
+     safe::mail_t mail,
+     config_t &config,
+-    void *channel_data
++    void *channel_data,
++    streamhub::QsvStartup &startup
+   ) {
+     auto shutdown_event = mail->event<bool>(mail::shutdown);
+ 
+@@ -3174,7 +3203,8 @@
+         display,
+         ref->handoff,
+         *ref->encoder_p,
+-        channel_data
++        channel_data,
++        startup
+       );
+       // Only a withdrawn display can supply a different device on the next iteration.
+       if (!ref->handoff.reinitializing()) {
+@@ -3196,7 +3226,8 @@
+   void capture(
+     safe::mail_t mail,
+     config_t config,
+-    void *channel_data
++    void *channel_data,
++    streamhub::QsvStartup &startup
+   ) {
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::capture_begin);
+     config = resolve_dynamic_range(*chosen_encoder, config);
+@@ -3206,8 +3237,9 @@
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::initial_idr_queued);
+     idr_events->raise(true);
+     if (chosen_encoder->flags & PARALLEL_ENCODING) {
+-      capture_async(std::move(mail), config, channel_data);
++      capture_async(std::move(mail), config, channel_data, startup);
+     } else {
++      startup.discard();
+       safe::signal_t join_event;
+       auto ref = capture_thread_sync.ref();
+       ref->encode_session_ctx_queue.raise(sync_session_ctx_t {
+@@ -3971,34 +4003,12 @@
+   }
+ 
+ #ifdef _WIN32
+-}
+-
+-/**
+- * @brief No-op lock callback used when FFmpeg requires a D3D11VA lock function.
+- */
+-void do_nothing(void *) {
+-}
+-
+-namespace video {
+   /**
+    * @brief Create an FFmpeg D3D11VA hardware device from Sunshine's DXGI device.
+    */
+   util::Either<avcodec_buffer_t, int> dxgi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device) {
+     avcodec_buffer_t ctx_buf {av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA)};
+-    auto ctx = (AVD3D11VADeviceContext *) ((AVHWDeviceContext *) ctx_buf->data)->hwctx;
+-
+-    std::fill_n((std::uint8_t *) ctx, sizeof(AVD3D11VADeviceContext), 0);
+-
+-    auto device = static_cast<ID3D11Device *>(encode_device->data);
+-
+-    device->AddRef();
+-    ctx->device = device;
+-
+-    ctx->lock_ctx = (void *) 1;
+-    ctx->lock = do_nothing;
+-    ctx->unlock = do_nothing;
+-
+-    auto err = av_hwdevice_ctx_init(ctx_buf.get());
++    auto err = streamhub::init_d3d_buffer(ctx_buf.get(), static_cast<ID3D11Device *>(encode_device->data));
+     if (err) {
+       char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+       BOOST_LOG(error) << "Failed to create FFMpeg hardware device context: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, err);

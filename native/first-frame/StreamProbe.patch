@@ -1,0 +1,161 @@
+diff --git a/src/streamhub_probe_cache.h b/src/streamhub_probe_cache.h
+--- a/src/streamhub_probe_cache.h
++++ b/src/streamhub_probe_cache.h
+@@ -1,5 +1,8 @@
+ #pragma once
+ #include <chrono>
++#include <cstdint>
++#include <mutex>
++#include <optional>
+ #include <string>
+ #include <utility>
+ 
+@@ -9,6 +12,7 @@
+   class probe_cache_gate {
+   public:
+     using clock = std::chrono::steady_clock;
++    static constexpr auto lifetime = std::chrono::minutes(15);
+     /**
+      * @brief Check whether a real encoder sample may revalidate this target.
+      * @param identity Complete GPU, driver, display and codec identity.
+@@ -25,13 +29,45 @@
+      * @return True only while a matching result is less than fifteen minutes old.
+      */
+     bool matches(const std::string &identity, clock::time_point now = clock::now()) const {
+-      return same_target(identity, now) && now - created < std::chrono::minutes(15);
++      return same_target(identity, now) && now - created < lifetime;
++    }
++    enum class action { full, reuse, live, platform, expired, both };
++
++    action decide(const std::string &identity, bool platform_changed, clock::time_point now = clock::now()) const {
++      std::lock_guard lock(mutex);
++      if (!same_target(identity, now)) return action::full;
++      const bool fresh = matches(identity, now);
++      if (platform_changed) return fresh ? action::platform : action::both;
++      if (fresh) return action::reuse;
++      return live_sample_fresh(now) ? action::live : action::expired;
++    }
++
++    // Only a session admitted on a still-valid result may supply evidence.
++    // An encoder finishing after invalidation must not refresh a newer target.
++    std::uint64_t begin_stream(clock::time_point now = clock::now()) const {
++      std::lock_guard lock(mutex);
++      return matches(validated, now) || live_sample_fresh(now) ? generation : 0;
++    }
++    void observe_idr(std::uint64_t ticket, std::int64_t frame, std::int64_t pts, int bytes, clock::time_point now = clock::now()) {
++      if (!ticket || frame != 1 || pts != frame || bytes <= 0) return;
++      std::lock_guard lock(mutex);
++      if (ticket != generation || (!matches(validated, now) && !live_sample_fresh(now))) return;
++      live_sample = now;
+     }
+     void remember(std::string identity, clock::time_point now = clock::now()) {
++      std::lock_guard lock(mutex);
++      ++generation;
++      live_sample.reset();
+       validated = std::move(identity); created = now;
+     }
+-    void invalidate() { validated.clear(); }
++    void invalidate() { remember({}); }
+   private:
++    bool live_sample_fresh(clock::time_point now) const {
++      return live_sample && now >= *live_sample && now - *live_sample < lifetime;
++    }
++    mutable std::mutex mutex;
++    std::uint64_t generation {};
++    std::optional<clock::time_point> live_sample;
+     std::string validated;
+     clock::time_point created {};
+   };
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -499,6 +499,7 @@
+       device = std::move(other.device);
+       avcodec_ctx = std::move(other.avcodec_ctx);
+       qsv_rate = other.qsv_rate;
++      probe_ticket = std::exchange(other.probe_ticket, 0);
+       replacements = std::move(other.replacements);
+       sps = std::move(other.sps);
+       vps = std::move(other.vps);
+@@ -556,6 +557,7 @@
+ 
+     avcodec_ctx_t avcodec_ctx;  ///< FFmpeg codec context owned by the encode session.
+     streamhub::AdaptiveRateQsv qsv_rate {avcodec_ctx.get()};
++    std::uint64_t probe_ticket {};
+     std::unique_ptr<platf::avcodec_encode_device_t> device;  ///< Platform device used by the FFmpeg hardware encoder.
+ 
+     std::vector<packet_raw_t::replace_t> replacements;  ///< NAL-unit byte ranges that must be replaced before packet send.
+@@ -2019,7 +2021,12 @@
+ 
+       packet->replacements = &session.replacements;
+       packet->channel_data = channel_data;
+-      if (packet->is_idr()) stream::first_frame_mark(channel_data, streamhub::first_frame_phase::first_idr_encoded, packet->frame_index());
++      if (packet->is_idr()) {
++        if (session.probe_ticket) {
++          streamhub_probe_cache.observe_idr(std::exchange(session.probe_ticket, 0), frame_nr, av_packet->pts, av_packet->size);
++        }
++        stream::first_frame_mark(channel_data, streamhub::first_frame_phase::first_idr_encoded, packet->frame_index());
++      }
+       packets->raise(std::move(packet));
+     }
+ 
+@@ -2634,6 +2641,11 @@
+     streamhub::AdaptiveRateX264 budget {av ? av->avcodec_ctx.get() : nullptr, config.framerate};
+     auto *hardware = dynamic_cast<nvenc_encode_session_t *>(session.get());
+     auto *nv_rate = hardware ? hardware->rate_encoder() : nullptr;
++    // Exclude validation packets, reinitializations and fallback encoders.
++    if (av && channel_data && frame_nr == 1 && &encoder == &quicksync && can_prepare_qsv(config) &&
++        av->avcodec_ctx->codec && std::string_view(av->avcodec_ctx->codec->name) == "hevc_qsv") {
++      av->probe_ticket = streamhub_probe_cache.begin_stream();
++    }
+     auto *qsv_rate = av && av->qsv_rate.supported() ? &av->qsv_rate : nullptr;
+     auto *rate = (nv_rate || qsv_rate || budget.supported()) ? stream::start_adaptive_rate(channel_data) : nullptr;
+     if (rate && qsv_rate) qsv_rate->bind(*rate);
+@@ -3598,11 +3610,6 @@
+       ":" + std::to_string(config::video.hevc_mode) + ":" + std::to_string(config::video.av1_mode) + ":" +
+       std::to_string(config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE]) + ":" + config::video.streamhub_probe_plan;
+ #endif
+-#ifdef _WIN32
+-    const bool environment_unchanged = streamhub_probe_cache.matches(environment);
+-#else
+-    const bool environment_unchanged = true;
+-#endif
+     const bool encode_failed = streamhub_encode_failed.exchange(false);
+     if (encode_failed) {
+       streamhub_probe_cache.invalidate();
+@@ -3615,12 +3622,18 @@
+         streamhub::probe_plan{config::video.streamhub_probe_plan}.basic_only() &&
+         streamhub_restore_persisted_probe(environment, output_name)) return 0;
+ #endif
+-    if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platform_changed && !encode_failed &&
+-        environment_unchanged) {
+-      BOOST_LOG(info) << "[StreamHub] encoder-probe=reused encoder=" << chosen_encoder->name;
+-      return 0;
+-    }
+-    if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && streamhub_probe_cache.same_target(environment)) {
++    using probe_action = streamhub::probe_cache_gate::action;
++#ifdef _WIN32
++    const auto decision = streamhub_probe_cache.decide(environment, platform_changed);
++#else
++    const auto decision = platform_changed ? probe_action::full : probe_action::reuse;
++#endif
++    if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !encode_failed && decision != probe_action::full) {
++      if (decision == probe_action::reuse || decision == probe_action::live) {
++        BOOST_LOG(info) << "[StreamHub] encoder-probe=" << (decision == probe_action::live ? "reused-stream-sample" : "reused")
++                        << " encoder=" << chosen_encoder->name;
++        return 0;
++      }
+       // A VDD detach/reattach invalidates the DXGI factory even when the target
+       // GPU, driver, mode and codec configuration are identical. Recreate the
+       // capture device, but retain the capability flags that were actually tested.
+@@ -3632,7 +3645,9 @@
+       if (display && display->is_codec_supported(chosen_encoder->h264.name, check) &&
+           validate_config(display, *chosen_encoder, check) >= 0) {
+         streamhub_probe_cache.remember(environment);
+-        BOOST_LOG(info) << "[StreamHub] encoder-probe=target-cache-revalidated encoder=" << chosen_encoder->name;
++        BOOST_LOG(info) << "[StreamHub] encoder-probe=target-cache-revalidated encoder=" << chosen_encoder->name
++                        << " reason=" << (decision == probe_action::expired ? "expired" :
++                                          decision == probe_action::platform ? "platform-changed" : "expired-and-platform-changed");
+         return 0;
+       }
+       streamhub_probe_cache.invalidate();

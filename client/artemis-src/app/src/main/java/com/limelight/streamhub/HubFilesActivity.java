@@ -2,13 +2,11 @@ package com.limelight.streamhub;
 
 import android.app.Activity;
 import android.content.*;
-import android.database.Cursor;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.*;
-import android.provider.OpenableColumns;
 import android.view.View;
 import android.view.Gravity;
 import com.limelight.R;
@@ -25,9 +23,10 @@ public final class HubFilesActivity extends Activity {
     }
 
     /** Top-level destinations switch in place, including this separate Activity. */
-    public static void open(Activity source) {
+    static void open(Activity source, int fromPage) {
         source.startActivity(
-                new Intent(source, HubFilesActivity.class), HubNavigation.transition(source));
+                new Intent(source, HubFilesActivity.class).putExtra("HubDockFrom", fromPage),
+                HubNavigation.transition(source));
         HubNavigation.overrideTransition(source);
     }
 
@@ -175,6 +174,10 @@ public final class HubFilesActivity extends Activity {
                             HubNavigation.overrideTransition(this);
                         });
         setContentView(HubAurora.wrap(this, navigation.view));
+        if (saved == null && getIntent().hasExtra("HubDockFrom")) {
+            androidx.core.view.OneShotPreDrawListener.add(navigation.view,
+                    () -> navigation.arriveFrom(getIntent().getIntExtra("HubDockFrom", -1)));
+        }
         centered.post(
                 () -> {
                     if (!isFinishing() && centered.isAttachedToWindow())
@@ -182,7 +185,7 @@ public final class HubFilesActivity extends Activity {
                 });
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("文件", 24);
+        TextView title = text(layout.widthDp - layout.railWidthDp() >= 560 ? "文件与传图" : "文件", 24);
         title.setPadding(0, 0, 0, 0);
         title.setTypeface(null, Typeface.BOLD);
         title.setSingleLine(true);
@@ -473,6 +476,9 @@ public final class HubFilesActivity extends Activity {
                         new int[] {muted, accent}));
         button.setPadding(dp(12), dp(12), dp(12), dp(12));
         button.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        button.setElevation(0f);
+        button.setTranslationZ(0f);
+        button.setStateListAnimator(null);
         button.setContentDescription(description);
         button.setOnClickListener(v -> action.run());
         button.setTag(hint);
@@ -534,15 +540,7 @@ public final class HubFilesActivity extends Activity {
     private void chooseUpload() {
         if (!fileTransferAllowed || !uploadAllowed || checking) return;
         pendingComputer = store.get("deviceId", "");
-        Intent pick =
-                new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                        .setType("*/*")
-                        .addCategory(Intent.CATEGORY_OPENABLE)
-                        .addFlags(
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        startActivityForResult(pick, OPEN_FILE);
+        startActivityForResult(HubFileDocuments.uploadPicker(false), OPEN_FILE);
     }
 
     private void requestFileAuthorization() {
@@ -1125,36 +1123,12 @@ public final class HubFilesActivity extends Activity {
         else pickDestination(OPEN_FOLDER);
     }
 
-    private android.content.SharedPreferences filePreferences() {
-        return getSharedPreferences("hub_file_preferences", MODE_PRIVATE);
-    }
-
     private Uri savedDestination() {
-        String value = filePreferences().getString("downloadTree", "");
-        if (value.isEmpty()) return null;
-        try {
-            Uri uri = Uri.parse(value);
-            for (android.content.UriPermission grant :
-                    getContentResolver().getPersistedUriPermissions()) {
-                if (uri.equals(grant.getUri()) && grant.isWritePermission()) {
-                    androidx.documentfile.provider.DocumentFile tree =
-                            androidx.documentfile.provider.DocumentFile.fromTreeUri(this, uri);
-                    if (tree != null && tree.exists() && tree.isDirectory() && tree.canWrite())
-                        return uri;
-                }
-            }
-        } catch (RuntimeException ignored) {
-        }
-        return null;
+        return HubFileDocuments.savedDestination(this);
     }
 
     private void pickDestination(int request) {
-        Intent pick =
-                new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                        .addFlags(
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        Intent pick = HubFileDocuments.treePicker();
         Uri saved = savedDestination();
         if (saved != null)
             pick.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, saved);
@@ -1169,17 +1143,7 @@ public final class HubFilesActivity extends Activity {
     }
 
     private void rememberDestination(Uri uri, Intent result) {
-        int flags =
-                result.getFlags()
-                        & (Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        if ((flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0)
-            throw new SecurityException("所选目录没有写入权限");
-        getContentResolver().takePersistableUriPermission(uri, flags);
-        String old = filePreferences().getString("downloadTree", "");
-        filePreferences().edit().putString("downloadTree", uri.toString()).apply();
-        // Existing queued transfers may still use an earlier directory; retain those grants.
-        if (!old.equals(uri.toString())) updateDestinationLabel();
+        if (HubFileDocuments.rememberDestination(this, uri, result)) updateDestinationLabel();
     }
 
     private void updateDestinationLabel() {
@@ -1211,21 +1175,9 @@ public final class HubFilesActivity extends Activity {
             if (!pendingComputer.equals(store.get("deviceId", "")))
                 throw new java.io.IOException("电脑绑定已改变，请重新选择文件。");
             for (int i = 0; i < selected.length(); i++) {
-                JSONObject entry = selected.getJSONObject(i);
-                JSONObject task =
-                        tasks.create(
-                                store.get("deviceId", ""),
-                                "download",
-                                destination.toString(),
-                                entry.getString("name"),
-                                entry.getLong("size"),
-                                "",
-                                "");
-                task.put("browseRootId", pendingRootId)
-                        .put("browsePath", entry.getString("path"))
-                        .put("autoQueued", true);
-                tasks.save(task);
-                if (first == null) first = task.getString("id");
+                String id = tasks.enqueueDownload(pendingComputer, destination.toString(),
+                        pendingRootId, selected.getJSONObject(i));
+                if (first == null) first = id;
             }
             if (first != null && !HubFileService.busy()) begin(first, false);
             selectedFiles.clear();
@@ -1238,45 +1190,14 @@ public final class HubFilesActivity extends Activity {
         }
     }
 
-    private void queueUploads(ClipData selection) {
+    private void queueUploads(Intent selection) {
         String first = null;
         try {
             if (!pendingComputer.equals(store.get("deviceId", "")))
                 throw new java.io.IOException("电脑绑定已改变，请重新选择文件。");
-            for (int i = 0; i < selection.getItemCount(); i++) {
-                Uri uri = selection.getItemAt(i).getUri();
-                if (uri == null) continue;
-                getContentResolver()
-                        .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                String name = "";
-                long size = -1;
-                try (Cursor cursor =
-                        getContentResolver()
-                                .query(
-                                        uri,
-                                        new String[] {
-                                            OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE
-                                        },
-                                        null,
-                                        null,
-                                        null)) {
-                    if (cursor != null && cursor.moveToFirst()) {
-                        name = cursor.getString(0);
-                        if (!cursor.isNull(1)) size = cursor.getLong(1);
-                    }
-                }
-                JSONObject task =
-                        tasks.create(
-                                store.get("deviceId", ""),
-                                "upload",
-                                uri.toString(),
-                                name,
-                                size,
-                                "",
-                                "");
-                task.put("autoQueued", true);
-                tasks.save(task);
-                if (first == null) first = task.getString("id");
+            for (Uri uri : HubFileDocuments.selected(selection)) {
+                String id = HubFileDocuments.enqueueUpload(this, tasks, pendingComputer, uri);
+                if (first == null) first = id;
             }
             if (first != null && !HubFileService.busy()) begin(first, false);
             showFilePane(true);
@@ -1412,7 +1333,7 @@ public final class HubFilesActivity extends Activity {
                 message = "传输已中断，可继续。";
             String name = task.optString("name");
             if (message.equals("传输完成 · " + name)) message = "传输完成";
-            String direction = "upload".equals(task.optString("direction")) ? "平板 → 电脑" : "电脑 → 平板";
+            String direction = "upload".equals(task.optString("direction")) ? "本机 → 电脑" : "电脑 → 本机";
             String metrics =
                     direction
                             + " · "
@@ -1554,8 +1475,8 @@ public final class HubFilesActivity extends Activity {
             if (request == OPEN_FOLDER) pendingBrowseDownloads = new JSONArray();
             return;
         }
-        if (request == OPEN_FILE && data.getClipData() != null) {
-            queueUploads(data.getClipData());
+        if (request == OPEN_FILE) {
+            queueUploads(data);
             return;
         }
         if (data.getData() == null) return;
@@ -1577,67 +1498,6 @@ public final class HubFilesActivity extends Activity {
             }
             if (pendingBrowseDownloads.length() > 0) queueBrowseDownloads(uri);
             else queueIncomingDownload(uri);
-            return;
-        }
-        try {
-            if (!pendingComputer.equals(store.get("deviceId", "")))
-                throw new java.io.IOException("电脑绑定已改变，请重新选择文件。");
-            if (request == OPEN_FILE)
-                getContentResolver()
-                        .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            else
-                getContentResolver()
-                        .takePersistableUriPermission(
-                                uri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            JSONObject task;
-            if (request == OPEN_FILE) {
-                String name = "";
-                long size = -1;
-                try (Cursor cursor =
-                        getContentResolver()
-                                .query(
-                                        uri,
-                                        new String[] {
-                                            OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE
-                                        },
-                                        null,
-                                        null,
-                                        null)) {
-                    if (cursor != null && cursor.moveToFirst()) {
-                        name = cursor.getString(0);
-                        if (!cursor.isNull(1)) size = cursor.getLong(1);
-                    }
-                }
-                task =
-                        tasks.create(
-                                store.get("deviceId", ""),
-                                "upload",
-                                uri.toString(),
-                                name,
-                                size,
-                                "",
-                                "");
-            } else if (request == OPEN_FOLDER && chosenDownload != null) {
-                task =
-                        tasks.create(
-                                store.get("deviceId", ""),
-                                "download",
-                                uri.toString(),
-                                chosenDownload.getString("name"),
-                                chosenDownload.getLong("size"),
-                                chosenDownload.getString("id"),
-                                chosenDownload.getString("sha256"));
-                chosenDownload = null;
-            } else return;
-            task.put("autoQueued", true);
-            tasks.save(task);
-            if (!HubFileService.busy()) begin(task.getString("id"), false);
-            showFilePane(true);
-            renderLocal();
-        } catch (Exception error) {
-            state.setText("未添加：" + error.getMessage());
         }
     }
 

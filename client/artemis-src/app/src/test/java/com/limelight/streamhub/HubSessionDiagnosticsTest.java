@@ -1,6 +1,9 @@
 package com.limelight.streamhub;
 
 import android.content.Context;
+import android.media.MediaFormat;
+import com.limelight.nvstream.StreamConfiguration;
+import org.robolectric.shadows.ShadowLog;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -14,6 +17,116 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28, application=android.app.Application.class)
 public class HubSessionDiagnosticsTest {
+    @Test @Config(shadows=com.limelight.shadows.ShadowMoonBridge.class)
+    public void requestsKeepBothFrameRatesAndExcludeUnknownLabels() {
+        StreamConfiguration config = new StreamConfiguration.Builder().setResolution(1280, 770)
+                .setLaunchRefreshRate(60).setRefreshRate(59.94f).setBitrate(18000).build();
+        ShadowLog.clear();
+        HubSessionDiagnostics.streamConfig("remote", "remote", config, true);
+        HubSessionDiagnostics.streamConfig("private-mode", "usb", config, true);
+        HubSessionDiagnostics.streamConfig("tablet", "private-route", config, false);
+        assertEquals(1, ShadowLog.getLogsForTag("HubConnection").size());
+        assertEquals("stream-config mode=remote route=remote width=1280 height=770 launchMilliFps=60000 "
+                        + "targetMilliFps=59940 kbps=18000 scale=100 custom=true adaptiveBitrate=false",
+                ShadowLog.getLogsForTag("HubConnection").get(0).msg);
+    }
+
+    @Test @Config(shadows=com.limelight.shadows.ShadowMoonBridge.class)
+    public void reportsTheRequestedModeForEachSessionWithoutChangingBitrate() {
+        ShadowLog.clear();
+        for (boolean automatic : new boolean[] {true, false}) {
+            StreamConfiguration config = new StreamConfiguration.Builder().setBitrate(18000)
+                    .setAdaptiveBitrate(automatic).build();
+            assertEquals(automatic, config.isAdaptiveBitrateEnabled());
+            HubSessionDiagnostics.streamConfig("tablet", "lan", config, false);
+        }
+        assertEquals(2, ShadowLog.getLogsForTag("HubConnection").size());
+        String common = " kbps=18000 scale=100 custom=false adaptiveBitrate=";
+        assertTrue(ShadowLog.getLogsForTag("HubConnection").get(0).msg.endsWith(common + "true"));
+        assertTrue(ShadowLog.getLogsForTag("HubConnection").get(1).msg.endsWith(common + "false"));
+    }
+
+    @Test public void measuredLanMissIsOnlyABreakdownOfRemoteDiscovery() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        for (String route : new String[]{"remote", "lan", "usb"}) {
+            for (long wait : new long[]{-1, 0, 211, 501}) {
+                HubSessionDiagnostics.begin(context, "remote");
+                HubSessionDiagnostics.phase(context, "address-probe-complete", 500);
+                HubSessionDiagnostics.route(context, route, wait);
+                org.json.JSONArray rows = HubSessionDiagnostics.timeline(context);
+                assertTrue(hasTimelineRow(rows, "地址探测", 500));
+                assertEquals("remote".equals(route) && wait >= 0 && wait <= 500,
+                        hasTimelineRow(rows, "转异地前等待局域网", wait));
+            }
+        }
+    }
+
+    @Test public void hostBreakdownReportsOnlyCompletedIntegerTimingsAndKeepsJobStages() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        HubSessionDiagnostics.begin(context, "tablet", "lan");
+        ShadowLog.clear();
+        HubSessionDiagnostics.hostStages(context, new JSONObject().put("display", 173));
+        HubSessionDiagnostics.hostReadyStages(context, null);
+        HubSessionDiagnostics.hostReadyStages(context, new JSONObject().put("host-name", 9)
+                .put("display", 900).put("stop-engine", -1).put("virtual-screen", "52")
+                .put("virtual-output", 3.7).put("engine-start", 600001).put("serverinfo-200", false)
+                .put("capture-ready", "private-message"));
+        assertTrue(ShadowLog.getLogsForTag("HubConnection").isEmpty());
+        HubSessionDiagnostics.hostReadyStages(context, new JSONObject().put("stop-engine", 0)
+                .put("virtual-screen", 131L).put("virtual-output", 18).put("engine-start", 21)
+                .put("serverinfo-200", 512).put("capture-ready", 600000));
+        JSONObject stages = new JSONObject(HubSessionDiagnostics.read(context)).getJSONObject("hostStagesMs");
+        assertEquals(7, stages.length());
+        assertEquals(173, stages.getLong("display"));
+        String[] keys = {"stop-engine", "virtual-screen", "virtual-output", "engine-start", "serverinfo-200", "capture-ready"};
+        int[] millis = {0, 131, 18, 21, 512, 600000};
+        assertEquals(keys.length, ShadowLog.getLogsForTag("HubConnection").size());
+        for (int i = 0; i < keys.length; i++) {
+            assertEquals(millis[i], stages.getLong(keys[i]));
+            assertEquals("host-timing stage=" + keys[i] + " elapsedMs=" + millis[i],
+                    ShadowLog.getLogsForTag("HubConnection").get(i).msg);
+        }
+    }
+
+    @Test public void firstHostResponseIsACheckpointAndNeverInferredFromCapture() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        HubSessionDiagnostics.begin(context, "tablet", "lan");
+        HubSessionDiagnostics.hostReadyStages(context, new JSONObject()
+                .put("serverinfo-200", 13).put("capture-ready", 303));
+        org.json.JSONArray timeline = HubSessionDiagnostics.timeline(context);
+        assertEquals(2, timeline.length());
+        assertTrue(hasTimelineRow(timeline, "捕获就绪", 303));
+        JSONObject checkpoint = timeline.getJSONObject(1);
+        assertEquals("checkpoint", checkpoint.getString("kind"));
+        assertEquals("电脑串流服务首次响应", checkpoint.getString("label"));
+        assertEquals(13, checkpoint.getLong("checkpointMs"));
+        assertFalse(checkpoint.has("durationMs"));
+        HubSessionDiagnostics.begin(context, "tablet", "lan");
+        HubSessionDiagnostics.hostReadyStages(context, new JSONObject().put("capture-ready", 79));
+        timeline = HubSessionDiagnostics.timeline(context);
+        assertEquals(1, timeline.length());
+        assertTrue(hasTimelineRow(timeline, "捕获就绪", 79));
+    }
+
+    @Test public void decoderCropIsInclusiveAndIncompleteCropsAreUnknown() {
+        ShadowLog.clear();
+        MediaFormat format = MediaFormat.createVideoFormat("video/avc", 1280, 784);
+        HubSessionDiagnostics.decoderSize(format);
+        format.setInteger("crop-left", 0);
+        HubSessionDiagnostics.decoderSize(format);
+        format.setInteger("crop-top", 4);
+        format.setInteger("crop-right", 1279);
+        format.setInteger("crop-bottom", 773);
+        HubSessionDiagnostics.decoderSize(format);
+        format.setInteger("crop-bottom", 784);
+        HubSessionDiagnostics.decoderSize(format);
+        assertEquals(2, ShadowLog.getLogsForTag("HubConnection").size());
+        assertEquals("decoder-size width=1280 height=784 visibleWidth=1280 visibleHeight=784",
+                ShadowLog.getLogsForTag("HubConnection").get(0).msg);
+        assertEquals("decoder-size width=1280 height=784 visibleWidth=1280 visibleHeight=770",
+                ShadowLog.getLogsForTag("HubConnection").get(1).msg);
+    }
+
     @Test public void failuresSurviveReconnectAndHistoryRemainsBounded() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         new HubStore(context).put("invitation", "private-binding-fixture");
@@ -39,6 +152,26 @@ public class HubSessionDiagnosticsTest {
         for(int i=0;i<rows.length();i++)if(label.equals(rows.getJSONObject(i).getString("label")))return rows.getJSONObject(i).getString("value");
         throw new AssertionError("Missing metric: "+label);
     }
+    @Test public void tabletContentIsAnObservationAfterFirstRenderNotAnotherStartupDuration() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        HubSessionDiagnostics.begin(context, "tablet", "lan");
+        HubSessionDiagnostics.phase(context, "first-frame", 2199);
+        String id = HubSessionDiagnostics.traceId(context);
+        assertTrue(HubSessionDiagnostics.mediaEvent(context, id, "tablet-blank", 2205));
+        assertTrue(HubSessionDiagnostics.mediaEvent(context, id, "tablet-content", 2581));
+        org.json.JSONArray rows = HubSessionDiagnostics.timeline(context);
+        assertTrue(hasTimelineEvent(rows, "首帧渲染", 2199));
+        assertTrue(hasTimelineEvent(rows, "副屏采样全暗", 2205));
+        assertTrue(hasTimelineEvent(rows, "副屏首次检出非黑画面", 2581));
+        assertFalse(hasTimelineRow(rows, "副屏首次检出非黑画面", 2581));
+        assertEquals(2199, HubSessionDiagnostics.startupCoverage(new JSONObject(
+                HubSessionDiagnostics.read(context))).getLong("firstRenderMs"));
+        HubSessionDiagnostics.begin(context, "remote", "lan");
+        HubSessionDiagnostics.phase(context, "first-frame", 350);
+        assertFalse(HubSessionDiagnostics.mediaEvent(context, id, "tablet-content", 2510));
+        assertFalse(HubSessionDiagnostics.timeline(context).toString().contains("副屏"));
+    }
+
     @Test public void boundedSamplesRetainRealSeparateRatesWithoutBindingSecrets() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         new HubStore(context).put("invitation", "fixture-binding-secret");
@@ -60,10 +193,11 @@ public class HubSessionDiagnosticsTest {
         HubSessionDiagnostics.mediaStage(context, "decoder-start", 7);
         HubSessionDiagnostics.mediaStage(context, "decoder-output-format", 6300);
         HubSessionDiagnostics.mediaEvent(context, "first-video-packet", 4100);
+        HubStartupTrace video = new HubStartupTrace(context, 0);
         for (int i=0; i<70; i++) {
             ShadowSystemClock.advanceBy(Duration.ofSeconds(6));
             float rendered = i < 69 ? 35 : 90;
-            HubSessionDiagnostics.performance(context, 90, 144, 90, 7, 2, 90, 47, rendered, 12, 4, 0, 100);
+            video.performance(90, 144, 90, 7, 2, 90, 47, rendered, 12, 4, 0, 100);
         }
         String exported = HubSessionDiagnostics.read(context);
         JSONObject value = new JSONObject(exported);
@@ -99,7 +233,7 @@ public class HubSessionDiagnosticsTest {
         assertTrue(hasTimelineRow(timeline, "启动解码器", 7));
         assertTrue(hasTimelineRow(timeline, "等待输出格式", 6300));
         assertTrue(hasTimelineEvent(timeline, "首个视频包", 4100));
-        assertTrue(hasTimelineEvent(timeline, "首帧出画", 5432));
+        assertTrue(hasTimelineEvent(timeline, "首帧渲染", 5432));
         assertTrue(hasSlowestTimelineRow(timeline, "配置虚拟屏模式", 15000));
         assertFalse(hasSlowestTimelineRow(timeline, "解码器配置", 6400));
         assertFalse(hasSlowestTimelineRow(timeline, "等待输出格式", 6300));

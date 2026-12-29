@@ -1,0 +1,154 @@
+diff --git a/src/RtspLaunchWindow.h b/src/RtspLaunchWindow.h
+new file mode 100644
+--- /dev/null
++++ b/src/RtspLaunchWindow.h
+@@ -0,0 +1,30 @@
++#pragma once
++
++#include <algorithm>
++#include <chrono>
++#include <string_view>
++
++namespace rtsp_stream {
++  // The launch timer starts before the client can see the HTTPS response.
++  // Each SETUP requires another round trip and a fresh TCP connection.
++  struct launch_window_t {
++    using clock = std::chrono::steady_clock;
++    bool default_budget;
++    clock::time_point started, deadline;
++    unsigned setup_stage = 0;
++
++    launch_window_t(clock::time_point now, std::chrono::milliseconds timeout):
++        default_budget {timeout == std::chrono::seconds(10)}, started {now}, deadline {now + timeout} {}
++
++    void setup(std::string_view type, clock::time_point now) {
++      using namespace std::chrono_literals;
++      const unsigned stage = type == "audio" ? 1 : type == "video" ? 2 : type == "control" ? 3 : 0;
++      if (stage <= setup_stage || now >= deadline) return;
++      setup_stage = stage;
++      // Only extend the default launch budget. Never revive an expired session.
++      if (default_budget) {
++        deadline = std::min(started + 20s, now + 10s);
++      }
++    }
++  };
++}  // namespace rtsp_stream
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -13,6 +13,7 @@
+ #include <array>
+ #include <cctype>
+ #include <format>
++#include <mutex>
+ #include <set>
+ #include <unordered_map>
+ #include <utility>
+@@ -28,6 +29,7 @@
+ #include "logging.h"
+ #include "network.h"
+ #include "rtsp.h"
++#include "RtspLaunchWindow.h"
+ #include "stream.h"
+ #include "sync.h"
+ #include "video.h"
+@@ -588,29 +590,26 @@
+ 
+     /**
+      * @brief Launch a new streaming session.
+-     * @note If the client does not begin streaming within the ping_timeout,
+-     *       the session will be discarded.
+      * @param launch_session Streaming session information.
+      */
+     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
+-      // If a launch event is still pending, don't overwrite it.
++      std::lock_guard lock {launch_mutex};
+       if (launch_event.view(0s)) {
+         return;
+       }
+ 
+-      // Raise the new launch session to prepare for the RTSP handshake
++      launch_window = {launch_window_t::clock::now(), config::stream.ping_timeout};
++      auto id = launch_session->id;
+       launch_event.raise(std::move(launch_session));
+-
+-      // Arm the timer to expire this launch session if the client times out
+-      raised_timer.expires_after(config::stream.ping_timeout);
+-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
+-        if (!ec) {
+-          auto discarded = launch_event.pop(0s);
+-          if (discarded) {
+-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+-          }
+-        }
+-      });
++      wait_for_launch(id);
++    }
++
++    void session_setup(const launch_session_t &session, std::string_view type) {
++      if (!session.rtsp_cipher) return;
++      std::lock_guard lock {launch_mutex};
++      if (launch_event.view(0s).get() == &session) {
++        launch_window.setup(type, launch_window_t::clock::now());
++      }
+     }
+ 
+     /**
+@@ -618,6 +617,7 @@
+      * @param launch_session_id The ID of the session to clear.
+      */
+     void session_clear(uint32_t launch_session_id) {
++      std::lock_guard lock {launch_mutex};
+       // We currently only support a single pending RTSP session,
+       // so the ID should always match the one for that session.
+       auto launch_session = launch_event.view(0s);
+@@ -627,6 +627,7 @@
+         } else {
+           raised_timer.cancel();
+           launch_event.pop();
++          log_launch("control-connected"sv);
+         }
+       }
+     }
+@@ -733,6 +734,33 @@
+     boost::asio::io_context io_context;
+     tcp::acceptor acceptor {io_context};
+     boost::asio::steady_timer raised_timer {io_context};
++    // HTTPS raises, RTSP advances and control clears on different threads.
++    std::mutex launch_mutex;
++    launch_window_t launch_window {{}, 0ms};
++
++    void log_launch(std::string_view result) const {
++      auto age = std::chrono::duration_cast<std::chrono::milliseconds>(launch_window_t::clock::now() - launch_window.started);
++      BOOST_LOG(info) << "InPalm RTSP pending result="sv << result << " setup="sv << launch_window.setup_stage
++                      << " elapsedMs="sv << age.count();
++    }
++
++    void wait_for_launch(uint32_t id) {
++      raised_timer.expires_at(launch_window.deadline);
++      raised_timer.async_wait([this, id](const boost::system::error_code &ec) {
++        if (ec) return;
++        std::lock_guard lock {launch_mutex};
++        // A completed callback may already be queued when control cancels it.
++        auto pending = launch_event.view(0s);
++        if (!pending || pending->id != id) return;
++        if (launch_window_t::clock::now() < launch_window.deadline) {
++          log_launch("setup-progress"sv);
++          wait_for_launch(id);
++          return;
++        }
++        launch_event.pop(0s);
++        log_launch("expired"sv);
++      });
++    }
+ 
+     std::shared_ptr<socket_t> next_socket;
+   };
+@@ -1060,6 +1088,7 @@
+     }
+ 
+     port_option.next = &payload_option;
++    server->session_setup(session, type);
+ 
+     respond(sock, session, &seqn, 200, "OK", req->sequenceNumber, {});
+   }

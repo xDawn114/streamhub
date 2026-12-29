@@ -18,7 +18,7 @@ public partial class MainWindow
         bool requested = PublicLanAccessCheck.IsChecked == true;
         RenderNetworkAccess(_networkAccess);
         string prompt = requested
-            ? "允许公共网络上的局域网设备访问远控和发现端口？设备仍需绑定；公共 Wi-Fi 上会增加暴露范围。"
+            ? "允许公共网络上的局域网设备访问远程桌面和发现端口？设备仍需绑定；公共 Wi-Fi 上会增加暴露范围。"
             : "关闭公共网络上的局域网访问？电脑正在使用公共网络时，局域网直连会中断。";
         if (System.Windows.MessageBox.Show(this, prompt, requested ? "开启公共网络访问" : "关闭公共网络访问",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;

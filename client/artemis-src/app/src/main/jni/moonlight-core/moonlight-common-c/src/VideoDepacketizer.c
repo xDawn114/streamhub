@@ -21,6 +21,7 @@ static uint64_t syntheticPtsBase;
 static uint16_t frameHostProcessingLatency;
 static uint64_t firstPacketReceiveTime;
 static unsigned int firstPacketPresentationTime;
+static bool syntheticPresentationTime;
 static bool dropStatePending;
 static bool idrFrameProcessed;
 
@@ -75,6 +76,7 @@ void initializeVideoDepacketizer(int pktSize) {
     lastPacketPayloadLength = 0;
     dropStatePending = false;
     idrFrameProcessed = false;
+    consecutiveFrameDrops = 0;
     strictIdrFrameWait = !isReferenceFrameInvalidationEnabled();
 }
 
@@ -93,6 +95,10 @@ static void cleanupFrameState(void) {
     nalChainDataLength = 0;
 }
 
+static bool needsIdrAfterLoss(void) {
+    return strictIdrFrameWait || !idrFrameProcessed || waitingForIdrFrame;
+}
+
 // Cleanup frame state and set that we're waiting for an IDR Frame
 static void dropFrameState(void) {
     // This may only be called at frame boundaries
@@ -101,7 +107,7 @@ static void dropFrameState(void) {
     // We're dropping frame state now
     dropStatePending = false;
 
-    if (strictIdrFrameWait || !idrFrameProcessed || waitingForIdrFrame) {
+    if (needsIdrAfterLoss()) {
         // We'll need an IDR frame now if we're in non-RFI mode, if we've never
         // received an IDR frame, or if we explicitly need an IDR frame.
         waitingForIdrFrame = true;
@@ -485,6 +491,7 @@ static void reassembleFrame(int frameNumber) {
             qdu->decodeUnit.frameHostProcessingLatency = frameHostProcessingLatency;
             qdu->decodeUnit.receiveTimeMs = firstPacketReceiveTime;
             qdu->decodeUnit.presentationTimeMs = firstPacketPresentationTime;
+            qdu->decodeUnit.syntheticPresentationTime = syntheticPresentationTime;
             qdu->decodeUnit.enqueueTimeMs = LiGetMillis();
 
             // These might be wrong for a few frames during a transition between SDR and HDR,
@@ -831,7 +838,8 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
             syntheticPtsBase = receiveTimeMs;
         }
         
-        if (!presentationTimeMs && frameIndex > 0) {
+        syntheticPresentationTime = !presentationTimeMs && frameIndex > 0;
+        if (syntheticPresentationTime) {
             firstPacketPresentationTime = (unsigned int)(receiveTimeMs - syntheticPtsBase);
         }
         else {
@@ -1125,6 +1133,12 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
 void notifyFrameLost(unsigned int frameNumber, bool speculative) {
     // We may not invalidate frames that we've already received
     LC_ASSERT(frameNumber >= startFrameNumber);
+
+    // Only RFI can act on a prediction. If late packets complete this frame,
+    // there will be no sequence gap to trigger an IDR request.
+    if (speculative && needsIdrAfterLoss()) {
+        return;
+    }
 
     // Drop state and determine if we need an IDR frame or if RFI is okay
     dropFrameState();

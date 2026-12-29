@@ -22,6 +22,7 @@ internal static class Program
         var snapshot=new TransferSnapshot(new(true,Path.Combine(root,"receive"),true,[new("one","下载",Path.Combine(root,"示例目录","下载"),"fixture-owner")]),
             [new("fixture-device","示例平板",new string('A',64),true,DeleteAllowed:true)],[]);
         int calls=0,checks=0,permissionWrites=0,controlWrites=0;
+        var staged = new List<RuntimeRequest>();
         bool failPermissionSave=false;
         bool failControlSave=false;
         bool failNetworkStatus=false;
@@ -30,6 +31,7 @@ internal static class Program
         ControlScope scope=ControlScope.Remote;
         var runtime=new RuntimeClient((request,token)=>{
             calls++;
+            if (request.Command=="files-stage") staged.Add(request);
             if(request.Command=="network-status"&&failNetworkStatus)throw new IOException("fixture network unavailable");
             if(request.Command=="files-permissions") {
                 permissionWrites++;
@@ -68,6 +70,46 @@ internal static class Program
                 Check(deviceBox.Items.Count==1&&(string?)deviceBox.SelectedValue=="fixture-device","file devices load even when network status throws");
                 failNetworkStatus=false;
                 Check((string?)deviceBox.SelectedValue=="fixture-device"&&(string?)permissionsBox.SelectedValue=="fixture-device","both selectors initially choose the registered device");
+                var summary=(TextBlock)window.FindName("SharedFoldersText");
+                var zone=(Border)window.FindName("FileDropZone");
+                Check(zone.AllowDrop && summary.Text.Contains("下载"),"allowed file device sees the actual configured share");
+                var file=Path.Combine(root,"示例.txt");
+                File.WriteAllText(file,"InPalm isolated transfer fixture.");
+                DragDropEffects Drop(params string[] paths)
+                {
+                    var data=new DataObject(DataFormats.FileDrop,paths);
+                    var args=(DragEventArgs)Activator.CreateInstance(typeof(DragEventArgs),BindingFlags.Instance|BindingFlags.NonPublic,
+                        null,[data,DragDropKeyStates.None,DragDropEffects.Copy|DragDropEffects.Move,zone,new Point()],null)!;
+                    args.RoutedEvent=DragDrop.PreviewDropEvent;
+                    zone.RaiseEvent(args);
+                    window.UpdateLayout();
+                    return args.Effects;
+                }
+                async Task Decide(string label)
+                {
+                    var dialog=Descendants(window).OfType<Grid>().Single(g=>g.IsVisible&&System.Windows.Automation.AutomationProperties.GetName(g)=="确认发送");
+                    Check(Descendants(dialog).OfType<TextBlock>().Any(t=>t.Text.Contains("示例平板")&&t.Text.Contains("示例.txt")),"drop confirmation identifies the file and intended recipient");
+                    Descendants(dialog).OfType<Button>().Single(b=>Equals(b.Content,label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                }
+                Check(Drop(root)==DragDropEffects.None && Drop(file,file)==DragDropEffects.None && staged.Count==0,"folders and multi-file drops never stage a transfer");
+                Check(Drop(file)==DragDropEffects.Copy && staged.Count==0,"single drop is copy only and waits for confirmation");
+                await Decide("取消");
+                Check(staged.Count==0,"cancelling the drop sends no command");
+                Drop(file);
+                var authorized=snapshot;
+                snapshot=snapshot with {Devices=[snapshot.Devices[0] with {Allowed=false}]};
+                await Decide("发送");
+                Check(staged.Count==0 && !summary.Text.Contains("下载") && Drop(file)==DragDropEffects.None,"revoked access hides directories and blocks pending and new drops");
+                snapshot=authorized with {Settings=authorized.Settings with {BrowseEnabled=false}};
+                await (Task)refresh.Invoke(window,null)!;
+                Check(!summary.Text.Contains("下载"),"disabling browsing hides root names without disabling explicit sends");
+                Drop(file);
+                await Decide("发送");
+                Check(staged.Count==1 && staged[0].ClientId=="fixture-device" && staged[0].FilePath==file && File.Exists(file),
+                    "confirmed file goes to the selected recipient through files-stage and the original remains intact");
+                snapshot=authorized;
+                await (Task)refresh.Invoke(window,null)!;
                 await CheckDevicePopup(deviceBox,"fixture-device","示例平板","file-selector");
                 var deviceSource=deviceBox.ItemsSource;
                 deviceBox.IsDropDownOpen=true;
@@ -195,9 +237,15 @@ internal static class Program
             choices[box.Items.IndexOf(item)].Select();
             Check((string?)box.SelectedValue==clientId,"device item is selectable: "+filename);
             var popup=(Popup)box.Template.FindName("PART_Popup",box);
-            var child=(FrameworkElement)popup.Child;child.UpdateLayout();
+            // Capture the actual popup after its entry fade, not a transparent first frame.
+            await Task.Delay(250);
+            var child=(FrameworkElement)PresentationSource.FromVisual(popup.Child)!.RootVisual;child.UpdateLayout();
             var bitmap=new RenderTargetBitmap((int)Math.Ceiling(child.ActualWidth),(int)Math.Ceiling(child.ActualHeight),96,96,PixelFormats.Pbgra32);
-            bitmap.Render(child);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            bitmap.Render(child);
+            var pixel=new byte[4];
+            bitmap.CopyPixels(new Int32Rect(bitmap.PixelWidth/2,bitmap.PixelHeight/2,1,1),pixel,4,0);
+            Check(pixel[3]>128,"popup has visible content: "+filename);
+            var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using(var stream=File.Create(Path.Combine(root,filename+".png")))encoder.Save(stream);
             box.IsDropDownOpen=false;
         }

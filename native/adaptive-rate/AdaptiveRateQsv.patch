@@ -1,0 +1,328 @@
+diff --git a/src/AdaptiveRate.h b/src/AdaptiveRate.h
+--- a/src/AdaptiveRate.h
++++ b/src/AdaptiveRate.h
+@@ -9,6 +9,7 @@
+ 
+ extern "C" {
+ #include <libavcodec/avcodec.h>
++#include <libavutil/opt.h>
+ }
+ 
+ namespace streamhub {
+@@ -26,6 +27,12 @@
+     int percent() const {
+       return percent_.load(std::memory_order_relaxed);
+     }
++
++    // Accessed only by the encode loop. Keep driver limits across display handoffs.
++    struct QsvLimits {
++      int cap = 100;
++      int held = 0;
++    } qsv;
+ 
+     // Single video sender. Count completed sends, not frame numbers or FEC blocks.
+     void sent(std::uint32_t frame) {
+@@ -139,8 +146,130 @@
+     AVCodecContext *ctx_;
+     int ceiling_, divisor_;
+   };
++
++  // The pinned HEVC QSV encoder checks for VBR changes inside send_frame.
++  class AdaptiveRateQsv {
++  public:
++    enum class Outcome { unchanged, accepted, rolled_back, failed };
++
++    static bool eligible(const AVCodecContext *ctx) {
++      if (!ctx || !ctx->codec || std::string_view(ctx->codec->name) != "hevc_qsv" ||
++          ctx->profile != AV_PROFILE_HEVC_MAIN || ctx->pix_fmt != AV_PIX_FMT_QSV ||
++          ctx->sw_pix_fmt != AV_PIX_FMT_NV12 || !ctx->hw_frames_ctx || ctx->max_b_frames ||
++          ctx->rc_min_rate || ctx->rc_buffer_size || ctx->rc_max_rate <= 1000000 ||
++          ctx->rc_max_rate > 65535000 || ctx->rc_max_rate % 1000 || ctx->bit_rate != ctx->rc_max_rate - 1 ||
++          ctx->framerate.num <= 0 || ctx->framerate.den <= 0) return false;
++      return true;
++    }
++
++    static void configure(AVCodecContext *ctx, AVDictionary **options, bool negotiated, int retries) {
++      if (!negotiated || retries || !eligible(ctx)) return;
++      // Repeated resets overshoot with low-delay BRC; combining it with ExtBRC starves large frames.
++      av_dict_set_int(options, "extbrc", 1, 0);
++      av_dict_set_int(options, "low_delay_brc", 0, 0);
++    }
++
++    explicit AdaptiveRateQsv(AVCodecContext *ctx): ctx_ {ctx} {
++      if (!eligible(ctx) || !avcodec_is_open(ctx)) return;
++      // Exclude fallback encoders and modes with delayed submissions or a BRC multiplier.
++      for (const auto *key : {"async_depth", "low_power", "extbrc"}) {
++        std::int64_t value;
++        if (av_opt_get_int(ctx->priv_data, key, 0, &value) || value != 1) return;
++      }
++      std::int64_t low_delay;
++      if (av_opt_get_int(ctx->priv_data, "low_delay_brc", 0, &low_delay) || low_delay != 0) return;
++      ceiling_ = active_ = ctx->rc_max_rate;
++      window_ = std::max<std::int64_t>(1, (std::int64_t(ctx->framerate.num) + ctx->framerate.den) / (2LL * ctx->framerate.den));
++    }
++
++    bool supported() const { return ceiling_ != 0; }
++    Outcome outcome() const { return outcome_; }
++
++    void bind(AdaptiveRate &session) { limits_ = &session.qsv; }
++
++    bool request(int percent) {
++      if (!limits_ || !supported() || pending_ || percent < 40 || percent > 100) return false;
++      percent = limits_->held ? limits_->held : std::min(limits_->cap, percent);
++      const auto target = std::max<std::int64_t>(1000, ceiling_ * percent / 100000) * 1000;
++      if (target == active_) return false;
++      set_vbr(target);
++      pending_ = percent;
++      return true;
++    }
++
++    int send(AVFrame *frame) {
++      outcome_ = Outcome::unchanged;
++      if (!pending_) return avcodec_send_frame(ctx_, frame);
++      const int requested = pending_;
++      pending_ = 0;
++      const auto before = ctx_->frame_num;
++      int result = avcodec_send_frame(ctx_, frame);
++      if (result == 0) {
++        // Never raise the budget to recover from an overshoot on a downward step.
++        fallback_ = requested > current_ ? current_ : requested > 40 ? std::max(40, requested - 20) : 0;
++        current_ = requested;
++        reset_window();
++        active_ = ctx_->rc_max_rate;
++        outcome_ = Outcome::accepted;
++        return result;
++      }
++      // The pinned library returns EINVAL for a rejected Reset, before frame submission.
++      // Restore the last accepted VBR pair, retry that input once and freeze this context.
++      ceiling_ = 0;
++      set_vbr(active_);
++      outcome_ = Outcome::failed;
++      if (result == AVERROR(EINVAL) && frame && frame->format == AV_PIX_FMT_QSV &&
++          current_ <= limits_->cap && ctx_->frame_num == before && avcodec_is_open(ctx_)) {
++        result = avcodec_send_frame(ctx_, frame);
++        if (result == 0) {
++          limits_->held = current_;
++          outcome_ = Outcome::rolled_back;
++        }
++      }
++      return result;
++    }
++
++    // Watch inter frames after a change. A lone IDR or a sparse desktop is not a burst.
++    int observe(const AVPacket &packet) {
++      if (!fallback_ || !supported()) return 0;
++      if (packet.flags & AV_PKT_FLAG_KEY) {
++        reset_window();
++        return 0;
++      }
++      bits_ += 8LL * packet.size;
++      if (++frames_ < window_) return 0;
++      const double elapsed = std::chrono::duration<double>(AdaptiveRate::clock::now() - start_).count();
++      const double span = std::max(elapsed, frames_ / av_q2d(ctx_->framerate));
++      const bool over = bits_ > 1.5 * ceiling_ * span;
++      reset_window();
++      if (!over) return 0;
++      limits_->cap = fallback_;
++      fallback_ = 0;
++      return limits_->cap;
++    }
++
++  private:
++    void reset_window() {
++      frames_ = bits_ = 0;
++      start_ = AdaptiveRate::clock::now();
++    }
++
++    void set_vbr(std::int64_t bps) {
++      ctx_->rc_max_rate = bps;
++      ctx_->bit_rate = bps - 1;
++    }
++
++    AVCodecContext *ctx_;
++    std::int64_t ceiling_ = 0, active_ = 0;
++    AdaptiveRate::clock::time_point start_ {};
++    AdaptiveRate::QsvLimits *limits_ = nullptr;
++    std::int64_t bits_ = 0, frames_ = 0, window_ = 0;
++    int pending_ = 0, current_ = 100, fallback_ = 0;
++    Outcome outcome_ = Outcome::unchanged;
++  };
+ }  // namespace streamhub
+ 
+ namespace stream {
++  bool adaptive_rate_negotiated(void *channel_data);
+   streamhub::AdaptiveRate *start_adaptive_rate(void *channel_data);
+ }
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -491,6 +491,7 @@
+     avcodec_encode_session_t &operator=(avcodec_encode_session_t &&other) {
+       device = std::move(other.device);
+       avcodec_ctx = std::move(other.avcodec_ctx);
++      qsv_rate = other.qsv_rate;
+       replacements = std::move(other.replacements);
+       sps = std::move(other.sps);
+       vps = std::move(other.vps);
+@@ -547,6 +548,7 @@
+     }
+ 
+     avcodec_ctx_t avcodec_ctx;  ///< FFmpeg codec context owned by the encode session.
++    streamhub::AdaptiveRateQsv qsv_rate {avcodec_ctx.get()};
+     std::unique_ptr<platf::avcodec_encode_device_t> device;  ///< Platform device used by the FFmpeg hardware encoder.
+ 
+     std::vector<packet_raw_t::replace_t> replacements;  ///< NAL-unit byte ranges that must be replaced before packet send.
+@@ -1934,7 +1936,16 @@
+     auto &vps = session.vps;
+ 
+     // send the frame to the encoder
+-    auto ret = avcodec_send_frame(ctx.get(), frame);
++    auto ret = session.qsv_rate.send(frame);
++    using Outcome = streamhub::AdaptiveRateQsv::Outcome;
++    const auto outcome = session.qsv_rate.outcome();
++    if (outcome == Outcome::accepted) {
++      BOOST_LOG(info) << "[AdaptiveRate] QSV accepted frame=" << frame_nr << " target_bps=" << ctx->rc_max_rate;
++    } else if (outcome == Outcome::rolled_back) {
++      BOOST_LOG(warning) << "[AdaptiveRate] QSV rolled-back frame=" << frame_nr << " held_bps=" << ctx->rc_max_rate;
++    } else if (outcome == Outcome::failed) {
++      BOOST_LOG(error) << "[AdaptiveRate] QSV failed frame=" << frame_nr;
++    }
+     if (ret < 0) {
+       char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+       BOOST_LOG(error) << "Could not send a frame for encoding: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, ret);
+@@ -1953,6 +1964,9 @@
+         return ret;
+       }
+ 
++      if (const auto cap = session.qsv_rate.observe(*av_packet)) {
++        BOOST_LOG(warning) << "[AdaptiveRate] QSV overshoot frame=" << frame_nr << " cap_percent=" << cap;
++      }
+       if (av_packet->flags & AV_PKT_FLAG_KEY) {
+         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
+       }
+@@ -2067,7 +2081,8 @@
+     const config_t &config,
+     int width,
+     int height,
+-    std::unique_ptr<platf::avcodec_encode_device_t> encode_device
++    std::unique_ptr<platf::avcodec_encode_device_t> encode_device,
++    bool adaptive
+   ) {
+     auto platform_formats = dynamic_cast<const encoder_platform_formats_avcodec *>(encoder.platform_formats.get());
+     if (!platform_formats) {
+@@ -2121,6 +2136,7 @@
+     // to try applying each set.
+     avcodec_ctx_t ctx;
+     for (int retries = 0; retries < 2; retries++) {
++      std::int64_t derive_us = 0;
+       ctx.reset(avcodec_alloc_context3(codec));
+       ctx->width = config.width;
+       ctx->height = config.height;
+@@ -2213,6 +2229,7 @@
+             return nullptr;
+           }
+ 
++          const auto derive_start = std::chrono::steady_clock::now();
+           auto err = av_hwdevice_ctx_create_derived(&derived_context, platform_formats->avcodec_derived_dev_type, encoding_stream_context.get(), 0);
+           if (err) {
+             char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+@@ -2221,6 +2238,9 @@
+             return nullptr;
+           }
+ 
++          if (video_format.name == "hevc_qsv") {
++            derive_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - derive_start).count();
++          }
+           encoding_stream_context = std::move(derived_context);
+         }
+ 
+@@ -2350,7 +2370,9 @@
+ 
+       // Allow the encoding device a final opportunity to set/unset or override any options
+       encode_device->init_codec_options(ctx.get(), &options);
+-
++      streamhub::AdaptiveRateQsv::configure(ctx.get(), &options, adaptive, retries);
++
++      const auto open_start = std::chrono::steady_clock::now();
+       if (auto status = avcodec_open2(ctx.get(), codec, &options)) {
+         char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+ 
+@@ -2370,6 +2392,10 @@
+         }
+       }
+ 
++      if (video_format.name == "hevc_qsv") {
++        const auto open_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - open_start).count();
++        BOOST_LOG(info) << "[StreamHub] qsv-init attempt=" << retries + 1 << " derive_us=" << derive_us << " open_us=" << open_us;
++      }
+       // Successfully opened the codec
+       break;
+     }
+@@ -2475,10 +2501,10 @@
+    * @param encode_device Encode device.
+    * @return Constructed encode session object.
+    */
+-  std::unique_ptr<encode_session_t> make_encode_session(platf::display_t *disp, const encoder_t &encoder, const config_t &config, int width, int height, std::unique_ptr<platf::encode_device_t> encode_device) {
++  std::unique_ptr<encode_session_t> make_encode_session(platf::display_t *disp, const encoder_t &encoder, const config_t &config, int width, int height, std::unique_ptr<platf::encode_device_t> encode_device, bool adaptive = false) {
+     if (dynamic_cast<platf::avcodec_encode_device_t *>(encode_device.get())) {
+       auto avcodec_encode_device = boost::dynamic_pointer_cast<platf::avcodec_encode_device_t>(std::move(encode_device));
+-      return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device));
++      return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device), adaptive);
+     } else if (dynamic_cast<platf::nvenc_encode_device_t *>(encode_device.get())) {
+       auto nvenc_encode_device = boost::dynamic_pointer_cast<platf::nvenc_encode_device_t>(std::move(encode_device));
+       return make_nvenc_encode_session(config, std::move(nvenc_encode_device));
+@@ -2574,7 +2600,8 @@
+ 
+     const bool hdr = colorspace_is_hdr(encode_device->colorspace);
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encoder_begin);
+-    auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
++    auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device),
++                                       stream::adaptive_rate_negotiated(channel_data));
+     if (!session) {
+       return encode_e::error;
+     }
+@@ -2583,7 +2610,9 @@
+     streamhub::AdaptiveRateX264 budget {av ? av->avcodec_ctx.get() : nullptr, config.framerate};
+     auto *hardware = dynamic_cast<nvenc_encode_session_t *>(session.get());
+     auto *nv_rate = hardware ? hardware->rate_encoder() : nullptr;
+-    auto *rate = (nv_rate || budget.supported()) ? stream::start_adaptive_rate(channel_data) : nullptr;
++    auto *qsv_rate = av && av->qsv_rate.supported() ? &av->qsv_rate : nullptr;
++    auto *rate = (nv_rate || qsv_rate || budget.supported()) ? stream::start_adaptive_rate(channel_data) : nullptr;
++    if (rate && qsv_rate) qsv_rate->bind(*rate);
+ 
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encoder_ready);
+ 
+@@ -2686,6 +2715,10 @@
+ 
+       if (rate && nv_rate) {
+         nv_rate->apply_rate_percent(rate->percent());
++      } else if (rate && qsv_rate) {
++        if (qsv_rate->request(rate->percent())) {
++          BOOST_LOG(info) << "[AdaptiveRate] QSV requested frame=" << frame_nr << " target_bps=" << av->avcodec_ctx->rc_max_rate;
++        }
+       } else if (rate && budget.apply(*rate)) {
+         BOOST_LOG(info) << "[AdaptiveRate] frame=" << frame_nr << " target_kbps=" << av->avcodec_ctx->bit_rate / 1000;
+       }
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -564,11 +564,16 @@
+     std::atomic<session::state_e> state;  ///< Current lifecycle state observed by stream workers.
+   };
+ 
+-  streamhub::AdaptiveRate *start_adaptive_rate(void *channel_data) {
++  bool adaptive_rate_negotiated(void *channel_data) {
+     auto *s = static_cast<session_t *>(channel_data);
+     constexpr int required = ML_FF_FEC_STATUS | ML_FF_SESSION_ID_V1;
+-    if (!s || !s->config.adaptiveBitrate || s->state != session::state_e::RUNNING || s->config.controlProtocolType != 13 ||
+-        (s->config.mlFeatureFlags & required) != required) return nullptr;
++    return s && s->config.adaptiveBitrate && s->state == session::state_e::RUNNING && s->config.controlProtocolType == 13 &&
++           (s->config.mlFeatureFlags & required) == required;
++  }
++
++  streamhub::AdaptiveRate *start_adaptive_rate(void *channel_data) {
++    if (!adaptive_rate_negotiated(channel_data)) return nullptr;
++    auto *s = static_cast<session_t *>(channel_data);
+     s->adaptive_rate.start();
+     return &s->adaptive_rate;
+   }

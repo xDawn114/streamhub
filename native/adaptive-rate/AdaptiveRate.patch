@@ -1,0 +1,315 @@
+diff --git a/src/AdaptiveRate.h b/src/AdaptiveRate.h
+new file mode 100644
+index 0000000..6d08725
+--- /dev/null
++++ b/src/AdaptiveRate.h
+@@ -0,0 +1,179 @@
++#pragma once
++
++#include <algorithm>
++#include <atomic>
++#include <bitset>
++#include <chrono>
++#include <cstdint>
++#include <string_view>
++
++extern "C" {
++#include <libavcodec/avcodec.h>
++}
++
++namespace streamhub {
++  // One object per stream::session_t. Only the control thread owns the window.
++  class AdaptiveRate {
++  public:
++    using clock = std::chrono::steady_clock;
++
++    // A display handoff within this session keeps the existing percentage.
++    void start() {
++      int inactive = 0;
++      percent_.compare_exchange_strong(inactive, 100);
++    }
++
++    int percent() const {
++      return percent_.load(std::memory_order_relaxed);
++    }
++
++    // Single video sender. Count completed sends, not frame numbers or FEC blocks.
++    void sent(std::uint32_t frame) {
++      if (percent()) {
++        const auto count = sent_.load(std::memory_order_relaxed).count;
++        sentFrames_[count % capacity].store(frame, std::memory_order_relaxed);
++        sent_.store({frame, count + 1}, std::memory_order_release);
++      }
++    }
++
++    // Artemis SS_FRAME_FEC_STATUS is big-endian and sent on both recovery and discard.
++    void fec(std::string_view payload) {
++      if (!started_ || payload.size() != 21) return;
++      const auto *p = reinterpret_cast<const unsigned char *>(payload.data());
++      auto be16 = [p](int i) { return (p[i] << 8) | p[i + 1]; };
++      const auto frame = (std::uint32_t(be16(0)) << 16) | be16(2);
++      const int data = be16(10), parity = be16(12), got = be16(14), repair = be16(16);
++      if (!p[20] || p[20] > 4 || p[19] >= p[20] || !data || data > 1023 ||
++          parity != (data * p[18] + 99) / 100 || got > data || repair > parity ||
++          got + repair == 0 || got + repair >= data) return;
++
++      mark(frame, 1);
++    }
++
++    // InPalm 0x4950: two big-endian frame IDs [first missing, next observed).
++    void gap(std::string_view payload) {
++      if (!started_ || payload.size() != 8) return;
++      const auto *p = reinterpret_cast<const unsigned char *>(payload.data());
++      auto id = [p](int i) {
++        return (std::uint32_t(p[i]) << 24) | (p[i + 1] << 16) | (p[i + 2] << 8) | p[i + 3];
++      };
++      const auto first = id(0);
++      mark(first, id(4) - first);
++    }
++
++    void ping(std::string_view payload, clock::time_point now) {
++      using namespace std::chrono_literals;
++      if (!percent() || payload.size() != 8 || payload[0] != 4 || payload[1] != 0) return;
++      const auto sent = sent_.load(std::memory_order_acquire);
++      const auto gap = now - last_;
++      if (!started_ || gap > 500ms) {
++        started_ = true;
++        good_ = 0;
++        last_ = now;
++        reset(now, sent);
++        return;
++      }
++      // Reliable pings can arrive in a burst after a stall. Don't count a backlog as fresh samples.
++      if (gap < 50ms) return;
++      last_ = now;
++      ++pings_;
++      if (gap > 250ms) steady_ = false;
++      if (now - begin_ < 2s) return;
++
++      const auto frames = sent.count - base_.count;
++      const bool enough = frames >= 30 && frames <= capacity && pings_ >= 12 && sent.frame - base_.frame <= capacity;
++      const auto lost = enough && losses_.any() ? sentLosses(frames) : 0;
++      if (enough && lost >= 3 && lost * 20 >= frames) {
++        percent_.store(std::max(40, percent() - 20));
++      }
++      // Require three clean windows first, then two per step until any loss or irregularity.
++      if (enough && steady_ && !lost && percent() < 100) {
++        if (++good_ == 3) {
++          percent_.store(std::min(100, percent() + 10));
++          good_ = 1;
++        }
++      } else {
++        good_ = 0;
++      }
++      reset(now, sent);
++    }
++
++  private:
++    struct Sent {
++      std::uint32_t frame, count;
++    };
++
++    void reset(clock::time_point now, Sent sent) {
++      base_ = sent;
++      begin_ = now;
++      losses_.reset();
++      pings_ = 0;
++      steady_ = true;
++    }
++
++    // Merge duplicates and overlapping FEC/gap reports, clipping at the window boundary.
++    void mark(std::uint32_t first, std::uint32_t length) {
++      const auto end = first + length - 1 - base_.frame;
++      if (!length || length > capacity || !end || end > capacity ||
++          end > sent_.load(std::memory_order_relaxed).frame - base_.frame) return;
++      for (std::uint32_t i = 0; i < std::min(length, end); ++i) losses_.set(end - 1 - i);
++    }
++
++    // The encoder can skip frame numbers. Only count IDs published by the sender.
++    std::uint32_t sentLosses(std::uint32_t frames) {
++      std::uint32_t lost = 0;
++      for (std::uint32_t i = 0; i < frames; ++i) {
++        const auto id = sentFrames_[(base_.count + i) % capacity].load(std::memory_order_relaxed);
++        const auto offset = id - base_.frame;
++        if (offset && offset <= capacity && losses_.test(offset - 1)) {
++          losses_.reset(offset - 1);
++          ++lost;
++        }
++      }
++      return lost;
++    }
++
++    static constexpr std::uint32_t capacity = 1024;
++    std::atomic<std::uint32_t> sentFrames_[capacity] {};
++    std::atomic<Sent> sent_ {Sent {}};
++    std::atomic<int> percent_ {0};
++    Sent base_ {};
++    clock::time_point begin_ {}, last_ {};
++    std::bitset<capacity> losses_;
++    int pings_ = 0, good_ = 0;
++    bool started_ = false, steady_ = true;
++  };
++
++  // Capture the post-RTSP, post-host-limit budget once per opened libx264 context.
++  class AdaptiveRateX264 {
++  public:
++    AdaptiveRateX264(AVCodecContext *ctx, int fps):
++        ctx_ {ctx}, ceiling_ {ctx ? int(ctx->bit_rate / 1000) : 0},
++        divisor_ {ctx && ctx->slices > 1 ? fps * 10 / 15 : fps} {
++    }
++
++    bool supported() const {
++      return ctx_ && ctx_->codec && std::string_view(ctx_->codec->name) == "libx264" && ceiling_ > 1000 && divisor_ > 0;
++    }
++
++    // Called exclusively on the encoder thread, just before avcodec_send_frame.
++    bool apply(const AdaptiveRate &rate) const {
++      const int percent = rate.percent();
++      if (!percent || !supported()) return false;
++      const int kbps = std::clamp(ceiling_ * percent / 100, 1000, ceiling_);
++      const int bps = kbps * 1000;
++      if (ctx_->bit_rate == bps) return false;
++      ctx_->bit_rate = ctx_->rc_min_rate = ctx_->rc_max_rate = bps;
++      ctx_->rc_buffer_size = bps / divisor_;
++      return true;
++    }
++
++  private:
++    AVCodecContext *ctx_;
++    int ceiling_, divisor_;
++  };
++}  // namespace streamhub
++
++namespace stream {
++  streamhub::AdaptiveRate *start_adaptive_rate(void *channel_data);
++}
+diff --git a/src/stream.cpp b/src/stream.cpp
+index 7321d4d..6acf161 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -23,6 +23,7 @@ extern "C" {
+ }
+ 
+ // local includes
++#include "AdaptiveRate.h"
+ #include "config.h"
+ #include "display_device.h"
+ #include "globals.h"
+@@ -488,6 +489,7 @@ namespace stream {
+    * @brief Runtime state for one audio/video streaming session.
+    */
+   struct session_t {
++    streamhub::AdaptiveRate adaptive_rate;
+     streamhub::first_frame_trace first_frame;
+     config_t config;  ///< Stream or encoder configuration captured for the worker.
+ 
+@@ -562,6 +564,15 @@ namespace stream {
+     std::atomic<session::state_e> state;  ///< Current lifecycle state observed by stream workers.
+   };
+ 
++  streamhub::AdaptiveRate *start_adaptive_rate(void *channel_data) {
++    auto *s = static_cast<session_t *>(channel_data);
++    constexpr int required = ML_FF_FEC_STATUS | ML_FF_SESSION_ID_V1;
++    if (!s || !s->config.adaptiveBitrate || s->state != session::state_e::RUNNING || s->config.controlProtocolType != 13 ||
++        (s->config.mlFeatureFlags & required) != required) return nullptr;
++    s->adaptive_rate.start();
++    return &s->adaptive_rate;
++  }
++
+   void first_frame_mark(void *channel_data, streamhub::first_frame_phase phase, int64_t frame_index) {
+     if (!channel_data) return;
+     auto *session = static_cast<session_t *>(channel_data);
+@@ -1175,7 +1186,21 @@ namespace stream {
+    * @param server RTSP server instance handling the request.
+    */
+   void controlBroadcastThread(control_server_t *server) {
++    // Inbound 0x5502 is frame status. RGB LED messages use this ID outbound only.
++    static_assert(sizeof(SS_FRAME_FEC_STATUS) == 21);
++    server->map(0x4950, [](session_t *session, const std::string_view &payload) {
++      if (session->state == session::state_e::RUNNING && (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2)) {
++        session->adaptive_rate.gap(payload);
++      }
++    });
++    server->map(SS_FRAME_FEC_PTYPE, [](session_t *session, const std::string_view &payload) {
++      if (session->state == session::state_e::RUNNING) session->adaptive_rate.fec(payload);
++    });
++
+     server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
++      if (session->state == session::state_e::RUNNING) {
++        session->adaptive_rate.ping(payload, std::chrono::steady_clock::now());
++      }
+       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
+     });
+ 
+@@ -1847,6 +1872,7 @@ namespace stream {
+           lowseq += shards.size();
+         });
+ 
++        session->adaptive_rate.sent(static_cast<std::uint32_t>(packet->frame_index()));
+         session->video.lowseq = lowseq;
+         if (packet->is_idr()) first_frame_mark(session, streamhub::first_frame_phase::first_idr_send_complete, packet->frame_index());
+       } catch (const std::exception &e) {
+diff --git a/src/video.cpp b/src/video.cpp
+index 4a8a57e..dea4d14 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -36,6 +36,7 @@ extern "C" {
+ 
+ // local includes
+ #include "cbs.h"
++#include "AdaptiveRate.h"
+ #include "config.h"
+ #include "display_device.h"
+ #include "globals.h"
+@@ -2574,6 +2575,10 @@ namespace video {
+       return encode_e::error;
+     }
+ 
++    auto *av = dynamic_cast<avcodec_encode_session_t *>(session.get());
++    streamhub::AdaptiveRateX264 budget {av ? av->avcodec_ctx.get() : nullptr, config.framerate};
++    auto *rate = budget.supported() ? stream::start_adaptive_rate(channel_data) : nullptr;
++
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encoder_ready);
+ 
+     // As a workaround for NVENC hangs and to generally speed up encoder reinit,
+@@ -2673,6 +2678,9 @@ namespace video {
+         first_frame = false;
+       }
+ 
++      if (rate && budget.apply(*rate)) {
++        BOOST_LOG(info) << "[AdaptiveRate] frame=" << frame_nr << " target_kbps=" << av->avcodec_ctx->bit_rate / 1000;
++      }
+       stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encode_submit, frame_nr);
+       const auto submitted = frame_clock::now();
+       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
+diff --git a/src/stream.h b/src/stream.h
+--- a/src/stream.h
++++ b/src/stream.h
+@@ -35,6 +35,7 @@
+     int controlProtocolType;  ///< GameStream control protocol variant selected by the client.
+     int audioQosType;  ///< Audio QoS type.
+     int videoQosType;  ///< Video QoS type.
++    bool adaptiveBitrate = false;  ///< Negotiated only for an automatic bitrate profile.
+ 
+     uint32_t encryptionFlagsEnabled;  ///< Bitmask of GameStream encryption features enabled for the session.
+ 
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -925,6 +925,7 @@
+     std::stringstream ss;
+ 
+     // Tell the client about our supported features
+     ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
++    ss << "a=x-inpalm-video.frameGap:1" << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+@@ -1156,6 +1157,8 @@
+       config.packetsize = (int) util::from_view(args.at("x-nv-video[0].packetSize"sv));
+       config.minRequiredFecPackets = (int) util::from_view(args.at("x-nv-vqos[0].fec.minRequiredFecPackets"sv));
+       config.mlFeatureFlags = (int) util::from_view(args.at("x-ml-general.featureFlags"sv));
++      const auto rate = args.find("x-inpalm-video.adaptiveBitrate"sv);
++      config.adaptiveBitrate = rate != args.end() && rate->second == "1"sv;
+       config.audioQosType = (int) util::from_view(args.at("x-nv-aqos.qosTrafficType"sv));
+       config.videoQosType = (int) util::from_view(args.at("x-nv-vqos[0].qosTrafficType"sv));
+       config.encryptionFlagsEnabled = (uint32_t) util::from_view(args.at("x-ss-general.encryptionEnabled"sv));

@@ -58,7 +58,21 @@ internal static class Program
                 Check(Same(((Border)pages.Template.FindName("PageViewport",pages)).Background,Color("Canvas")), $"{theme}: full page viewport uses the canvas rather than a giant card");
                 if (theme != "HighContrast")
                 {
+                    bool light = theme == "Light";
+                    foreach (var (role, expected) in new[] {
+                        ("Canvas", light ? "#F4F6F8" : "#151517"), ("Surface", light ? "#FFFFFF" : "#232324"),
+                        ("NavigationSelected", light ? "#EDF3FF" : "#223451"), ("NavigationText", light ? "#2865CC" : "#7AAAFF"),
+                        ("Accent", "#2F70E0"), ("AccentHover", "#2D6CDD"), ("AccentPressed", "#285FC6"), ("OnAccent", "#FFFFFF") })
+                        Check(Color(role) is SolidColorBrush brush && brush.Color.ToString() == "#FF" + expected[1..],
+                            $"{theme}: {role} uses the classic solid color {expected}");
+                    foreach (string surface in new[] { "Surface", "GlassFill", "Canvas" })
+                    foreach (string role in new[] { "TextPrimary", "Muted", "AccentText" })
+                        Check(Contrast(Color(role), Color(surface)) >= 4.5, $"{theme}: {role} on {surface}");
+                    var card = ((SolidColorBrush)Color("GlassFill")).Color;
+                    Check(System.Windows.Media.Color.FromRgb(card.R,card.G,card.B) == ((SolidColorBrush)Color("Surface")).Color,
+                        $"{theme}: card and flat fallback have the same neutral hue");
                     foreach (var pair in new[] { ("OnAccent", "Accent"), ("OnAccent", "AccentHover"), ("OnAccent", "AccentPressed"),
+                        ("NavigationText","NavigationSelected"), ("TextPrimary","GlassFill"), ("Muted","GlassSidebar"),
                         ("TextPrimary", "Surface"), ("TextPrimary", "ControlHover"), ("TextPrimary", "ControlPressed"),
                         ("Muted", "Canvas"), ("Muted", "InsetSurface"), ("AccentText", "Selection"), ("AccentText", "Surface"),
                         ("AccentText", "ControlHover"), ("ActionPressedText", "ControlPressed") })
@@ -69,6 +83,15 @@ internal static class Program
                         Check(Contrast(Color("AccentText"), Color(surface)) >= 3, $"{theme}: {surface} blue action outline contrast");
                     }
                     Check(Contrast(Color("DisabledText"), Color("DisabledSurface")) >= 3, $"{theme}: disabled text contrast");
+                }
+                else
+                {
+                    Check(Same(Color("GlassFill"), SystemColors.WindowBrush), "High contrast keeps system card colors");
+                    foreach (string surface in new[] { "Accent", "AccentHover", "AccentPressed", "NavigationSelected" })
+                        Check(Same(Color(surface), SystemColors.HighlightBrush), $"High contrast: {surface} uses the system highlight");
+                    Check(Same(Color("OnAccent"), SystemColors.HighlightTextBrush) && Same(Color("BorderDefault"), SystemColors.WindowTextBrush),
+                        "High contrast retains system text and button outlines");
+                    Check(Same(Color("NavigationText"), SystemColors.HighlightTextBrush), "High contrast uses system selection text");
                 }
                 var panel = new StackPanel { Margin = new Thickness(20) };
                 var root = new Border { Width = 1100, Background = Color("Canvas"), Child = panel, Resources = window.Resources };
@@ -92,9 +115,12 @@ internal static class Program
                             "Pressed" => primary ? "AccentPressed" : "ControlPressed", "Disabled" => "DisabledSurface",
                             _ => primary ? "Accent" : "GlassFill" };
                         Check(Same(frame.Background, Color(token)) && frame.Opacity == 1, $"{theme}: {(primary ? "primary" : "secondary")} {state} surface");
-                        string textToken = state == "Disabled" ? "DisabledText" : primary ? "OnAccent" : state == "Pressed" ? "ActionPressedText" : "AccentText";
+                        string textToken = state == "Disabled" ? "DisabledText" : primary ? "OnAccent" : state == "Pressed" ? "ActionPressedText" : "TextPrimary";
                         Check(Same(button.Foreground, Color(textToken)), $"{theme}: {(primary ? "primary" : "secondary")} {state} text");
-                        if (!primary && state != "Disabled") Check(Same(frame.BorderBrush, Color("GlassEdge")), $"{theme}: secondary action uses the quiet glass outline");
+                        string edge = primary && state != "Disabled" ? "Accent" : "BorderDefault";
+                        Check(Same(frame.BorderBrush, Color(edge)), $"{theme}: {(primary ? "primary" : "secondary")} {state} outline");
+                        Check(button.Template.FindName("Lift", button) is null && frame.Effect is null && frame.Background is SolidColorBrush,
+                            $"{theme}: {state} has a single flat fill without a decorative lift");
                         var ring = (Border)button.Template.FindName("FocusRing", button);
                         Check((ring.Visibility == Visibility.Visible) == (state == "Focus"), $"{theme}: {state} focus ring");
                     }
@@ -105,18 +131,26 @@ internal static class Program
                 choices.Children.Add(quick);
                 quick.ApplyTemplate();
                 var quickFrame = (Border)quick.Template.FindName("Frame", quick);
+                Check(Same(quickFrame.Background, Color("GlassFill")) && Same(quickFrame.BorderBrush, Color("BorderDefault"))
+                    && Same(quick.Foreground, Color("TextPrimary")), $"{theme}: secondary device action stays neutral");
                 SetState(quick, "IsMouseOver", true);
                 Check(Same(quickFrame.Background, Color("ControlHover")), $"{theme}: quick action hover");
                 SetState(quick, "IsPressed", true);
                 Check(Same(quickFrame.Background, Color("ControlPressed")) && Same(quick.Foreground, Color("ActionPressedText")), $"{theme}: quick action pressed text");
                 quick.IsEnabled = false;
-                Check(Same(quickFrame.Background, Color("DisabledSurface")) && Same(quickFrame.BorderBrush, Color("ControlBorder"))
-                    && Same(quick.Foreground, Color("DisabledText")), $"{theme}: disabled quick action overrides blue hover and pressed states");
+                Check(Same(quickFrame.Background, Color("DisabledSurface")) && Same(quickFrame.BorderBrush, Color("BorderDefault"))
+                    && Same(quick.Foreground, Color("DisabledText")), $"{theme}: disabled quick action overrides hover and pressed states");
                 choices.Children.Remove(quick);
                 var category = new TabItem { Header = "Input", Style = (Style)window.FindResource("SettingsCategoryItem") };
                 choices.Children.Add(category);category.ApplyTemplate();SetState(category, "IsMouseOver", true);
                 var categoryHover = (Border)category.Template.FindName("HoverFrame", category);
                 Check(categoryHover.CornerRadius.TopLeft > 0 && Same(categoryHover.Background, Color("ControlHover")), $"{theme}: settings tab hover has rounded corners");
+                category.IsSelected = true;
+                var categoryFrame = (Border)category.Template.FindName("Frame", category);
+                var categoryHeader = (ContentPresenter)category.Template.FindName("CategoryHeader", category);
+                Check(Same(categoryFrame.Background, Color("NavigationSelected")) &&
+                    Same(System.Windows.Documents.TextElement.GetForeground(categoryHeader), Color("NavigationText")),
+                    $"{theme}: selected settings category uses the navigation palette");
                 choices.Children.Remove(category);
                 foreach (string state in new[] { "Hover", "Selected", "Focus" })
                 {
@@ -146,7 +180,7 @@ internal static class Program
                     combo.UpdateLayout();
                     var popup = (Popup)combo.Template.FindName("PART_Popup", combo);
                     var popupFrame = (Border)popup.Child;
-                    popupFrame.Measure(new Size(224, double.PositiveInfinity));
+                    popupFrame.Measure(new Size(224 + popupFrame.Margin.Left + popupFrame.Margin.Right, double.PositiveInfinity));
                     popupFrame.Arrange(new Rect(new Point(), popupFrame.DesiredSize));
                     popupFrame.UpdateLayout();
                     var decorator = (System.Windows.Documents.AdornerDecorator)popupFrame.Child;
@@ -171,8 +205,8 @@ internal static class Program
                     }
                     if (theme != "HighContrast")
                     {
-                        var popupBitmap = new RenderTargetBitmap((int)Math.Ceiling(popupFrame.ActualWidth),
-                            (int)Math.Ceiling(popupFrame.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+                        var popupBitmap = new RenderTargetBitmap((int)Math.Ceiling(popupFrame.DesiredSize.Width),
+                            (int)Math.Ceiling(popupFrame.DesiredSize.Height), 96, 96, PixelFormats.Pbgra32);
                         popupBitmap.Render(popupFrame);
                         var popupEncoder = new PngBitmapEncoder(); popupEncoder.Frames.Add(BitmapFrame.Create(popupBitmap));
                         using var popupStream = File.Create(Path.Combine(output, $"dropdown-{theme.ToLowerInvariant()}-{count}.png"));
@@ -233,7 +267,8 @@ internal static class Program
         }
         finally { fixture.Close(); }
     }
-    private static bool Same(Brush a, Brush b) => ((SolidColorBrush)a).Color == ((SolidColorBrush)b).Color;
+    private static bool Same(Brush a, Brush b) => ReferenceEquals(a,b) ||
+        a is SolidColorBrush x && b is SolidColorBrush y && x.Color == y.Color;
     private static double Contrast(Brush a, Brush b)
     {
         double L(Brush brush)

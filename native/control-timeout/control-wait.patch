@@ -1,0 +1,11 @@
+--- a/third-party/moonlight-common-c/enet/protocol.c
++++ b/third-party/moonlight-common-c/enet/protocol.c
+@@ -1769,4 +1769,8 @@
+         }
+ 
++        /* A pending reliable command prevents a ping. Wake for its retry or incoming data instead. */
++        if (! enet_list_empty (& currentPeer -> sentReliableCommands))
++          continue;
++
+         if (currentPeer -> lastReceiveTime && currentPeer -> lastSendTime) {
+             enet_uint32 timeSinceLastRecv = ENET_TIME_DIFFERENCE (host -> serviceTime, currentPeer -> lastReceiveTime);

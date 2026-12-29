@@ -16,8 +16,9 @@ var result = PayloadArchive.Create(args[0], zip, args.Length != 3,
 if (lzma2)
 {
     if (File.Exists(args[1])) throw new IOException("Use a new payload output path.");
+    string entry = BundleReferences.Prepare(zip);
     var start = new ProcessStartInfo(Path.GetFullPath(args[3])) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory };
-    foreach (var argument in new[] { "a", "-t7z", "-m0=LZMA2", "-mx=9", "-md=64m", "-ms=on", "-mmt=2", "-bsp0", "-bso0", "-mtc=off", "-mta=off", Path.GetFullPath(args[1]), PayloadContainer.EntryName })
+    foreach (var argument in new[] { "a", "-t7z", "-m0=LZMA2", "-mx=9", "-md=64m", "-ms=on", "-mmt=2", "-bsp0", "-bso0", "-mtc=off", "-mta=off", Path.GetFullPath(args[1]), entry })
         start.ArgumentList.Add(argument);
     using var process = Process.Start(start) ?? throw new IOException("Cannot start 7-Zip.");
     process.WaitForExit();

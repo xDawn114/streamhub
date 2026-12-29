@@ -1,6 +1,19 @@
 using StreamHub.Host.Runtime;
 using StreamHub.Service;
 
+if (args is ["--owned-process-child"])
+{
+    await Console.In.ReadLineAsync();
+    Environment.ExitCode = -1;
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--owned-process")
+{
+    await OwnedProcessChecks.RunAsync();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--guard-faults")
 {
     await PrivacyGuardChecks.RunAsync();

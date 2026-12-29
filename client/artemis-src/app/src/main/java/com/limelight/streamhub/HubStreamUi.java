@@ -21,36 +21,19 @@ import org.json.JSONObject;
 
 /** One explicit dark palette for streaming controls and their secondary menus. */
 public final class HubStreamUi {
-    public static final int BACKGROUND = 0xFF12171F,
-            SURFACE = 0xFF1A212C,
-            CARD = 0x543C5068,
-            BORDER = 0x787D96B0;
-    public static final int TEXT = 0xFFEEF3FA, MUTED = 0xFFB5C2D4, ACCENT = 0xFFA3BFFA;
-    public static final int SELECTED = 0xFF22345A, DANGER = 0xFFFFB4BC, SUCCESS = 0xFF77DCB2;
+    public static final int BACKGROUND = 0xFF101011,
+            SURFACE = 0xFF18181A,
+            CARD = 0x20FFFFFF,
+            BORDER = 0x3AFFFFFF;
+    public static final int TEXT = 0xFFF5F5F6, MUTED = 0xFFC1C1C5, ACCENT = 0xFFADCCFF;
+    public static final int SELECTED = 0xFF193967, DANGER = 0xFFFFB4BC, SUCCESS = 0xFF77DCB2;
     public static final int WARNING = 0xFFFFCD70;
-    public static final int PRIMARY = 0xFF2F59D6;
+    public static final int PRIMARY = 0xFF2865CC;
 
     private HubStreamUi() {}
 
-    static int selection(Context context) {
-        return 0xB0000000 | mix(0x00223550, HubTheme.optics(context).primary, .29f);
-    }
-
     static int ripple(Context context) {
-        return 0x42000000 | opticalTint(HubTheme.optics(context).highlight);
-    }
-
-    static int opticalTint(int color) {
-        return mix(color, 0x00BBD6F1, .46f);
-    }
-
-    private static int mix(int from, int to, float amount) {
-        int rgb = 0;
-        for (int shift = 0; shift <= 16; shift += 8) {
-            int a = (from >> shift) & 255, b = (to >> shift) & 255;
-            rgb |= Math.round(a + (b - a) * amount) << shift;
-        }
-        return rgb;
+        return 0x24FFFFFF;
     }
 
     public static Context context(Context source) {
@@ -84,7 +67,7 @@ public final class HubStreamUi {
                 // Works for both builder.show() and create()/setOnShowListener()/show().
                 // A caller's validation listener must not bypass shared sizing and colors.
                 Window dialogWindow = dialog.getWindow();
-                HubGlass glass = new HubGlass(source, 16, streaming).veil();
+                HubGlass glass = new HubGlass(source, HubTheme.CARD_RADIUS, streaming).veil();
                 dialogWindow.setBackgroundDrawable(glass);
                 boolean reduced = HubMotion.reduced(source);
                 dialogWindow.setWindowAnimations(reduced ? 0 : R.style.HubDialogMotion);
@@ -221,7 +204,7 @@ public final class HubStreamUi {
                         HubOptics optics = HubTheme.optics(source);
                         boolean blur =
                                 enabled
-                                        && optics.enabled
+                                        && optics.material() == HubOptics.DYNAMIC
                                         && !HubMotion.reduced(source)
                                         && !HubAurora.powerSaver(source);
                         window.setBackgroundBlurRadius(blur ? (optics.heavy ? 40 : 22) : 0);
@@ -275,31 +258,48 @@ public final class HubStreamUi {
         LinearLayout content = new LinearLayout(source);
         content.setOrientation(LinearLayout.VERTICAL);
         boolean missingBreakdown = false;
+        String failure = null;
         try {
             JSONObject diagnostic = new JSONObject(HubSessionDiagnostics.read(source));
             JSONObject coverage = HubSessionDiagnostics.startupCoverage(diagnostic);
             missingBreakdown =
                     coverage.optBoolean("available") && coverage.optLong("measuredMs") == 0;
             JSONObject phases = diagnostic.optJSONObject("phases");
+            long started = diagnostic.optLong("startedAt", 0);
+            if (!streaming && started > 0) {
+                String mode = "tablet".equals(diagnostic.optString("mode")) ? "副屏" : "远程桌面";
+                String route = diagnostic.optString("route");
+                String channel = "lan".equals(route) || "usb".equals(route) || "remote".equals(route)
+                        ? HubTransportProbe.label(route) + " · " : "";
+                String when = android.text.format.DateFormat.format("MM-dd HH:mm", started).toString();
+                content.addView(text(source, mode + " · " + channel + when, 14, muted),
+                        spaced(density, 0, 4, 4));
+            }
             long firstFrame = phases == null ? -1 : phases.optLong("first-frame", -1);
             if (firstFrame >= 0) {
-                TextView exact = text(source, "首帧 " + firstFrame + " ms", 14, text);
-                exact.setContentDescription("首帧耗时 " + firstFrame + " 毫秒");
+                TextView exact = text(source, "首帧渲染 " + firstFrame + " ms", 14, text);
+                exact.setContentDescription("首帧渲染耗时 " + firstFrame + " 毫秒");
                 content.addView(exact, spaced(density, 0, 4, 4));
                 String trace = diagnostic.optString("traceId");
-                TextView identifier = text(source, "Trace " + trace, 12, muted);
+                TextView identifier = text(source, "诊断编号 " + trace, 12, muted);
                 identifier.setTextIsSelectable(true);
                 identifier.setContentDescription("诊断编号 " + trace);
                 content.addView(identifier, spaced(density, 0, 0, 4));
             }
+            failure = HubConnectionFeedback.sessionHint(diagnostic);
+            if (failure != null) {
+                addSectionTitle(source, content, firstFrame >= 0 ? "串流中断" : "连接未完成", warning, density);
+                content.addView(text(source, failure, 14, text), spaced(density, 0, 0, 8));
+            }
         } catch (org.json.JSONException ignored) {
         }
-        addSectionTitle(source, content, "连接阶段", text, density);
         JSONArray timeline = HubSessionDiagnostics.timeline(source);
-        if (timeline.length() == 0) {
+        if (timeline.length() > 0 || failure == null)
+            addSectionTitle(source, content, "连接阶段", text, density);
+        if (timeline.length() == 0 && failure == null) {
             content.addView(
                     text(source, "暂无阶段记录。完成一次连接后会显示各阶段耗时。", 14, muted), spaced(density, 0, 0, 8));
-        } else {
+        } else if (timeline.length() > 0) {
             if (missingBreakdown)
                 content.addView(
                         text(source, "阶段记录不完整，暂无可用的连接耗时分段。", 14, muted), spaced(density, 0, 0, 8));
@@ -307,7 +307,7 @@ public final class HubStreamUi {
                 JSONObject row = timeline.optJSONObject(i);
                 if (row == null
                         || row.optBoolean("summary")
-                        || "首帧出画".equals(row.optString("label"))
+                        || "首帧渲染".equals(row.optString("label"))
                         || "首帧".equals(row.optString("label"))
                         || (row.has("durationMs") && row.optLong("durationMs") == 0)) continue;
                 if (missingBreakdown && "尚未归因的等待".equals(row.optString("label"))) continue;

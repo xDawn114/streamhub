@@ -7,6 +7,8 @@ import android.os.Looper;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.content.res.Configuration;
+import android.widget.LinearLayout;
 import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -41,9 +43,38 @@ public class HubStreamPanelTest {
         }
     }
 
+    @Test public void landscapeQuickBarDockMovesAsOneShadowedSurfaceToEachEdge() {
+        try (var fixture = new Fixture()) {
+            fixture.activity.getResources().getConfiguration().orientation = Configuration.ORIENTATION_LANDSCAPE;
+            HubQuickBarView quick = (HubQuickBarView) field(fixture.toolbar, "quickBar");
+            View shell = (View) field(quick, "shell");
+            LinearLayout bar = (LinearLayout) field(quick, "bar");
+            HubOverlayPlacement.Box safe = new HubOverlayPlacement.Box(20, 30, 960, 600);
+            var prefs = fixture.activity.getSharedPreferences("streamhub_controls", Activity.MODE_PRIVATE);
+            for (String[] option : new String[][] { {"left", "20"}, {"right", "880"} }) {
+                prefs.edit().putString("landscape_quick_bar_position", option[0]).commit();
+                quick.layout(safe, true, false, false);
+                assertEquals(LinearLayout.VERTICAL, bar.getOrientation());
+                FrameLayout.LayoutParams bounds = (FrameLayout.LayoutParams) shell.getLayoutParams();
+                assertEquals(Integer.parseInt(option[1]), bounds.leftMargin);
+                FrameLayout.LayoutParams face = (FrameLayout.LayoutParams) bar.getLayoutParams();
+                assertTrue(bounds.width > face.width);
+                assertTrue(bounds.height > face.height);
+                assertEquals(face.leftMargin, face.rightMargin);
+                assertEquals(face.topMargin, face.bottomMargin);
+                assertTrue(bar.getElevation() > 0);
+            }
+            prefs.edit().putString("landscape_quick_bar_position", "bottom").commit();
+            quick.layout(safe, true, false, false);
+            assertEquals(LinearLayout.HORIZONTAL, bar.getOrientation());
+            assertEquals(30 + 600 - shell.getLayoutParams().height, ((FrameLayout.LayoutParams) shell.getLayoutParams()).topMargin);
+            prefs.edit().remove("landscape_quick_bar_position").commit();
+        }
+    }
+
     @Test public void subpageAndItsConfirmationReturnWithoutClosingOrLosingScroll() {
         try (var fixture = new Fixture()) {
-            fixture.click("画面");
+            fixture.click("协同与画面");
             fixture.layout();
             ScrollView body = (ScrollView) field(fixture.toolbar, "body");
             body.scrollTo(0, 120);
@@ -59,15 +90,15 @@ public class HubStreamPanelTest {
             assertEquals(0, fixture.commits);
             fixture.click("‹ 返回");
             fixture.layout();
-            assertTrue(label(fixture.root, "画面").isShown());
+            assertTrue(label(fixture.root, "协同与画面").isShown());
             assertEquals(before, body.getScrollY());
             fixture.click("诊断");
             assertTrue(label(fixture.root, "实时指标").isShown());
             assertTrue(fixture.toolbar.collapseOrConsumeBack());
-            assertTrue(label(fixture.root, "画面").isShown());
+            assertTrue(label(fixture.root, "协同与画面").isShown());
             assertTrue(fixture.toolbar.collapseOrConsumeBack());
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
-            assertFalse(label(fixture.root, "画面").isShown());
+            assertFalse(label(fixture.root, "协同与画面").isShown());
         }
     }
 
@@ -88,20 +119,25 @@ public class HubStreamPanelTest {
 
     @Test public void accordionRemainsInTheSameTabAndOnlyOneSectionExpands() {
         try (var fixture = new Fixture()) {
-            fixture.click("画面");
+            fixture.click("协同与画面");
             fixture.click("串流提示  ▾");
             assertTrue(label(fixture.root, "网络拥塞提示").isShown());
             fixture.click("面板展开方式 · 黑边展开  ▾");
             assertNull(label(fixture.root, "网络拥塞提示"));
             fixture.click("自由浮动");
             assertTrue(label(fixture.root, "面板展开方式 · 自由浮动  ▴").isShown());
-            assertTrue(label(fixture.root, "画面").isShown());
-            fixture.click("输入");
-            fixture.click("触控与鼠标模式  ▾");
+            assertTrue(label(fixture.root, "协同与画面").isShown());
+            fixture.click("操控");
+            fixture.click("更多模式  ▾");
             assertTrue(label(fixture.root, "模式项").isShown());
             fixture.click("手势说明  ▾");
             assertNull(label(fixture.root, "模式项"));
-            assertTrue(label(fixture.root, "输入").isShown());
+            assertTrue(label(fixture.root, "操控").isShown());
+            View help = (View) field(fixture.toolbar, "expandedInline");
+            assertTrue(help.isShown());
+            String note = ((TextView) help).getText().toString();
+            assertTrue(note.contains("双指捏合缩放") && note.contains("双指滚动"));
+            assertTrue(note.contains("单指上下滑动滚动") && note.contains("按住再移动拖拽"));
         }
     }
 
@@ -117,20 +153,25 @@ public class HubStreamPanelTest {
         assertFalse(HubGlass.sampleRegion(960, 80, 100, 100, 960, 540, 96, 54, pixels, destination));
     }
 
-    @Test public void floatingMouseIsSeparateAndSendsOnlyWhileEnabled() {
+    @Test public void floatingMouseAndWheelShareTrackpadModeAndStopTogether() {
         try (var fixture = new Fixture()) {
-            fixture.click("输入");
-            assertNull(label(fixture.root, "左键"));
+            fixture.click("操控");
+            assertNull(fixture.control("左键"));
+            assertFalse(label(fixture.root, "悬浮鼠标").isShown());
+            fixture.click("手势触控");
+            assertTrue(fixture.gestureMode());
+            assertFalse(label(fixture.root, "悬浮鼠标").isShown());
+            fixture.click("触控板");
             fixture.click("悬浮鼠标");
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
             fixture.layout();
-            fixture.click("鼠标");
+            fixture.control("展开悬浮鼠标").performClick();
             fixture.layout();
-            fixture.click("左键");
-            fixture.click("中键");
-            fixture.click("右键");
+            fixture.control("左键").performClick();
+            fixture.control("中键").performClick();
+            fixture.control("右键").performClick();
             assertEquals(3, fixture.mouseButtons);
-            View wheel = label(fixture.root, "↕");
+            View wheel = fixture.control("滚轮");
             for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}) {
                 MotionEvent event = MotionEvent.obtain(10, 20 + action, action, 12,
                         action == MotionEvent.ACTION_DOWN ? 60 : 40, 0);
@@ -144,11 +185,122 @@ public class HubStreamPanelTest {
             fixture.layout();
             assertTrue(wheel.isShown());
             fixture.toolbar.show();
-            fixture.click("输入");
+            fixture.click("操控");
             fixture.click("悬浮鼠标");
             fixture.toolbar.collapse();
             fixture.layout();
             assertFalse(wheel.isShown());
+        }
+    }
+
+    @Test public void heldButtonDragsWithoutTapsAndReleasesOnceOnCancelOrPip() {
+        try (var fixture = new Fixture()) {
+            fixture.click("操控");
+            fixture.click("触控板");
+            fixture.click("悬浮鼠标");
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+            fixture.layout();
+            fixture.control("展开悬浮鼠标").performClick();
+            fixture.layout();
+            View left = fixture.control("左键");
+            assertSame(left.getParent(), fixture.control("滚轮").getParent());
+            touch(left, MotionEvent.ACTION_DOWN);
+            assertTrue(left.isPressed());
+            assertEquals(1, fixture.downs);
+            assertTrue(fixture.toolbar.dragHeldMouse(MotionEvent.obtain(10, 10, MotionEvent.ACTION_DOWN, 5, 20, 0)));
+            assertTrue(fixture.toolbar.dragHeldMouse(MotionEvent.obtain(10, 12, MotionEvent.ACTION_MOVE, 15, 18, 0)));
+            assertEquals(10, fixture.moveX, 0);
+            assertEquals(-2, fixture.moveY, 0);
+            touch(left, MotionEvent.ACTION_CANCEL);
+            fixture.toolbar.releaseMouse();
+            assertEquals(1, fixture.ups);
+            assertFalse(left.isPressed());
+            assertTrue(fixture.toolbar.dragHeldMouse(MotionEvent.obtain(10, 20, MotionEvent.ACTION_UP, 15, 18, 0)));
+            assertFalse(fixture.toolbar.dragHeldMouse(MotionEvent.obtain(30, 30, MotionEvent.ACTION_DOWN, 5, 20, 0)));
+            touch(left, MotionEvent.ACTION_DOWN);
+            fixture.toolbar.setPictureInPicture(true);
+            assertEquals(2, fixture.ups);
+            assertEquals(0, fixture.mouseButtons);
+        }
+    }
+
+    private static void touch(View view, int action) {
+        MotionEvent event = MotionEvent.obtain(10, 20, action, 12, 12, 0);
+        view.dispatchTouchEvent(event);
+        event.recycle();
+    }
+
+    @Test public void quickBarRoutesKeysAndDownloadsButNotInPip() {
+        try (var fixture = new Fixture()) {
+            fixture.toolbar.collapse();
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+            fixture.layout();
+            HubQuickBarView bar = (HubQuickBarView) field(fixture.toolbar, "quickBar");
+            View keys = (View) field(bar, "keys");
+            assertTrue(keys.isShown());
+            fixture.controller.windowFocusChanged(false);
+            label(keys, "复制").performClick();
+            assertNull(fixture.chord);
+            fixture.controller.windowFocusChanged(true);
+            label(keys, "复制").performClick();
+            assertArrayEquals(new short[] {(short)com.limelight.utils.KeyMapper.VK_LCONTROL, 'C'}, fixture.chord);
+            View save = label(keys, "保存到本机");
+            save.performClick();
+            assertEquals(HubQuickBarModel.QUICK_SAVE, fixture.action);
+            fixture.action = null;
+            fixture.toolbar.setPictureInPicture(true);
+            assertFalse(keys.isShown());
+            save.performClick();
+            assertNull(fixture.action);
+        }
+    }
+
+    @Test public void transferAndClipboardRequireVisibleFocusedWritableControls() {
+        for (String[] option : new String[][]{
+                {"协同与画面", "上传文件", HubQuickBarModel.FILE},
+                {"协同与画面", "发图片", HubQuickBarModel.IMAGE},
+                {"协同与画面", "保存到本机", HubQuickBarModel.QUICK_SAVE},
+                {"协同与画面", "最近传输", HubQuickBarModel.RECENT},
+                {"操控", "发送剪贴板", "send"}, {"操控", "获取剪贴板", "get"}}) {
+            try (var f = new Fixture()) {
+                f.click(option[0]);
+                f.layout();
+                TextView item = label(f.root, option[1]);
+                assertNotNull(item.getCompoundDrawablesRelative()[0]);
+                f.controller.windowFocusChanged(false);
+                item.performClick();
+                assertNull(f.action);
+                f.controller.windowFocusChanged(true);
+                f.click("仅观看");
+                assertFalse(item.isEnabled());
+                item.performClick();
+                assertNull(f.action);
+                f.click("观看中");
+                f.click(option[1]);
+                assertEquals(option[2], f.action);
+                assertNull(f.chord);
+                f.action = null;
+                f.toolbar.setPictureInPicture(true);
+                item.performClick();
+                assertNull(f.action);
+            }
+        }
+    }
+
+    @Test public void customChordIsCollapsedAndResetsOnTabChange() {
+        try (var f = new Fixture()) {
+            f.click("快捷");
+            assertNull(label(f.root, "清除修饰键"));
+            f.click("自定义组合  ▾");
+            f.click("Ctrl");
+            android.widget.ToggleButton ctrl = (android.widget.ToggleButton) label(f.root, "Ctrl");
+            assertTrue(ctrl.isChecked());
+            f.click("操控");
+            assertFalse(ctrl.isChecked());
+            assertNull(label(f.root, "清除修饰键"));
+            f.click("快捷");
+            f.click("自定义组合  ▾");
+            assertTrue(label(f.root, "清除修饰键").isShown());
         }
     }
 
@@ -171,11 +323,15 @@ public class HubStreamPanelTest {
             @Override public void getWindowVisibleDisplayFrame(Rect frame) { frame.set(0, 0, getWidth(), getHeight()); }
         };
         final RtInputToolbar toolbar;
-        int commits, mouseButtons, wheelUnits;
+        int commits, mouseButtons, wheelUnits, downs, ups;
+        boolean gesture, trackpad, readOnly;
+        float moveX, moveY;
+        String action;
+        short[] chord;
         Fixture() {
             activity.setContentView(root);
             toolbar = new RtInputToolbar(activity, root, this);
-            layout(); toolbar.show(); layout();
+            layout(); controller.windowFocusChanged(true); toolbar.show(); layout();
         }
         void layout() {
             for (int i = 0; i < 3; i++) {
@@ -183,6 +339,12 @@ public class HubStreamPanelTest {
                 toolbar.refreshLayout();
                 shadowOf(Looper.getMainLooper()).idle();
             }
+        }
+        View control(String description) {
+            var controls = new java.util.ArrayList<View>();
+            root.findViewsWithText(controls, description, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            return controls.stream().filter(View::isShown)
+                    .filter(v -> description.contentEquals(v.getContentDescription())).findFirst().orElse(null);
         }
         void click(String text) {
             View view = label(root, text);
@@ -193,8 +355,19 @@ public class HubStreamPanelTest {
         @Override public void showKeyboard() {}
         @Override public void showFullKeyboard() {}
         @Override public void sendText(String value) {}
-        @Override public void sendKeys(short[] keys) {}
+        @Override public void sendKeys(short[] keys) { chord = keys; }
+        @Override public void quickTransfer(String value) { action = value; }
+        @Override public void mouseButtonState(byte button, boolean down) { if (down) downs++; else ups++; }
+        @Override public void moveHeldMouse(float x, float y) { moveX += x; moveY += y; }
         @Override public boolean remoteDesktop() { return true; }
+        @Override public boolean viewOnly() { return readOnly; }
+        @Override public void toggleViewOnly() { readOnly = !readOnly; }
+        @Override public boolean trackpadMode() { return trackpad; }
+        @Override public boolean gestureMode() { return gesture; }
+        @Override public void setTrackpadMode(boolean enabled) { trackpad = enabled; gesture = false; }
+        @Override public void setGestureMode() { gesture = true; trackpad = false; }
+        @Override public void sendClipboard() { action = "send"; }
+        @Override public void fetchClipboard() { action = "get"; }
         @Override public void sendMouseButton(byte button) { mouseButtons++; }
         @Override public void sendMouseHighResScroll(short amount) { wheelUnits += amount; }
         @Override public void showDiagnostics(HubStreamPage page) { page.message("实时指标"); }

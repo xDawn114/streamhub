@@ -7,8 +7,8 @@ import static org.junit.Assert.*;
 
 public class HubAddressLabelsTest {
     @Test public void privateIpAloneDoesNotClaimWifiOrUsb() {
-        assertEquals("其他地址",HubAddressLabels.describe("10.61.235.35",Collections.emptyList()));
-        assertEquals("其他地址",HubAddressLabels.describe("10.74.226.160",Collections.emptyList()));
+        assertEquals("其他地址",HubAddressLabels.describe("10.11.12.13",Collections.emptyList()));
+        assertEquals("其他地址",HubAddressLabels.describe("10.21.22.23",Collections.emptyList()));
         assertEquals("其他地址",HubAddressLabels.describe("100.40.0.1",Collections.emptyList()));
     }
     @Test public void currentlyAttachedSubnetsIdentifyActualAndroidPaths() {

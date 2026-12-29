@@ -82,7 +82,7 @@ abstract class HubSecondaryActivity extends Activity {
                         root,
                         2,
                         page -> {
-                            if (page == 3) HubFilesActivity.open(this);
+                            if (page == 3) HubFilesActivity.open(this, 2);
                             else
                                 startActivity(
                                         new android.content.Intent(this, HubActivity.class)
@@ -132,7 +132,7 @@ abstract class HubSecondaryActivity extends Activity {
         LinearLayout box = column();
         box.setPadding(dp(16), dp(16), dp(16), dp(16));
         box.setBackground(new HubGlass(this, 16));
-        box.setElevation(0);
+        HubUiKit.lift(box, 3);
         HubEdge.attach(box, 16);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.topMargin = dp(16);

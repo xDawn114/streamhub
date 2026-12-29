@@ -10,10 +10,15 @@ namespace StreamHub.Host;
 public partial class MainWindow
 {
     private static readonly string[] MistTokens = ["GlassFill", "GlassSidebar", "InsetSurface", "GlassHover"];
-    private AuroraAppearance Optics => (_uiPreferences.Optics ?? new()).Normalize();
+    private AuroraAppearance Optics => (_uiPreferences.Optics ?? AuroraAppearance.Default).Normalize();
 
     private void OpticsDetails_VisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
+        if (sender == OpticsPanel)
+        {
+            AppMotion.CancelExit(OpticsPanel);
+            AppMotion.CancelExit(OpticsDetails);
+        }
         if (IsLoaded) RefreshSettingsAutomation();
     }
 
@@ -41,6 +46,8 @@ public partial class MainWindow
     private void RefreshOpticsControls()
     {
         var value = Optics;
+        // The preset is a projection of the existing settings, never a second saved preference.
+        TextureChoice.SelectedIndex = value.TextureIndex;
         OpticsPreview.Configure(value, ((SolidColorBrush)FindResource("Canvas")).Color);
         var swatches = value.Swatches;
         Swatch(OpticsPrimary, "主光晕", swatches.Primary);
@@ -73,6 +80,21 @@ public partial class MainWindow
         }
     }
 
+    private void TextureChoice_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loadingAppearance || TextureChoice.SelectedIndex < 0) return;
+        var value = Optics;
+        if (TextureChoice.SelectedIndex == value.TextureIndex) return;
+        var next = TextureChoice.SelectedIndex switch
+        {
+            0 => value with { Enabled = false },
+            1 => value with { Enabled = true, Flow = 2, Reveal = false, Shimmer = false },
+            _ => value with { Enabled = true, Flow = value.Flow == 2 ? 1 : value.Flow }
+        };
+        ChangeOptics(next, refreshControls: false);
+        LoadOpticsControls();
+    }
+
     private void Optics_Changed(object sender, RoutedEventArgs e)
     {
         if (_loadingAppearance || OpticsPreview is null) return;
@@ -102,7 +124,8 @@ public partial class MainWindow
 
     private void OpticsReset_Click(object sender, RoutedEventArgs e)
     {
-        ChangeOptics(new());
+        ChangeOptics(AuroraAppearance.Default, refreshControls: false);
+        OpticsTune.IsChecked = false;
         LoadOpticsControls();
     }
 

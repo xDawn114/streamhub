@@ -265,7 +265,7 @@ public partial class MainWindow
     {
         bool reduced = !AppMotion.IsEnabled(_uiPreferences.ReduceMotion);
         ScrollActivity.SetReduceMotion(this, reduced);
-        var optics = (_uiPreferences.Optics ?? new()).Normalize();
+        var optics = Optics;
         Aurora.Visibility = reduced || !optics.Enabled ? Visibility.Collapsed : Visibility.Visible;
         Aurora.Configure(optics);
         if (reduced) ResetPageTransition();

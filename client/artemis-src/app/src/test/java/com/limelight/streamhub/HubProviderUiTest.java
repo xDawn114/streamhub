@@ -23,7 +23,9 @@ public class HubProviderUiTest {
         var f=HubActivity.class.getDeclaredField("network");f.setAccessible(true);f.set(activity,network);
     }
     @Test public void choiceAppliesImmediatelyAndFailureRestoresSavedProvider() throws Exception {
-        try(var controller=Robolectric.buildActivity(HubActivity.class).create()) {
+        try(var stamp=mockStatic(HubNetworkStamp.class);
+            var controller=Robolectric.buildActivity(HubActivity.class).create()) {
+            stamp.when(HubNetworkStamp::current).thenReturn("offline");
             HubActivity activity=controller.get();HubStore store=new HubStore(activity);
             EmbeddedNetwork backend=mock(EmbeddedNetwork.class);
             doAnswer(call->{HubTransports.Settings settings=call.getArgument(0);store.saveTransport(settings);((EmbeddedNetwork.Callback)call.getArgument(1)).complete(null,null);return null;}).when(backend).configure(any(),any());

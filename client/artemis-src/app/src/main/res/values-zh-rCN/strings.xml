@@ -9,7 +9,6 @@
 
     <!-- Compliance -->
     <string name="category_basic_settings">基础设置</string>
-    <string name="title_checkbox_stretch_video">拉伸视频以适应屏幕</string>
 
     <!-- New/Fully External Display Mode -->
     <string name="title_fullexdisplay_mode">完全外接显示器模式（测试功能）</string>
@@ -33,10 +32,6 @@
     <!-- Help strings -->
     <string name="help_loading_title"> 查看帮助 </string>
     <string name="help_loading_msg"> 正在加载帮助页面…… </string>
-    <!-- Alignments -->
-    <string name="align_left">左对齐</string>
-    <string name="align_center">居中</string>
-    <string name="align_right">右对齐</string>
     <!-- PC view menu entries -->
     <string name="pcview_menu_app_list"> 浏览游戏列表 </string>
     <string name="pcview_menu_pair_pc"> 普通配对 </string>
@@ -170,8 +165,6 @@
     <string name="title_audio_config_list"> 环绕声设置 </string>
     <string name="summary_audio_config_list"> 为家庭影院系统启用5.1或7.1环绕声 </string>
     <string name="category_input_settings">输入设置</string>
-    <string name="title_checkbox_touchscreen_trackpad">将触控屏作为触控板使用</string>
-    <string name="summary_checkbox_touchscreen_trackpad">如果启用，则将触控屏作为触控板使用。 如果禁止，则触控屏直接控制鼠标光标。</string>
     <string name="title_checkbox_multi_controller"> 自动检测手柄 </string>
     <string name="summary_checkbox_multi_controller"> 禁用此项所有手柄将视为一个手柄 </string>
     <string name="title_checkbox_vibrate_fallback"> 用设备震动模拟游戏震动效果 </string>
@@ -215,8 +208,6 @@
     <string name="title_checkbox_host_audio"> 在电脑上播放声音 </string>
     <string name="summary_checkbox_host_audio"> 在电脑和本设备同时输出声音 </string>
     <string name="category_advanced_settings"> 高级设置 </string>
-    <string name="title_disable_frame_drop"> 永不丢帧 </string>
-    <string name="summary_disable_frame_drop"> 可能会减少在一些设备上的卡顿，但会增加延迟 </string>
     <string name="title_video_format">更改编解码器设置</string>
     <string name="summary_video_format">如果您的设备支持较新的编解码器，则可以降低视频带宽要求。如果主机软件或显卡不支持编解码器选择，则可能会忽略编解码器选择。</string>
     <string name="title_enable_hdr">启用 HDR (实验性)</string>
@@ -225,7 +216,6 @@
     <string name="summary_enable_perf_overlay"> 在串流中显示实时性能信息 </string>
     <string name="title_enable_post_stream_toast">串流完毕显示延迟信息</string>
     <string name="summary_enable_post_stream_toast">串流结束后显示延迟信息</string>
-    <string name="title_osc_opacity">更改屏幕按钮透明度</string>
     <string name="dialog_title_osc_opacity">透明度</string>
     <string name="suffix_osc_opacity">%</string>
     <string name="summary_osc_opacity">令屏幕按钮变得更透明/更不透明</string>
@@ -286,23 +276,12 @@
     <string name="fps_120">120 FPS</string>
     <string name="resolution_1080p">1080p</string>
     <string name="resolution_720p">720p</string>
-    <string name="summary_setup_guide">查看有关如何设置游戏电脑以进行流传输的说明</string>
     <string name="title_checkbox_auto_invert_video_resolution">自动反转分辨率</string>
     <string name="summary_checkbox_auto_invert_video_resolution">在竖屏时自动反转视频流的宽/高。\n例如: 1920x1080 会变成 1080x1920。</string>
     <string name="title_video_scale_mode">视频缩放模式</string>
     <string name="summary_video_scale_mode">选择适应/填充/拉伸</string>
-    <string name="video_scale_mode_fit">适应</string>
-    <string name="video_scale_mode_fill">填充</string>
-    <string name="video_scale_mode_stretch">拉伸</string>
-    <string name="title_privacy_policy">隐私政策</string>
-    <string name="summary_privacy_policy">查看上游开源项目的隐私说明</string>
     <string name="category_help">帮助</string>
-    <string name="title_setup_guide">安装向导</string>
-    <string name="title_troubleshooting">解决方案向导</string>
-    <string name="summary_troubleshooting">查看有关诊断和修复常见流传输问题的提示</string>
     <string name="summary_frame_pacing">指定如何平衡视频延迟和流畅度</string>
-    <string name="pacing_warp">曲率推进（实验性）</string>
-    <string name="pacing_warp2">前进2（实验性）</string>
     <string name="pacing_latency">优先最低延迟</string>
     <string name="pacing_balanced">平衡</string>
     <string name="pacing_balanced_alt">有FPS限制的平衡</string>
@@ -435,8 +414,6 @@
     <string name="summary_free_analog_stick">虚拟手柄 左右摇杆中心点位置不固定，可自由调整在一定区域内移动。</string>
     <string name="summary_free_analog_stick_opacity">默认只有摇杆移动的时候，有背景显示，如何不喜欢可调节透明度效果。</string>
     <string name="title_free_analog_stick_opacity">自由摇杆背景透明度</string>
-    <string name="title_exdisplay_mode">外接显示器模式（测试功能）</string>
-    <string name="summary_exdisplay_mode">串流画面显示在显示器，虚拟按键及性能信息等控件在手机屏幕。</string>
     <string name="title_top_center_display">画面顶部居中显示</string>
     <string name="summary_top_center_display">非原生分辨率时，画面将与顶部对齐而非居中显示。</string>
     <string name="title_touch_sensitivity">触控屏幕灵敏度</string>
@@ -525,13 +502,9 @@
     <string name="title_checkbox_resume_without_confirm">快速恢复</string>
     <string name="summary_checkbox_resume_without_confirm">在点击恢复按钮时不弹出菜单，直接恢复串流。</string>
     <string name="virtual_keyboard_hide">隐藏\n键盘</string>
-    <string name="mouse_mode_multi_touch">多点触控</string>
-    <string name="mouse_mode_absolute_touch">单点触控</string>
     <string name="mouse_mode_track_pad_natural">触摸板(自然/双击拖拽)</string>
     <string name="mouse_mode_track_pad_gaming">触摸板(游戏/长按拖拽)</string>
     <string name="mouse_mode_disabled">禁用触摸</string>
-    <string name="mouse_mode_absolute_touch_swapped">单点触控(左右键互换)</string>
-    <string name="keyboard_layout_set_1">预设 1</string>
     <string name="keyboard_layout_set_2">预设 2</string>
     <string name="keyboard_layout_set_3">预设 3</string>
     <string name="keyboard_layout_set_4">预设 4</string>
@@ -677,6 +650,39 @@
     <string name="profile_manager_active_profile">当前配置：%s</string>
     <string name="rename">重命名</string>
     <string name="save">保存</string>
+    <string-array name="video_scale_mode_names">
+        <item>适应</item>
+        <item>填充</item>
+        <item>拉伸</item>
+    </string-array>
+    <string-array name="video_frame_pacing_names">
+        <item>前进2（实验性）</item>
+        <item>曲率推进（实验性）</item>
+        <item>@string/pacing_latency</item>
+        <item>@string/pacing_balanced</item>
+        <item>@string/pacing_balanced_alt</item>
+        <item>@string/pacing_smoothness</item>
+    </string-array>
+    <string-array name="keyboard_axi_names">
+        <item>预设 1</item>
+        <item>预设 1</item>
+        <item>预设 1</item>
+        <item>预设 1</item>
+        <item>预设 1</item>
+    </string-array>
+    <string-array name="mouse_mode_names">
+        <item>多点触控</item>
+        <item>单点触控</item>
+        <item>@string/mouse_mode_track_pad_natural</item>
+        <item>@string/mouse_mode_track_pad_gaming</item>
+        <item>@string/mouse_mode_disabled</item>
+        <item>单点触控(左右键互换)</item>
+    </string-array>
+    <string-array name="onscreen_keyboard_align_modes">
+        <item>左对齐</item>
+        <item>居中</item>
+        <item>右对齐</item>
+    </string-array>
 </resources>
 
 

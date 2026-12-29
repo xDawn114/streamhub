@@ -37,7 +37,7 @@ public class HubViewportToolbarTest {
         void layout(int w,int h) {
             for(int i=0;i<3;i++) {root.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));root.layout(0,0,w,h);toolbar.refreshLayout();}
         }
-        void start() {toolbar.show();((Button)find(root,"画面")).performClick();((Switch)find(root,"调整视图（暂停触控）")).setChecked(true);}
+        void start() {toolbar.show();((Button)find(root,"协同与画面")).performClick();((Switch)find(root,"调整视图（暂停触控）")).setChecked(true);}
         public void showKeyboard(){}public void showFullKeyboard(){}public void sendText(String text){}public void sendKeys(short[] keys){}
         public boolean zoomEnabled(){return zoom;}public float zoomScale(){return scale;}
         public void toggleZoom(){zoom=!zoom;toggles++;toolbar.setViewportState(zoom,scale);}

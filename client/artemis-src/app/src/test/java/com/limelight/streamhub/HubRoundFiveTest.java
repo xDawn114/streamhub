@@ -38,7 +38,7 @@ public class HubRoundFiveTest {
             assertEquals(1, count(root, "收起控制面板", true));
             ViewGroup row = tabStrip(root);
             assertNotNull(row);
-            for (String label : new String[]{"快捷键", "输入", "画面"}) assertEquals(1, count(row, label, false));
+            for (String label : new String[]{"操控", "快捷", "协同与画面"}) assertEquals(1, count(row, label, false));
             assertEquals(0, count(row, "收起控制面板", true));
             assertEquals(0, count(root, "旋转屏幕", false));
             var footer = (LinearLayout) describedView(root, "断开当前电脑连接并返回设备页").getParent();
@@ -107,6 +107,9 @@ public class HubRoundFiveTest {
         pressed.setAccessible(true);
         HubEdge edge = (HubEdge) view.getForeground();
         try {
+            touch(view, MotionEvent.ACTION_DOWN);
+            assertFalse(pressed.getBoolean(edge));
+            new HubOptics(true, 1, true, true, 0, 0, 0, 0, false, .4f, .45f, 0, .2f, .2f).save(activity);
             for (int action : new int[]{MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL}) {
                 touch(view, MotionEvent.ACTION_DOWN);
                 assertTrue(pressed.getBoolean(edge));
@@ -145,19 +148,19 @@ public class HubRoundFiveTest {
     }
 
     @Test public void appearanceTuningStartsCollapsedAndRequiresExplicitToggle() {
-        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        HubActivity activity = Robolectric.buildActivity(HubActivity.class).create().get();
         var panel = new android.widget.LinearLayout(activity);
         activity.setContentView(panel);
         try {
             HubOpticsPanel.add(activity, panel);
-            var options = (ViewGroup)panel.getChildAt(1);
-            var toggle = (HubSwitch)options.getChildAt(options.getChildCount() - 2);
-            var details = options.getChildAt(options.getChildCount() - 1);
-            assertEquals("调整极光配色与闪烁", toggle.getText().toString());
-            assertFalse(toggle.isChecked());
+            Button toggle = (Button)panel.getChildAt(1);
+            var details = panel.getChildAt(2);
+            assertEquals("高级外观（可选）", toggle.getText().toString());
+            assertEquals("已收起", androidx.core.view.ViewCompat.getStateDescription(toggle));
             assertEquals(View.GONE, details.getVisibility());
             toggle.performClick();
             assertEquals(View.VISIBLE, details.getVisibility());
+            assertEquals("已展开", androidx.core.view.ViewCompat.getStateDescription(toggle));
             assertTrue(count(details, "闪烁位置 · 中心柔光  ▾", false) == 1);
             toggle.performClick();
             assertEquals(View.GONE, details.getVisibility());
@@ -166,17 +169,18 @@ public class HubRoundFiveTest {
     }
 
     @Test public void flowAndFrostOpenInPlaceAndRememberTheSelection() {
-        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        HubActivity activity = Robolectric.buildActivity(HubActivity.class).create().get();
         LinearLayout panel = new LinearLayout(activity);
         activity.setContentView(panel);
         HubOptics.DEFAULT.save(activity);
         try {
             HubOpticsPanel.add(activity, panel);
-            LinearLayout options = (LinearLayout) panel.getChildAt(1);
-            Button flow = (Button) options.getChildAt(0);
-            RadioGroup flows = (RadioGroup) options.getChildAt(1);
-            Button frost = (Button) options.getChildAt(2);
-            RadioGroup frosts = (RadioGroup) options.getChildAt(3);
+            panel.getChildAt(1).performClick();
+            LinearLayout options = (LinearLayout) panel.getChildAt(2);
+            Button flow = (Button) options.getChildAt(1);
+            RadioGroup flows = (RadioGroup) options.getChildAt(2);
+            Button frost = (Button) options.getChildAt(3);
+            RadioGroup frosts = (RadioGroup) options.getChildAt(4);
             assertEquals(View.GONE, flows.getVisibility());
             assertEquals(View.GONE, frosts.getVisibility());
             flow.performClick();
@@ -194,7 +198,7 @@ public class HubRoundFiveTest {
             flow.performClick();
             flows.getChildAt(2).performClick();
             assertEquals(View.GONE, flows.getVisibility());
-            assertEquals("背景极光流动 · 静止光场  ▾", flow.getText());
+            assertEquals("背景流动 · 静止光场  ▾", flow.getText());
             assertEquals(2, HubOptics.read(activity).flow);
             flow.performClick();
             flow.performClick();

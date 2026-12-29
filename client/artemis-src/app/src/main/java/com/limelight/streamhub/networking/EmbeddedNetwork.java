@@ -42,7 +42,9 @@ public final class EmbeddedNetwork {
             JSONObject self = json.optJSONObject("Self");
             JSONObject users = json.optJSONObject("User");
             JSONObject user = self != null && users != null ? users.optJSONObject(self.optString("UserID")) : null;
-            account = user == null ? "" : user.optString("LoginName");
+            JSONObject savedAccount = json.optJSONObject("SavedAccount");
+            String liveAccount = user == null ? "" : user.optString("LoginName");
+            account = !liveAccount.isEmpty() ? liveAccount : savedAccount == null ? "" : savedAccount.optString("LoginName");
             peers = new ArrayList<>();
             JSONObject map = json.optJSONObject("Peer");
             if (map != null) {
@@ -51,7 +53,10 @@ public final class EmbeddedNetwork {
             }
             vpnActive = EmbeddedVpnService.isTunnelActive();
         }
-        public boolean loggedIn() { return !addresses.isEmpty() && !"NeedsLogin".equals(state); }
+        public boolean loggedIn() {
+            return !"NeedsLogin".equals(state) && (!addresses.isEmpty() ||
+                    (!account.isEmpty() && ("Stopped".equals(state) || "Starting".equals(state) || "Running".equals(state) || "NeedsMachineAuth".equals(state))));
+        }
     }
     public static final class Peer {
         public final String name, operatingSystem, routeText, relayRegion;

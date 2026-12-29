@@ -7,5 +7,8 @@ public interface HubTransport {
     String id();
     String label();
     boolean usesAccount();
-    List<String> candidates(List<String> known, HubTransports.Settings settings, String route);
+    default List<String> candidates(List<String> known, HubTransports.Settings settings, String route) {
+        return candidates(known, settings, route, HubRoutes.snapshot());
+    }
+    List<String> candidates(List<String> known, HubTransports.Settings settings, String route, HubRoutes routes);
 }

@@ -150,9 +150,9 @@ public sealed class EmbeddedNetworkClient : IDisposable
         };
     }
 
-    private async Task<string> CurrentServerAsync(CancellationToken token)
+    private async Task<string> CurrentServerAsync(CancellationToken token, Action<string>? onRejected = null)
     {
-        using var response = await SendAsync(HttpMethod.Get, "prefs", null, token).ConfigureAwait(false);
+        using var response = await SendAsync(HttpMethod.Get, "prefs", null, token, onRejected).ConfigureAwait(false);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
         var value = Text(document.RootElement, "ControlURL");
         return HubTransports.ControlServer(value);
@@ -163,14 +163,43 @@ public sealed class EmbeddedNetworkClient : IDisposable
         if (HubTransports.ControlServer(settings.ControlUrl) != await CurrentServerAsync(token).ConfigureAwait(false))
             throw new InvalidOperationException("内置连接的服务区与设置不一致，请重新应用通道设置。");
     }
-    public async Task ConfigureAsync(TransportSettings settings, CancellationToken token)
+    internal async Task<bool> HasUnassignedProfileAsync(CancellationToken token)
+    {
+        using var response = await SendAsync(HttpMethod.Get, "profiles/current", null, token).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+        var profile = doc.RootElement;
+        return Property(profile, "LocalUserID") is { ValueKind: JsonValueKind.String } owner && owner.GetString() == "" &&
+            Text(profile, "ID").Length > 0 && Text(profile, "Key").Length > 0;
+    }
+
+    internal async Task RequireBackgroundDisconnectAllowedAsync(CancellationToken token)
+    {
+        // Stopping our background process does not run the user-scoped pause policy check.
+        using var response = await SendAsync(HttpMethod.Get, "policy/", null, token).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+        var snapshot = doc.RootElement;
+        var settings = Property(snapshot, "Settings");
+        if (snapshot.ValueKind != JsonValueKind.Object ||
+            snapshot.EnumerateObject().Any(p => p.Name is not ("Summary" or "Settings")) ||
+            settings.ValueKind is not (JsonValueKind.Object or JsonValueKind.Undefined))
+            throw new InvalidOperationException("无法确认组网策略，已保留当前通道。");
+        var alwaysOn = Property(settings, "AlwaysOn.Enabled");
+        if (alwaysOn.ValueKind == JsonValueKind.Undefined) return;
+        if (Property(alwaysOn, "Error").ValueKind != JsonValueKind.Undefined ||
+            Property(alwaysOn, "Value").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new InvalidOperationException("无法确认组网策略，已保留当前通道。");
+        if (Boolean(alwaysOn, "Value"))
+            throw new InvalidOperationException("组网策略要求始终在线，已保留当前通道。请联系管理员。");
+    }
+
+    public async Task ConfigureAsync(TransportSettings settings, CancellationToken token, Action<string>? onRejected = null)
     {
         settings = settings.Validate();
         var patch = new Dictionary<string, object> { ["WantRunning"] = false, ["WantRunningSet"] = true };
-        var changedServer = settings.Transport.UsesAccount && HubTransports.ControlServer(settings.ControlUrl) != await CurrentServerAsync(token).ConfigureAwait(false);
+        var changedServer = settings.Transport.UsesAccount && HubTransports.ControlServer(settings.ControlUrl) != await CurrentServerAsync(token, onRejected).ConfigureAwait(false);
         if (changedServer)
         {
-            using var response = await SendAsync(HttpMethod.Get, "status", null, token).ConfigureAwait(false);
+            using var response = await SendAsync(HttpMethod.Get, "status", null, token, onRejected).ConfigureAwait(false);
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
             var root = document.RootElement;
             var user = Text(Property(root, "Self"), "UserID");
@@ -179,12 +208,13 @@ public sealed class EmbeddedNetworkClient : IDisposable
             patch["ControlURL"] = settings.ControlUrl;
             patch["ControlURLSet"] = true;
         }
-        using (await SendAsync(HttpMethod.Patch, "prefs", JsonSerializer.Serialize(patch), token).ConfigureAwait(false)) { }
+        using (await SendAsync(HttpMethod.Patch, "prefs", JsonSerializer.Serialize(patch), token, onRejected,
+            changedServer ? "pause+server" : "pause").ConfigureAwait(false)) { }
         if (changedServer)
         {
             // Rebuild the controlclient from saved prefs; do not replace the
             // full preferences object or start interactive login here.
-            using var started = await SendAsync(HttpMethod.Post, "start", "{}", token).ConfigureAwait(false);
+            using var started = await SendAsync(HttpMethod.Post, "start", "{}", token, onRejected, "empty-object").ConfigureAwait(false);
         }
     }
 
@@ -230,15 +260,51 @@ public sealed class EmbeddedNetworkClient : IDisposable
         await SetRunningAsync(true, token, settings).ConfigureAwait(false);
     }
 
+    private static string RejectionReason(ReadOnlyMemory<byte> bytes)
+    {
+        if (bytes.Length > 4096) return "oversize";
+        var text = Encoding.UTF8.GetString(bytes.Span).Trim();
+        if (text.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(bytes);
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("error", out var error) && !root.TryGetProperty("Error", out error)) return "other";
+                if (error.ValueKind != JsonValueKind.String) return "other";
+                text = error.GetString()!.Trim();
+            }
+            catch (JsonException) { return "malformed-json"; }
+        }
+        // LocalAPI error strings may contain a URL or account data. Never echo them.
+        return text.ToLowerInvariant() switch
+        {
+            "" => "empty", "bad request" => "bad-request", "invalid json" => "invalid-json",
+            "invalid prefs" => "invalid-prefs", "access denied" => "access-denied",
+            "the target profile does not belong to the user" => "profile-owner",
+            "disconnect not allowed: always-on mode is enabled" => "always-on",
+            "disconnect not allowed: reason required" => "reason-required",
+            _ => "other"
+        };
+    }
+
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string? json,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Action<string>? onRejected = null, string body = "none")
     {
         using var request = new HttpRequestMessage(method, path);
         if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, "application/json");
         var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
         if (response.IsSuccessStatusCode) return response;
         var code = response.StatusCode;
-        response.Dispose();
+        using (response)
+        {
+            if (onRejected is not null && path is "prefs" or "status" or "start")
+            {
+                var reason = response.Content.Headers.ContentLength > 4096 ? "oversize"
+                    : RejectionReason(await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
+                onRejected($"{method.Method} /localapi/v0/{path} body={body} status={(int)code} reason={reason}");
+            }
+        }
         throw new HttpRequestException(code == HttpStatusCode.Forbidden
             ? "组网服务拒绝了此操作，请通过InPalm后台服务执行。"
             : $"内置组网服务返回错误（{(int)code}），请查看诊断信息。", null, code);

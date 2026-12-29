@@ -29,7 +29,11 @@ public class HubBindingValidationTest {
     private Activity activity;
     private SharedPreferences preferences;
     private Map<String, ?> original;
+    private org.mockito.MockedStatic<HubNetworkStamp> network;
+    @org.junit.After public void releaseNetwork() { network.close(); }
     @Before public void prepare() {
+        network = mockStatic(HubNetworkStamp.class);
+        network.when(HubNetworkStamp::current).thenReturn("offline");
         activity = Robolectric.buildActivity(Activity.class).setup().get();
         preferences = activity.getSharedPreferences("streamhub-device", Context.MODE_PRIVATE);
         preferences.edit().clear().putString("invitation", "old-sealed-trust").putString("deviceId", "old-computer")

@@ -16,7 +16,34 @@ internal sealed class OwnedProcess : IDisposable
     public OwnedProcess(Process process, uint sessionId, IntPtr job) => (Process, SessionId, _job) = (process, sessionId, job);
     public OwnedProcess(Process process, uint sessionId, IntPtr job, IntPtr processHandle) : this(process, sessionId, job) =>
         _processHandle = new SafeProcessHandle(processHandle, ownsHandle: true);
-    public bool Running { get { try { return !Process.HasExited; } catch (InvalidOperationException) { return false; } } }
+    public bool Running
+    {
+        get
+        {
+            try
+            {
+                var handle = _processHandle ?? Process.SafeHandle;
+                if (handle.IsClosed || handle.IsInvalid) return false;
+                // An exit code can be set while kernel teardown is still pending.
+                // Only the process handle becoming signaled confirms termination.
+                return WaitForSingleObject(handle, 0) switch
+                {
+                    0 => false,
+                    258 => true,
+                    _ => throw new Win32Exception(Marshal.GetLastWin32Error())
+                };
+            }
+            catch (InvalidOperationException) { return false; }
+        }
+    }
+    public async Task WaitForExitAsync(CancellationToken token)
+    {
+        await Process.WaitForExitAsync(token).ConfigureAwait(false);
+        // Managed exit can precede desktop teardown. Keep the original deadline until Windows signals the handle.
+        while (Running) await Task.Delay(25, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+    }
+
     public bool TryGetExitCode(out int exitCode)
     {
         exitCode = 0;
@@ -42,6 +69,9 @@ internal sealed class OwnedProcess : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
 }
 
 internal static class SessionLauncher

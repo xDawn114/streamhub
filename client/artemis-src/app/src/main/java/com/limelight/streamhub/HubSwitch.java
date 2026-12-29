@@ -62,8 +62,8 @@ final class HubSwitch extends Switch {
         boolean rtl = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
         float left = rtl ? getPaddingLeft() : getWidth() - getPaddingRight() - dp(52);
         float top = getPaddingTop() + (getHeight() - getPaddingTop() - getPaddingBottom() - dp(28)) / 2f;
-        int on=streaming?0xFF4B7BEC:HubTheme.primary(getContext());
-        int off=streaming?0xFF6F7D91:HubTheme.controlBorder(getContext());
+        int on = streaming ? HubStreamUi.PRIMARY : HubTheme.primary(getContext());
+        int off = streaming ? 0xFF77777C : HubTheme.controlBorder(getContext());
         paint.setColor(isEnabled() ? isChecked()?on:off : streaming?HubStreamUi.BORDER:HubTheme.disabled(getContext()));
         canvas.drawRoundRect(left, top, left + dp(52), top + dp(28), dp(14), dp(14), paint);
         if (!isEnabled() || isFocused()) {

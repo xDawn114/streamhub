@@ -33,9 +33,9 @@
     </string-array>
 
     <string-array name="video_scale_mode_names">
-        <item>@string/video_scale_mode_fit</item>
-        <item>@string/video_scale_mode_fill</item>
-        <item>@string/video_scale_mode_stretch</item>
+        <item>Fit</item>
+        <item>Fill</item>
+        <item>Stretch</item>
     </string-array>
     <string-array name="video_scale_mode_values" translatable="false">
         <item>fit</item>
@@ -120,8 +120,8 @@
     </string-array>
 
     <string-array name="video_frame_pacing_names">
-        <item>@string/pacing_warp2</item>
-        <item>@string/pacing_warp</item>
+        <item>Warp 2 (Experimental)</item>
+        <item>Warp Drive (Experimental)</item>
         <item>@string/pacing_latency</item>
         <item>@string/pacing_balanced</item>
         <item>@string/pacing_balanced_alt</item>
@@ -149,11 +149,11 @@
 
 
     <string-array name="keyboard_axi_names">
-        <item>@string/keyboard_layout_set_1</item>
-        <item>@string/keyboard_layout_set_1</item>
-        <item>@string/keyboard_layout_set_1</item>
-        <item>@string/keyboard_layout_set_1</item>
-        <item>@string/keyboard_layout_set_1</item>
+        <item>Profile 1</item>
+        <item>Profile 1</item>
+        <item>Profile 1</item>
+        <item>Profile 1</item>
+        <item>Profile 1</item>
     </string-array>
     <string-array name="keyboard_axi_values" translatable="false">
         <item>OSC_Keyboard</item>
@@ -164,12 +164,12 @@
     </string-array>
 
     <string-array name="mouse_mode_names">
-        <item>@string/mouse_mode_multi_touch</item>
-        <item>@string/mouse_mode_absolute_touch</item>
+        <item>Multi touch</item>
+        <item>Absolute touch</item>
         <item>@string/mouse_mode_track_pad_natural</item>
         <item>@string/mouse_mode_track_pad_gaming</item>
         <item>@string/mouse_mode_disabled</item>
-        <item>@string/mouse_mode_absolute_touch_swapped</item>
+        <item>Absolute touch (left/right click swapped)</item>
     </string-array>
     <string-array name="mouse_mode_values" translatable="false">
         <item>0</item>
@@ -181,9 +181,9 @@
     </string-array>
 
     <string-array name="onscreen_keyboard_align_modes">
-        <item>@string/align_left</item>
-        <item>@string/align_center</item>
-        <item>@string/align_right</item>
+        <item>Align Left</item>
+        <item>Align Center</item>
+        <item>Align Right</item>
     </string-array>
     <string-array name="onscreen_keyboard_align_values" translatable="false">
         <item>left</item>

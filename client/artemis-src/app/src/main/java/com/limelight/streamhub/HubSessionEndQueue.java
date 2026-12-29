@@ -30,6 +30,18 @@ final class HubSessionEndQueue {
         if (!storage.write(value.toString())) throw new IOException("无法保存会话收尾状态，请重试。");
     }
 
+    boolean matchesInternalEnd(Owner owner, String lease) throws Exception {
+        JSONObject value = pending();
+        return value != null && matches(value, owner) && lease.equals(value.getString("leaseId"))
+                && "internal".equals(value.getString("exitReason"));
+    }
+
+    void discardUnused(Owner owner, String lease) throws Exception {
+        JSONObject current = pending();
+        if (current != null && matches(current, owner) && lease.equals(current.getString("leaseId")))
+            clear();
+    }
+
     boolean retry(Owner owner, boolean supported, Sender sender, Cancellation cancellation) throws Exception {
         JSONObject value = pending();
         if (value == null) return false;

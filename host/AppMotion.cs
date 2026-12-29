@@ -54,16 +54,16 @@ internal static class AppMotion
 
     internal static void AnimatePopup(Popup popup, FrameworkElement element, bool userReduced)
     {
-        if ((Window.GetWindow(popup.PlacementTarget ?? popup) ?? System.Windows.Application.Current?.MainWindow) is MainWindow owner &&
-            owner.FindName("Aurora") is AuroraBackdrop aurora)
+        var owner = (Window.GetWindow(popup.PlacementTarget ?? popup) ?? System.Windows.Application.Current?.MainWindow) as MainWindow;
+        var aurora = owner?.FindName("Aurora") as AuroraBackdrop;
+        aurora?.Reveal.PopupChanged(element, true);
+        popup.Closed += ClearPopup;
+        void ClearPopup(object? sender, EventArgs args)
         {
-            aurora.Reveal.PopupChanged(element, true);
-            popup.Closed += ClearPopup;
-            void ClearPopup(object? sender, EventArgs args)
-            {
-                popup.Closed -= ClearPopup;
-                aurora.Reveal.PopupChanged(element, false);
-            }
+            popup.Closed -= ClearPopup;
+            aurora?.Reveal.PopupChanged(element, false);
+            // WPF measures the next anchor before Opened. Do not carry the exit scale into placement.
+            element.ClearValue(UIElement.RenderTransformProperty);
         }
         bool animate = IsEnabled(userReduced);
         popup.PopupAnimation = animate ? PopupAnimation.Fade : PopupAnimation.None;

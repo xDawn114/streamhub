@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
@@ -12,8 +13,11 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import com.limelight.Game;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -40,22 +44,37 @@ public final class HubReceiverService extends Service {
     private static volatile HubReceiverService instance;
     private static volatile Listener listener;
     private static volatile JSONObject currentRequest;
+    private static volatile String requestBindingRevision = "";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private HubStore store;
     private HubControlClient control;
-    private String selectedHost = "", suppressedId = "";
+    private String selectedHost = "", suppressedId = "", acceptedId = "";
+    private String notifiedId = "";
+    private PendingIntent review;
     private volatile boolean stopped;
     private long nextDiscoveryAt;
 
+    static boolean streamBusy() {
+        Game game = Game.instance;
+        return HubSessionLease.active() || Game.isHubConnectionStopping()
+                || (game != null && !game.isDestroyed());
+    }
+
     public static void listen(Listener value) {
         listener = value;
-        if (value != null)
-            new Handler(Looper.getMainLooper())
-                    .post(
-                            () -> {
-                                if (listener == value) value.requestChanged(currentRequest);
-                            });
+        HubReceiverService service = instance;
+        if (service == null) {
+            if (value != null) value.requestChanged(null);
+        } else if (value == null) {
+            // Home pauses after the lease is prepared. Revoke the old review before Game resumes.
+            service.refreshNotification();
+        } else {
+            service.main.post(() -> {
+                if (listener == value && !service.stopped && !service.refreshNotification())
+                    value.requestChanged(streamBusy() ? null : current(service));
+            });
+        }
     }
 
     public static void enable(Context context, boolean enabled) {
@@ -81,7 +100,7 @@ public final class HubReceiverService extends Service {
             manager.createNotificationChannel(
                     new NotificationChannel(
                             CHANNEL, "电脑副屏请求", NotificationManager.IMPORTANCE_DEFAULT));
-        startForeground(NOTIFICATION, notification(null));
+        startForeground(NOTIFICATION, notification(null, false));
         worker.scheduleWithFixedDelay(this::poll, 0, 2500, TimeUnit.MILLISECONDS);
     }
 
@@ -99,30 +118,39 @@ public final class HubReceiverService extends Service {
     }
 
     private String transportRevision = "";
+    private String bindingRevision = "";
 
     private HubControlClient connectCandidate(String host, String revision) throws Exception {
-        HubControlClient candidate = new HubControlClient(host, store.invitation());
+        String expected, binding;
+        HubControlClient candidate;
+        synchronized (HubStore.class) {
+            expected = store.get("deviceId", "");
+            binding = store.get("bindingRevision", "");
+            candidate = new HubControlClient(host, store.invitation());
+        }
         try {
             JSONObject info = candidate.probeInfo();
-            String expected = store.get("deviceId", "");
             if (!expected.isEmpty() && !expected.equals(info.optString("deviceId"))) {
                 candidate.cancel();
                 return null;
             }
-            if (!revision.equals(store.get("transportRevision", "")))
-                throw new java.util.concurrent.CancellationException("连接通道已改变。");
-            store.mergeAddresses(info.optJSONArray("addresses"), host);
-            JSONObject capabilities = info.optJSONObject("capabilities");
-            store.put(
+            synchronized (HubStore.class) {
+                if (!revision.equals(store.get("transportRevision", ""))
+                        || !binding.equals(store.get("bindingRevision", "")))
+                    throw new java.util.concurrent.CancellationException("连接电脑或通道已改变。");
+                store.mergeAddresses(info.optJSONArray("addresses"), host);
+                JSONObject capabilities = info.optJSONObject("capabilities");
+                store.put(
                     "hostDeviceMetadata",
                     capabilities != null && capabilities.optBoolean("deviceMetadata")
                             ? "true"
                             : "false");
-            store.put(
+                store.put(
                     "hostPcRequestAutoOrientation",
                     capabilities != null && capabilities.optBoolean("pcRequestAutoOrientation")
                             ? "true"
                             : "false");
+            }
             return candidate;
         } catch (Exception error) {
             candidate.cancel();
@@ -165,13 +193,16 @@ public final class HubReceiverService extends Service {
 
     private HubControlClient connect() throws Exception {
         String revision = store.get("transportRevision", "");
-        if (!revision.equals(transportRevision)) {
+        String binding = store.get("bindingRevision", "");
+        if (!revision.equals(transportRevision) || !binding.equals(bindingRevision)) {
             if (control != null) control.cancel();
             control = null;
             selectedHost = "";
             transportRevision = revision;
+            bindingRevision = binding;
+            suppressedId = acceptedId = "";
             currentRequest = null;
-            publish(null);
+            main.post(this::refreshNotification);
         }
         if (control != null) return control;
         List<String> candidates = store.candidates("auto");
@@ -230,55 +261,95 @@ public final class HubReceiverService extends Service {
             if (store.get("hostPcRequestAutoOrientation", "false").equals("true"))
                 body.put("automaticOrientation", true);
             JSONObject request = client.request("receiver/poll", body).optJSONObject("request");
-            if (stopped || !transportRevision.equals(store.get("transportRevision", ""))) return;
-            if (request != null && !"waiting".equals(request.optString("state"))) request = null;
+            if (stopped || !transportRevision.equals(store.get("transportRevision", ""))
+                    || !bindingRevision.equals(store.get("bindingRevision", ""))) return;
+            if (request == null || !acceptedId.equals(request.optString("id"))
+                    || !"accepted".equals(request.optString("state"))) acceptedId = "";
             if (request != null && suppressedId.equals(request.optString("id"))) request = null;
-            String before = currentRequest == null ? "" : currentRequest.optString("id");
-            String after = request == null ? "" : request.optString("id");
-            currentRequest = request;
-            if (!before.equals(after)) publish(request);
+            synchronized (HubStore.class) {
+                if (!bindingRevision.equals(store.get("bindingRevision", ""))) return;
+                currentRequest = request;
+                requestBindingRevision = bindingRevision;
+            }
         } catch (Exception ignored) {
             HubControlClient failed = control;
             control = null;
             if (failed != null) failed.cancel();
+        } finally {
+            main.post(this::refreshNotification);
         }
     }
 
-    private void publish(JSONObject request) {
+    private boolean refreshNotification() {
+        if (stopped) return false;
+        JSONObject request = current(this);
+        String id = request == null ? "" : request.optString("id");
+        boolean canReview = request != null && !streamBusy();
+        if (id.equals(notifiedId) && canReview == (review != null)) return false;
+        notifiedId = id;
+        if (review != null) review.cancel();
+        review = null;
         ((NotificationManager) getSystemService(NOTIFICATION_SERVICE))
-                .notify(NOTIFICATION, notification(request));
-        main.post(
-                () -> {
-                    Listener target = listener;
-                    if (target != null) target.requestChanged(request);
-                });
+                .notify(NOTIFICATION, notification(request, canReview));
+        if (listener != null) listener.requestChanged(canReview ? request : null);
+        return true;
     }
 
-    private Notification notification(JSONObject request) {
-        Intent open =
-                new Intent(this, HubActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if (request != null) open.putExtra(EXTRA_REQUEST, request.toString());
-        int immutable = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent content =
-                PendingIntent.getActivity(this, request == null ? 0 : 1, open, immutable);
+    static JSONObject current(Context context) {
+        synchronized (HubStore.class) {
+            JSONObject request = currentRequest;
+            if (request == null || !"waiting".equals(request.optString("state"))
+                    || request.optString("id").isEmpty()
+                    || !requestBindingRevision.equals(new HubStore(context).get("bindingRevision", "")))
+                return null;
+            String expires = request.optString("expiresAt");
+            if (!expires.isEmpty()) {
+                try {
+                    if (!OffsetDateTime.parse(expires).isAfter(OffsetDateTime.now())) return null;
+                } catch (DateTimeParseException invalid) {
+                    return null;
+                }
+            }
+            return request;
+        }
+    }
+
+    private void checkRequest(String binding, String id, String action) {
+        JSONObject request = current(this);
+        // Acceptance removes the waiting notification before the connecting acknowledgement.
+        boolean matches = "connecting".equals(action)
+                ? !acceptedId.isEmpty() && acceptedId.equals(id) && binding.equals(bindingRevision)
+                : request != null && id.equals(request.optString("id"));
+        if (!binding.equals(store.get("bindingRevision", "")) || !matches)
+            throw new java.util.concurrent.CancellationException("电脑或副屏请求已改变。");
+    }
+
+    private Notification notification(JSONObject request, boolean canReview) {
+        int immutable = PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         Notification.Builder builder =
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                         ? new Notification.Builder(this, CHANNEL)
                         : new Notification.Builder(this);
         builder.setSmallIcon(android.R.drawable.ic_menu_share)
                 .setContentTitle(request == null ? "InPalm · 等待电脑副屏请求" : "电脑请求使用此设备作为副屏")
-                .setContentText(request == null ? "点此打开；可在连接页关闭接收" : "点按接受，或选择拒绝")
-                .setContentIntent(content)
+                .setContentText(request == null ? "可在连接页关闭接收"
+                        : canReview ? "点按查看请求，或选择拒绝" : "正在串流，请先结束当前串流再接受请求")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE);
         if (request != null) {
+            if (canReview) {
+                // A tap racing with Game launch should resume the task with its current top intact.
+                Intent open = Intent.makeMainActivity(new ComponentName(this, HubActivity.class))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(EXTRA_REQUEST, request.optString("id"));
+                review = PendingIntent.getActivity(this, NOTIFICATION, open, immutable);
+                builder.setContentIntent(review).addAction(0, "查看请求", review);
+            }
             Intent reject =
                     new Intent(this, HubReceiverService.class)
                             .setAction("reject")
                             .putExtra("requestId", request.optString("id"));
-            builder.addAction(0, "接受", content);
             builder.addAction(0, "拒绝", PendingIntent.getService(this, 2, reject, immutable));
         }
         return builder.build();
@@ -290,13 +361,21 @@ public final class HubReceiverService extends Service {
             completion.complete(new java.io.IOException("请先开启接收电脑副屏请求。"));
             return;
         }
+        if (!"reject".equals(action) && streamBusy()) {
+            completion.complete(new java.io.IOException("请先结束当前串流，再接受电脑请求。"));
+            return;
+        }
+        String binding = service.store.get("bindingRevision", "");
         service.worker.execute(
                 () -> {
                     Exception failure = null;
                     try {
+                        service.checkRequest(binding, id, action);
+                        HubControlClient client = service.connect();
+                        // connect() may rediscover after a switch; never send an old request to it.
+                        service.checkRequest(binding, id, action);
                         JSONObject answer =
-                                service.connect()
-                                        .request(
+                                client.request(
                                                 "requests/" + id + "/respond",
                                                 new JSONObject()
                                                         .put("clientId", service.store.clientId())
@@ -306,15 +385,21 @@ public final class HubReceiverService extends Service {
                                 "accept".equals(action)
                                         ? "accepted"
                                         : "reject".equals(action) ? "rejected" : action;
-                        if (request == null || !expected.equals(request.optString("state")))
+                        if (request == null || !id.equals(request.optString("id"))
+                                || !expected.equals(request.optString("state")))
                             throw new java.io.IOException(
                                     request == null
                                             ? "电脑没有返回请求状态。"
                                             : request.optString("message", "请求已取消或过期。"));
-                        service.suppressedId = id;
-                        currentRequest = null;
-                        service.store.put("lastHost", service.selectedHost);
-                        service.publish(null);
+                        synchronized (HubStore.class) {
+                            if (!binding.equals(service.store.get("bindingRevision", "")))
+                                throw new java.util.concurrent.CancellationException("电脑绑定已改变。");
+                            service.suppressedId = id;
+                            service.acceptedId = "accept".equals(action) ? id : "";
+                            currentRequest = null;
+                            service.store.put("lastHost", service.selectedHost);
+                        }
+                        service.main.post(service::refreshNotification);
                     } catch (Exception e) {
                         failure = e;
                     }
@@ -328,6 +413,7 @@ public final class HubReceiverService extends Service {
         stopped = true;
         instance = null;
         currentRequest = null;
+        if (review != null) review.cancel();
         if (control != null) control.cancel();
         worker.shutdownNow();
         Listener target = listener;

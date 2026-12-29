@@ -106,6 +106,8 @@ typedef enum _ENetPacketFlag
    /** packet will be fragmented using unreliable (instead of reliable) sends
      * if it exceeds the MTU */
    ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT = (1 << 3),
+   /** skip local throttle drops without requesting retransmission */
+   ENET_PACKET_FLAG_NO_THROTTLE = (1 << 4),
 
    /** whether the packet has been sent from all queues it has been entered into */
    ENET_PACKET_FLAG_SENT = (1<<8)
@@ -132,6 +134,8 @@ typedef void (ENET_CALLBACK * ENetPacketFreeCallback) (struct _ENetPacket *);
  *
  *    ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT - packet will be fragmented using unreliable
  *    (instead of reliable) sends if it exceeds the MTU
+ *
+ *    ENET_PACKET_FLAG_NO_THROTTLE - exempt an unreliable packet from local throttle drops
  *
  *    ENET_PACKET_FLAG_SENT - whether the packet has been sent from all queues it has been entered into
    @sa ENetPacketFlag
@@ -256,6 +260,24 @@ typedef enum _ENetPeerFlag
    ENET_PEER_FLAG_CONTINUE_SENDING = (1 << 1)
 } ENetPeerFlag;
 
+typedef enum _ENetDisconnectSource
+{
+   ENET_DISCONNECT_UNKNOWN = 0,
+   ENET_DISCONNECT_ACK_TIMEOUT,
+   ENET_DISCONNECT_PEER_ACK_REQUIRED,
+   ENET_DISCONNECT_PEER_NO_ACK
+} ENetDisconnectSource;
+
+/** Local diagnostics only. The wire format and disconnect data are unchanged. */
+typedef struct _ENetDisconnectInfo
+{
+   ENetDisconnectSource source;
+   int                  ackAgeMs; /**< -1 if no acknowledgement was observed */
+   enet_uint32          waitMs;
+   enet_uint32          sendAttempts;
+   enet_uint32          packetThrottle;
+} ENetDisconnectInfo;
+
 /**
  * An ENet peer which data packets may be sent or received from.
  *
@@ -324,6 +346,7 @@ typedef struct _ENetPeer
    enet_uint32   unsequencedWindow [ENET_PEER_UNSEQUENCED_WINDOW_SIZE / 32];
    enet_uint32   eventData;
    size_t        totalWaitingData;
+   ENetDisconnectInfo disconnectInfo;
 } ENetPeer;
 
 /** An ENet packet compressor for compressing UDP packets before socket sends or receives.
@@ -445,6 +468,7 @@ typedef struct _ENetEvent
    enet_uint8           channelID; /**< channel on the peer that generated the event, if appropriate */
    enet_uint32          data;      /**< data associated with the event, if appropriate */
    ENetPacket *         packet;    /**< packet associated with the event, if appropriate */
+   ENetDisconnectInfo   disconnectInfo; /**< valid for disconnect events only */
 } ENetEvent;
 
 /** @defgroup global ENet global functions

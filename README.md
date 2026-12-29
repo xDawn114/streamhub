@@ -1,136 +1,77 @@
 # InPalm
 
-> **Control stays in your palm.**
+**让电脑随身而行。**
 
-把 Android 平板或手机变成 Windows 电脑的**低延迟远程控制器**与**无线扩展副屏**，在同一套界面里完成设备配对、桌面操控、无线副屏扩展与双向文件传输。
+我做 InPalm，是想让手边的 Android 手机和平板都能派上用场：出门用手机接着操作 Windows 桌面，在书桌前把平板当第二块屏幕，偶尔只想传张照片，也不用先打开远程桌面。
 
-InPalm turns your Android tablet or phone into a low-latency Windows remote desktop and wireless extended display, with unified file transfer and manual clipboard sync.
+InPalm connects Android phones and tablets to a Windows PC for remote desktop, a wireless second screen, and two-way file and photo transfer.
 
-[核心功能](#核心功能) · [界面预览](#界面预览) · [快速上手](#快速上手) · [工程结构](#工程结构) · [从源码构建](#从源码构建) · [后续优化与限制](#后续优化与限制) · [安全与许可](#安全与许可)
+> **0.8.50 / 192 试用版**（`internal`） · [下载 Windows 和 Android 安装包、核对 SHA-256](https://github.com/xDawn114/streamhub/releases/tag/v0.8.50-bin.192)
+>
+> 两端都请手动覆盖安装，无需先卸载。Windows 安装包未签名，请核对来源和 SHA-256；来源不明或哈希不符就停止安装。不要为此关闭系统安全防护。
 
----
-
-## 核心功能
-
-- **远程控制与无线副屏双模式**：一键操控 Windows 主桌面，或将 Android 平板/手机直接作为 Windows 无线扩展副屏；支持在控流期间动态切换分辨率、刷新率、横竖屏方向，以及最高 `400%` 的局部画面放大与触控隔离微调。
-- **为触控与键鼠重构的控制面板**：远控界面内置右侧悬浮磨砂控制面板，高频快捷键（`Alt+Tab`、`Win+Tab`、复制粘贴、任务管理器）一键触发；支持桌面兼容触控、原生多点触控与触控板鼠标模式；次级设置采用面板内联手风琴展开或 `‹ 返回` 子页呈现，并可查看全链路毫秒级首帧连接诊断。
-- **双向跨端文件直连**：电脑端按设备粒度与目录授予读写或删除权限，控制端可直接浏览电脑磁盘目录、断点拉取或上传文件，传输记录清理不误删源文件。
-- **把隐私与隔离当成默认底线**：首次绑定采用 `局域网 / USB IP + 6 位动态短码`（3 分钟有效）与双端校验码核对；支持开启 **远控隐私保护**（远控期间自动遮蔽主机物理显示器、`Ctrl+Alt+F12` 紧急恢复）、**退出自动锁屏** 以及独立 Windows 服务 ACL 隔离，并支持手动同步双端文本 / HTML / PNG 剪贴板（单次上限 `1 MiB`）。
-- **双端统一极光磨砂视觉**：Windows（WPF）与 Android 采用一致的深色/浅色极光渲染与玻璃磨砂设计语言，平板横屏采用居中悬浮胶囊侧栏，竖屏自适应底部悬浮胶囊栏，桌面端支持鼠标随动流光与自定义极光调色。
-
----
-
-## 界面预览
-
-### 1. 远控实时桌面与悬浮控制面板
-
-在桌面远控画面中，右侧悬浮毛玻璃面板提供高频快捷键、输入模式与画面控制；点击细分项可直接在面板内部展开或进入子页切换 `1280 × 800`、`1920 × 1200`、`2560 × 1600 @ 90 FPS` 分辨率，并可排查首帧链路各阶段耗时。
-
-<p align="center">
-  <img src="docs/images/tablet-stream-panel.png" alt="Android 平板远控实时桌面与悬浮磨砂控制面板" width="88%">
-</p>
-
-<table align="center">
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/tablet-stream-resolution.png" alt="远控面板内联分辨率与帧率切换子页" width="100%">
-      <br>
-      <sub><b>面板内联 · 实时分辨率与帧率切换</b></sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/tablet-stream-diagnostics.png" alt="远控面板内联全链路首帧诊断子页" width="100%">
-      <br>
-      <sub><b>面板内联 · 全链路毫秒级首帧耗时诊断</b></sub>
-    </td>
-  </tr>
-</table>
-
-### 2. Android 平板双主题与横竖屏自适应
-
-横屏时导航收拢在左侧居中悬浮胶囊栏，竖屏或单手握持时切换为底部居中悬浮导航栏；浅色与深色极光主题保持双端一致。
-
-<table align="center">
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/tablet-home-dark.png" alt="Android 平板横屏深色极光主界面" width="100%">
-      <br>
-      <sub><b>横屏 · 深色极光与居中悬浮胶囊栏</b></sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/tablet-home-light.png" alt="Android 平板横屏浅色极光主界面" width="100%">
-      <br>
-      <sub><b>横屏 · 浅色极光与远程控制 / 用作副屏入口</b></sub>
-    </td>
-  </tr>
-</table>
-
-<p align="center">
-  <img src="docs/images/tablet-home-portrait.png" alt="Android 平板竖屏底部悬浮导航栏" width="360">
-  <br>
-  <sub><b>竖屏自适应 · 底部居中悬浮导航栏</b></sub>
-</p>
-
-### 3. Windows 桌面控制台与极光定制
-
-桌面端（WPF）管理本机服务状态、已绑定设备授权与外接副屏邀请，并提供实时极光取色板与闪烁/流动参数微调。
-
-<table align="center">
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/desktop-home-dark.jpg" alt="Windows 桌面端全部设备管理与鼠标随动流光" width="100%">
-      <br>
-      <sub><b>桌面端 · 设备状态集中管控与鼠标随动流光</b></sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/desktop-aurora-tuning.jpg" alt="Windows 桌面端极光玻璃美化实时调色与参数调节" width="100%">
-      <br>
-      <sub><b>桌面端 · 实时极光取色与浓淡/流动呼吸调节</b></sub>
-    </td>
-  </tr>
-</table>
-
-### 4. 双向文件共享与短码配对
-
-<table align="center">
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/desktop-files-dark.jpg" alt="Windows 桌面端跨端文件目录授权与发送队列" width="100%">
-      <br>
-      <sub><b>Windows 端 · 设备读写授权与文件发送</b></sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/tablet-files-dark.png" alt="Android 端直连浏览 Windows 电脑磁盘目录" width="100%">
-      <br>
-      <sub><b>Android 端 · 直连浏览电脑目录与传输任务</b></sub>
-    </td>
-  </tr>
-</table>
-
-<p align="center">
-  <img src="docs/images/tablet-pairing-shortcode.png" alt="Android 端使用电脑 IPv4 与六位短码进行绑定" width="76%">
-  <br>
-  <sub><b>六位短码快速绑定 · 支持局域网 / USB 与异地连接入口</b></sub>
-</p>
-
----
+[快速上手](#快速上手) · [远程桌面怎么操作](#远程桌面怎么操作) · [连接与限制](#连接与限制) · [外观](#外观) · [从源码构建](#从源码构建) · [隐私说明](PRIVACY.md) · [安全与许可](#安全与许可)
 
 ## 快速上手
 
-1. **绑定设备**：在电脑端点击「`+ 绑定设备`」，在平板或手机端点击「`+ 添加电脑`」，填入对应网络的电脑 IPv4 地址与 **6 位短码**（3 分钟内有效），核对两端校验码后确认授权。
-2. **开始控制或扩展副屏**：在移动端首页设备卡片直接选择「`远程控制`」或「`用作副屏`」；也可在桌面端主动邀请已授权设备接入副屏。
-3. **跨端文件与网络扩展**：在电脑端设备权限中指定允许访问的目录并开启读取/写入权限，即可在移动端「`文件`」页直接存取；异地使用时需在两端选择同一组网通道并完成节点配置后验证连接。
+在 Windows 10/11 电脑上安装电脑端，在 Android 手机或平板上安装 APK。第一次先让两台设备接入同一个能互访的局域网，也可以用 USB 网络共享。两种方式都不用注册账号。
 
-更多日常操作、实体键盘系统键（辅助功能接管）、防休眠与隐私屏快捷键细节，见 [连接使用手册](docs/连接使用手册.md)。
+1. 电脑点「+ 绑定设备」，保持窗口打开。
+2. 手机或平板点「添加电脑」→「查找附近电脑」，选中自己的电脑，输入电脑显示的 **6 位短码**（3 分钟有效）。找不到时，点「手动方式」填写电脑的 IPv4 地址。
+3. 点「核对校验码」。两边显示的校验码一致、设备也对得上，才在电脑点「允许绑定」。不一致就拒绝，重新生成短码。
+
+绑定后，从手机或平板的设备卡上选一项：
+
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 操作电脑当前的桌面 | 点「远程桌面」。要输入文字，打开悬浮菜单 →「操控」→「中文输入」或「完整键盘」。 |
+| 把平板当无线副屏 | 点「用作副屏」→「无线网络」。Windows 会尝试扩展桌面，连上后把窗口拖到副屏。也可以选「USB 网络共享」。 |
+| 传文件或照片 | 点「文件与传图」。首次使用，在电脑「文件与传图」→「设备权限」点「选择接收目录并开启」，核对设备名称和权限。 |
+
+**电脑发给手机**：在电脑「文件与传图」选择接收设备，一次拖入一个本地文件或图片，确认后发送。手机点「接收文件」，首次下载按提示选择保存文件夹。
+
+**手机发给电脑**：在电脑为这台设备开启「允许上传文件」，再在手机的文件页点「发送文件」，选择照片或文件。单个文件上限为 2 GiB。
+
+**手机浏览电脑文件**：在电脑开启「允许浏览与下载」，只添加需要共享的目录。获准访问文件的设备共用这份目录列表，「允许移到回收站」按设备单独设置。只想收照片时，不必开启浏览。
+
+## 远程桌面怎么操作
+
+- **操控**：用「屏幕触控」时，单指上下滑动滚动列表，按住再移动才是拖拽，长按后松开是右击。「手势触控」用双指缩放，单指移动放大后的画面，双指上下滑动滚动列表。「触控板」用单指移动指针，也可以打开悬浮鼠标。
+- **快捷**：常用组合键在这里。想改常用按键，到 Android「设置」→「快捷栏」→「编辑快捷栏」。
+- **协同与画面**：点「发图片」或「上传文件」加入后台传输队列。要反过来取文件，先在电脑前台的文件资源管理器中选中已共享目录里的普通文件（一次最多 64 个），再点「保存到本机」。在「最近传输」看进度。
+
+想把文件放进电脑上的聊天草稿，先点好输入框再选文件。能否填入路径或附件取决于应用、焦点和授权；没填上时，从「最近传输」定位文件，再手动添加。**发送前请核对收件人和内容。** 有些网页在添加附件时就会上传文件，只想传到电脑时请用「文件与传图」。
+
+## 连接与限制
+
+- **添加电脑时只有地址输入框**：先核对两端版本。191 及更早的 Android 版需要填电脑地址；192 的「添加电脑」可查找附近电脑，在「手动方式」下可点「返回附近发现」。
+- **退出与重开**：关闭电脑窗口会收起到托盘。「退出界面」保留后台服务；「完全退出」会中断当前连接和传输，并停止 InPalm 后台、串流和内置组网，不改变服务启动类型。再次打开时确认启动，或右键托盘选择「启动后台服务」。
+- **找不到电脑**：手动填地址能跳过发现步骤，但两台设备仍要能互访。访客网络隔离时，可以换到同一可信网络，或打开 USB 网络共享；只插数据线不够。
+- **异地连接**：先在本地完成绑定。Windows「设置」→「网络」和 Android「设置」→「账号与连接」选同一通道，按提示完成登录和 VPN 授权。可以用 Tailscale，已有兼容的 Headscale 服务也可以填自己的服务地址。项目不提供托管组网或中继。出门前换个网络试连一次，确认能看到桌面。
+- **无线副屏**：依赖电脑端虚拟显示驱动。想从电脑发起，在 Android「设置」→「副屏」开启「接收电脑副屏请求」，再在电脑点「连接副屏」。可选分辨率和刷新率受驱动和设备能力限制。
+- **本机屏幕**：开启「InPalm 隐私保护」后，远程桌面出画时才会尝试遮挡电脑画面，不遮挡 Windows 锁屏。可在电脑按 `Ctrl+Alt+F12` 恢复。离开电脑前，请实际确认屏幕状态。
+- **更新**：Windows 暂未配置可信发布者，不能在应用内下载安装包。Android 会核对更新包的版本、哈希和应用签名，安装仍需系统确认。详见[签名说明](CODE_SIGNING.md)和[隐私说明](PRIVACY.md)。
+- 本轮只面向 Windows 电脑和 Android 设备。仓库内保留的 Windows 间远程协助代码不属于本次交付功能。
+
+## 外观
+
+浅色用白色卡片、蓝色主按钮和淡蓝选中态，深色用炭灰底。主题可跟随系统；「设置」→「外观」里可以选「纯净」「柔和」或「动态」，极光参数收在「高级外观（可选）」里。Android 横屏时可把悬浮磨砂 Dock 放在左侧、右侧或底部，窄窗口会改用底部布局。
+
+**192 离线渲染** · 两张图均由界面测试使用合成数据生成。
+
+| Windows · 文件与传图（深色） | Android · 平板外观设置（浅色） |
+| --- | --- |
+| ![192 离线渲染：Windows 首次开启文件传输](docs/images/rc192-windows.png) | ![192 离线渲染：Android 横屏 Dock 位置和背景质感设置](docs/images/rc192-android.png) |
 
 ---
 
 ## 工程结构
 
-维护仓的 `dev_feature/streamhub` 是完整产品源码根目录。Windows UI 与 Android 资源已归并，构建和源码导出不再从 `dev_ui` 或旧候选包叠加文件。旧审阅记录中的路径仅用于追溯。
+Windows 和 Android 共用 [version.properties](client/artemis-src/version.properties)。下面的路径均相对于产品源码根目录。
 
 | 目录 | 职责说明 |
 | --- | --- |
-| `host/` | Windows WPF 桌面控制界面、极光光学渲染、托盘与设备交互入口，参见 [host 说明](host/README.md) |
+| `host/` | Windows WPF 桌面界面、设备授权、文件与传图、托盘，参见 [host 说明](host/README.md) |
 | `service/` | Windows 后台守护服务（`StreamHubHost`）、引擎生命周期、副屏调度、隐私屏管控与 IPC 会话清理 |
 | `installer/` | Windows 安装与卸载器，处理系统服务注册、权限配置与升级回滚边界 |
 | `common/` | Windows 主程序与系统服务共用的数据契约、策略校验与版本定义 |
@@ -157,7 +98,7 @@ dotnet build installer/StreamHub.Installer.csproj -c Release -p:PayloadMode=Unin
 
 ### Android
 
-需要 **JDK 21**、**Android SDK 36**、**NDK 27.0.12077973** 与仓库内自带 Gradle Wrapper：
+需要 **JDK 21**、**Android SDK 36**、**NDK 27.0.12077973** 与仓库自带的 Gradle Wrapper：
 
 ```powershell
 cd client/artemis-src
@@ -168,22 +109,10 @@ cd client/artemis-src
 
 ---
 
-## 后续优化与限制
-
-当前源码基线为内部候选版本 **`0.8.48 / 190`**（Android 构建版本信息位于 `client/artemis-src/version.properties`），以下平台限制与待办事项持续推进中：
-
-- **平台与网络覆盖**：现阶段仅维护 **Windows 10/11（被控端）** 与 **Android（控制端）**，暂无 iOS、macOS、Linux 或 Web 端版本；跨网直连及中继传输速率受限于自建通道及两端实际网络状况，局域网自动广播在开启 Wi-Fi AP 隔离时需手动填 IP 绑定。
-- **后续评估**：国内异地连接内核替代方案、Headscale 自建部署和商业订阅方案不在本轮交付范围内。
-- **Windows 代码签名与在线更新**：Windows 安装包目前尚未配备可信 Authenticode 代码签名（SignPath 接入材料已随仓库准备，详见 [CODE_SIGNING.md](CODE_SIGNING.md)），应用内自动更新与下载校验流程在签名就绪前保持关闭。
-- **远程协助入口收口**：`远程协助` 相关底层源码仍在仓内保留，但正式用户界面入口与构建检验保持隐藏与隔离，暂不作为对外交付特性。
-- **持续优化方向**：进一步压缩端到端冷连接首帧等待时间（验收口径见 [首帧验收规则](docs/首帧验收规则.md)），完善外接显示器热插拔及 Windows 多账户切换下的隐私屏接管体验，适配更多 Android 设备的外接键盘系统组合键行为。
-
----
-
 ## 安全与许可
 
 - **持续检查**：仓库配置了 [Source checks](.github/workflows/source-checks.yml)（C# 编译与策略隔离验证）及 [Product CodeQL](.github/workflows/codeql.yml)（Windows C# 与 Android Java 静态分析）；完整扫描范围与未覆盖的原生二进制边界见 [源码托管与安全检查](docs/源码托管与安全检查.md)。
 - **漏洞披露与反馈**：如发现潜在安全漏洞，请勿在公开 Issue 中披露可利用细节，请通过 [GitHub 私密漏洞举报](https://github.com/xDawn114/streamhub/security/advisories/new) 或 [SECURITY.md](SECURITY.md) 中列明的维护者邮箱联系；常规功能反馈与兼容问题欢迎提交 [Issue](https://github.com/xDawn114/streamhub/issues)（请附系统版本、连接方式、复现步骤并先去除个人隐私数据）。
 - **来源与开源许可**：本项目在自有工程外整合了 `Sunshine`、`Artemis / Moonlight Android`、`Moonlight Qt`、`Tailscale` 与虚拟显示驱动。自有代码及修改部分由 Dawn（[@xDawn114](https://github.com/xDawn114)）以 **GPL-3.0-or-later** 许可协议开源，全文见 [LICENSE](LICENSE)；第三方组件著作权归原作者所有，详情见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [PRIVACY.md](PRIVACY.md)。
 
-> 公开源码通过独立导出工具过滤父仓库历史、设备运行时状态与测试报告后生成，导出机制见 [Export-ProductSource.ps1](scripts/Export-ProductSource.ps1) 与 [第三方依赖与构建追溯](docs/第三方依赖与构建追溯.md)。
+公开源码从产品目录单独导出。[导出脚本](scripts/Export-ProductSource.ps1)会包含 `docs` 下的图片，即使本文没有引用。发布前请逐张检查导出目录，排除含设备名、个人路径或会话标识的截图。构建来源见[第三方依赖与构建追溯](docs/第三方依赖与构建追溯.md)。

@@ -139,6 +139,30 @@ internal static class Program
                     "expired certificate shows the same Chinese clock hint");
                 loginFailureMessage = null;
 
+                // Simulate the waiting state without launching a browser or invoking the clipboard.
+                const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+                var timer = (DispatcherTimer)typeof(MainWindow).GetField("_networkLoginTimer", members)!.GetValue(window)!;
+                var deadline = typeof(MainWindow).GetField("_awaitingBrowserUntil", members)!;
+                void Poll() => Finish((Task)typeof(MainWindow).GetMethod("RefreshNetworkCardAsync", members)!.Invoke(window,null)!);
+                const string link = "https://login.tailscale.com/example";
+                network = new() { Available = true, State = "NeedsLogin", BrowseUrl = link };
+                deadline.SetValue(window, DateTimeOffset.UtcNow.AddMinutes(1));
+                timer.Start(); Poll(); Pump();
+                Check(N<Button>("CopyLoginButton").IsVisible && N<Button>("NetworkCancelButton").IsVisible &&
+                    N<TextBox>("LoginUrlBox").Text == link && N<Button>("NetworkLoginButton").Content.ToString()!.Contains("等待浏览器授权"),
+                    "browser wait exposes copy and cancel alongside the actual authorization step");
+                network = new() { Available = true, State = "NeedsLogin" }; Poll();
+                Check(N<TextBox>("LoginUrlBox").Text == link, "polls without a new link retain the validated link while waiting");
+                N<Button>("NetworkCancelButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                network = new() { Available = true, State = "NeedsLogin", BrowseUrl = link }; Poll();
+                Check(!timer.IsEnabled && !N<Button>("CopyLoginButton").IsVisible && N<TextBox>("LoginUrlBox").Text == "" &&
+                    N<Button>("NetworkLoginButton").IsEnabled && N<TextBlock>("NetworkLoginProgressText").Text.Contains("取消等待"),
+                    "cancel clears the link even on the next poll and allows a retry");
+                deadline.SetValue(window, DateTimeOffset.UtcNow.AddSeconds(-1));
+                timer.Start(); Poll();
+                Check(!timer.IsEnabled && !N<Button>("CopyLoginButton").IsVisible && N<Button>("NetworkLoginButton").IsEnabled &&
+                    N<TextBlock>("NetworkLoginProgressText").Text.Contains("超时"), "expired browser wait offers retry without a stale link");
+
                 foreach (Exception failure in new Exception[] { new TimeoutException("local-tailscaled.sock:80"), new TaskCanceledException("local-tailscaled.sock:80"), new HttpRequestException("local-tailscaled.sock:80") })
                 {
                     using var http = new HttpClient(new FailingApi(failure)) { BaseAddress = new Uri("http://memory/localapi/v0/") };

@@ -5,6 +5,13 @@ import static org.junit.Assert.*;
 import java.util.List;
 
 public class HubStreamResolutionTest {
+    @Test public void remoteKeepsDesktopAspectAcrossManualSteps() {
+        List<int[]> sizes = HubStreamResolution.choices(2258, 1360);
+        assertEquals(3, sizes.size());
+        assertArrayEquals(new int[]{1280, 770}, sizes.get(0));
+        assertArrayEquals(new int[]{1920, 1156}, sizes.get(1));
+        assertArrayEquals(new int[]{2258, 1360}, sizes.get(2));
+    }
     @Test public void keepsPortraitAspectAndEvenDimensions() {
         List<int[]> values=HubStreamResolution.choices(2064,3096);
         for(int[] size:values) {

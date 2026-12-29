@@ -57,9 +57,9 @@ internal static class Program
                     "Content-only page host has pane semantics instead of phantom tabs");
                 var categoryPeer = peers.Single(p => p.GetAutomationId() == "SettingsCategories");
                 var tabs = categoryPeer.GetChildren()!.Where(p => p.GetAutomationControlType() == AutomationControlType.TabItem).ToArray();
-                Check(tabs.Length == 7 && tabs.All(p => p.IsControlElement() && !string.IsNullOrWhiteSpace(p.GetName())),
-                    "All seven settings tabs expose accessible names and control elements");
-                string[] expectedIds = ["PreventSleepChoice", "ThemeChoice", "PrivacyModeCheck", "", "PublicLanAccessCheck", "OrientationBox", "CheckUpdateButton"];
+                Check(tabs.Length == 6 && tabs.All(p => p.IsControlElement() && !string.IsNullOrWhiteSpace(p.GetName())),
+                    "All six settings tabs expose accessible names and control elements");
+                string[] expectedIds = ["PreventSleepChoice", "ThemeChoice", "PrivacyModeCheck", "PublicLanAccessCheck", "OrientationBox", "CheckUpdateButton"];
                 for (int i = 0; i < tabs.Length; i++)
                 {
                     var selection = (ISelectionItemProvider)tabs[i].GetPattern(PatternInterface.SelectionItem)!;
@@ -81,15 +81,29 @@ internal static class Program
                     else
                     {
                         bool Has(string id) => Walk(windowPeer).Any(p => p.GetAutomationId() == id && p.IsControlElement() && !p.IsOffscreen());
-                        string[] basics = ["ThemeChoice", "ReduceMotionCheck", "OpticsEnabled", "OpticsFlow", "OpticsFrost", "OpticsReveal", "OpticsTune"];
+                        string[] basics = ["ThemeChoice", "TextureChoice"];
                         string[] tuning = ["OpticsPalette", "OpticsPrimary", "OpticsSecondary", "OpticsHighlight", "OpticsShimmer", "OpticsLocation", "OpticsPreview", "OpticsIntensity", "OpticsStrength", "OpticsSpeed"];
-                        Check(basics.All(Has), "Appearance exposes all daily controls through the window automation tree");
+                        string[] advanced = ["ReduceMotionCheck", "OpticsEnabled", "OpticsFlow", "OpticsFrost", "OpticsReveal", "OpticsTune"];
+                        Check(basics.All(Has), "Appearance exposes only theme and background texture on its first layer");
+                        Check(!advanced.Any(Has) && !tuning.Any(Has), "Optional advanced appearance starts collapsed and hides all tuning controls");
+                        var group = selectedPeers.Single(p => p.GetAutomationId() == "AppearanceAdvanced");
+                        var expander = (IExpandCollapseProvider)group.GetPattern(PatternInterface.ExpandCollapse)!;
+                        Check(group.GetName() == "高级外观（可选）" && expander.ExpandCollapseState == ExpandCollapseState.Collapsed,
+                            "Optional appearance exposes its name and collapsed state");
+                        expander.Expand(); window.UpdateLayout(); Pump();
+                        Check(Has("ReduceMotionCheck") && Has("OpticsEnabled") && !Has("OpticsFlow"),
+                            "Pure mode offers reduced motion without showing inactive effects");
+                        var enable = (IToggleProvider)Walk(windowPeer).Single(p => p.GetAutomationId() == "OpticsEnabled").GetPattern(PatternInterface.Toggle)!;
+                        enable.Toggle(); window.UpdateLayout(); Pump();
+                        Check(advanced.All(Has), $"Opening advanced appearance exposes all existing controls; missing: {string.Join(", ", advanced.Where(id => !Has(id)))}");
                         Check(!tuning.Any(Has), "Default collapsed tuning does not expose hidden controls");
-                        var toggle = (IToggleProvider)selectedPeers.Single(p => p.GetAutomationId() == "OpticsTune").GetPattern(PatternInterface.Toggle)!;
+                        var toggle = (IToggleProvider)Walk(windowPeer).Single(p => p.GetAutomationId() == "OpticsTune").GetPattern(PatternInterface.Toggle)!;
                         toggle.Toggle(); window.UpdateLayout(); Pump();
                         Check(tuning.All(Has), $"Opening tuning exposes all of its controls; missing: {string.Join(", ", tuning.Where(id => !Has(id)))}");
                         toggle.Toggle(); window.UpdateLayout(); Pump();
                         Check(!tuning.Any(Has), "Closing tuning removes its controls from the automation tree again");
+                        expander.Collapse(); window.UpdateLayout(); Pump(360);
+                        Check(!advanced.Any(Has) && !tuning.Any(Has), "Closing advanced appearance hides its controls from the automation tree");
                     }
                     snapshots.Add(new { category = tabs[i].GetName(), controls = selectedPeers.Select(p =>
                         new { id = p.GetAutomationId(), name = p.GetName(), type = p.GetAutomationControlType().ToString() }).ToArray() });
@@ -127,10 +141,10 @@ internal static class Program
             foreach (var descendant in Walk(child)) yield return descendant;
     }
 
-    static void Pump()
+    static void Pump(int milliseconds = 40)
     {
         var frame = new DispatcherFrame();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
         timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
         timer.Start(); Dispatcher.PushFrame(frame);
     }

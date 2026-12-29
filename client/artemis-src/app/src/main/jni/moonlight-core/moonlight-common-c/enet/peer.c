@@ -427,6 +427,7 @@ enet_peer_reset (ENetPeer * peer)
     peer -> incomingUnsequencedGroup = 0;
     peer -> outgoingUnsequencedGroup = 0;
     peer -> eventData = 0;
+    memset (& peer -> disconnectInfo, 0, sizeof (peer -> disconnectInfo));
     peer -> totalWaitingData = 0;
     peer -> flags = 0;
 

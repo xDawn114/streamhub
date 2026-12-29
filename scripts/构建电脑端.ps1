@@ -1,8 +1,7 @@
 #Requires -Version 7.0
-# 公开副本需替换为自己的构建根。
 param(
-    [string]$ReleaseRoot = '<build-root>\release\电脑端验收版',
-    [string]$BuildRoot = '<build-root>\pc-package',
+    [string]$ReleaseRoot = 'C:\StreamHubDev\release\电脑端验收版',
+    [string]$BuildRoot = 'C:\StreamHubBuild\pc-package',
     [string]$SunshineSource = 'C:\Program Files\Sunshine',
     [string]$NetworkSource = 'C:\Program Files\Tailscale',
     [string]$DisplaySource = 'C:\VirtualDisplayDriver',
@@ -116,7 +115,7 @@ if ($SignedOwnedArtifactsRoot) {
     Copy-Required (Join-Path $SignedOwnedArtifactsRoot 'InPalm.exe') (Join-Path $stage 'InPalm.exe')
     Copy-Required (Join-Path $SignedOwnedArtifactsRoot 'InPalm.Service.exe') (Join-Path $stage 'service/InPalm.Service.exe')
     Copy-Required (Join-Path $SignedOwnedArtifactsRoot 'InPalm.Uninstall.exe') (Join-Path $uninstaller 'InPalm.Setup.exe')
-    & dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$uninstaller\InPalm.Setup.exe" none
+    & dotnet run --project "$sourceRoot\scripts\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$uninstaller\InPalm.Setup.exe" none
     if ($LASTEXITCODE -ne 0) { throw '已签卸载器静态资源校验失败。' }
 } elseif (-not $SkipPublish) {
     Publish-Project "$sourceRoot\host\StreamHub.Host.csproj" $stage
@@ -124,7 +123,7 @@ if ($SignedOwnedArtifactsRoot) {
     $uninstallerObj = Join-Path $packageWork 'obj-uninstaller\'
     $uninstallerBin = Join-Path $packageWork 'bin-uninstaller\'
     Publish-Project "$sourceRoot\installer\StreamHub.Installer.csproj" $uninstaller @('-t:Rebuild','-p:PayloadMode=Uninstaller','-p:PayloadArchive=',"-p:BaseIntermediateOutputPath=$uninstallerObj","-p:MSBuildProjectExtensionsPath=$uninstallerObj","-p:BaseOutputPath=$uninstallerBin")
-    & dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$uninstaller\InPalm.Setup.exe" none
+    & dotnet run --project "$sourceRoot\scripts\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$uninstaller\InPalm.Setup.exe" none
     if ($LASTEXITCODE -ne 0) { throw '卸载器静态资源校验失败，停止打包。' }
     if ((Get-Item -LiteralPath "$uninstaller\InPalm.Setup.exe").Length -gt 100MB) { throw '卸载器体积异常，停止打包以避免嵌套安装包。' }
 } else {
@@ -257,12 +256,12 @@ $manifest = [ordered]@{
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$stage\组件清单.json" -Encoding utf8
 $archive = Join-Path $packageWork $(if ($PayloadCompression -eq 'Lzma2') { 'payload.7z' } else { 'payload.zip' })
 $packOptions = if ($PayloadCompression -eq 'Lzma2') { @('--lzma2', $SevenZipPath) } else { @() }
-& dotnet run --project "$PSScriptRoot\PayloadPacker\PayloadPacker.csproj" -c Release -- $stage $archive @packOptions
+& dotnet run --project "$sourceRoot\scripts\PayloadPacker\PayloadPacker.csproj" -c Release -- $stage $archive @packOptions
 if ($LASTEXITCODE -ne 0) { throw '安装载荷去重打包失败。' }
 $installerObj = Join-Path $packageWork 'obj-installer\'
 $installerBin = Join-Path $packageWork 'bin-installer\'
 Publish-Project "$sourceRoot\installer\StreamHub.Installer.csproj" $installerOutput @('-t:Rebuild','-p:PayloadMode=Installer',"-p:PayloadArchive=$archive","-p:BaseIntermediateOutputPath=$installerObj","-p:MSBuildProjectExtensionsPath=$installerObj","-p:BaseOutputPath=$installerBin")
-& dotnet run --project "$PSScriptRoot\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$installerOutput\InPalm.Setup.exe" payload
+& dotnet run --project "$sourceRoot\scripts\ResourceVerifier\ResourceVerifier.csproj" -c Release -- "$installerOutput\InPalm.Setup.exe" payload
 if ($LASTEXITCODE -ne 0) { throw '安装包静态资源校验失败。' }
 Copy-Required "$installerOutput\InPalm.Setup.exe" "$ReleaseRoot\InPalm-Windows-Setup.exe"
 Sign-Owned @("$ReleaseRoot\InPalm-Windows-Setup.exe")

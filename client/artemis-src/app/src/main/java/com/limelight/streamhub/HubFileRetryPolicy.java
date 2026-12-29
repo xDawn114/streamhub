@@ -11,6 +11,8 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
 import javax.net.ssl.SSLException;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** Retries only transient transport failures and never duplicates an unknown upload task. */
 public final class HubFileRetryPolicy {
@@ -18,7 +20,49 @@ public final class HubFileRetryPolicy {
     public static final int MAX_RETRIES = 3;
     public static final class HttpFailure extends IOException {
         public final int status;
-        public HttpFailure(int status, String message) { super(message); this.status = status; }
+        public final boolean canCopyImage, reselect, pasteUnavailable;
+        enum PasteIssue { UNKNOWN, PUBLISH, COPY, CLIPBOARD_CHANGED, EDITOR_TIMEOUT, BITMAP_UNSUPPORTED }
+        final PasteIssue pasteIssue;
+
+        // Classify only known receipts. Never keep or display arbitrary host text.
+        private static PasteIssue pasteIssue(Object message) {
+            if (!(message instanceof String)) return PasteIssue.UNKNOWN;
+            switch ((String) message) {
+                case "无法确认剪贴板写入结果，内容可能已复制。未请求粘贴，请先核对电脑剪贴板，再从接收目录手动添加附件。":
+                    return PasteIssue.PUBLISH;
+                case "未能确认复制结果，图片可能已复制到电脑剪贴板。请核对剪贴板内容和目标窗口后再手动粘贴。":
+                    return PasteIssue.COPY;
+                case "无法确认电脑剪贴板仍是本次内容，已停止粘贴。请从接收目录手动添加文件。":
+                    return PasteIssue.CLIPBOARD_CHANGED;
+                case "编辑框没有响应，请先检查附件是否出现，再手动选择文件。":
+                    return PasteIssue.EDITOR_TIMEOUT;
+                case "图片已复制，编辑框未确认支持位图。请核对图片后手动粘贴或从接收目录添加附件。":
+                    return PasteIssue.BITMAP_UNSUPPORTED;
+                default:
+                    return PasteIssue.UNKNOWN;
+            }
+        }
+
+        public HttpFailure(int status, String message) { this(status, message, null); }
+
+        public HttpFailure(int status, String message, String text) {
+            super(message);
+            this.status = status;
+            JSONObject conflict = null;
+            if ((status == 409 || status == 504) && text != null) {
+                try {
+                    conflict = new JSONObject(text);
+                } catch (JSONException ignored) {
+                    // A plain error message cannot authorize another action.
+                }
+            }
+            pasteUnavailable = conflict != null && Boolean.TRUE.equals(conflict.opt("pasteUnavailable"));
+            pasteIssue = status == 409 && pasteUnavailable && Boolean.FALSE.equals(conflict.opt("success"))
+                    ? pasteIssue(conflict.opt("message")) : PasteIssue.UNKNOWN;
+            boolean actionable = status == 409 && conflict != null && !pasteUnavailable;
+            canCopyImage = actionable && Boolean.TRUE.equals(conflict.opt("canCopyImage"));
+            reselect = actionable && Boolean.TRUE.equals(conflict.opt("reselect"));
+        }
     }
     public static final class DiscoveryFailure extends IOException {
         public DiscoveryFailure(IOException cause) { super(cause.getMessage(), cause); }

@@ -2,11 +2,11 @@
  <LinearGradientBrush x:Key="AuroraPalette" StartPoint="0.10,0.06" EndPoint="0.88,0.97">
   <GradientStop Color="#F4F6F8" Offset="0"/><GradientStop Color="#B8D9FA" Offset="0.28"/><GradientStop Color="#AFE8DE" Offset="0.56"/><GradientStop Color="#DDD4F6" Offset="0.78"/><GradientStop Color="#F4F6F8" Offset="1"/>
  </LinearGradientBrush>
- <SolidColorBrush x:Key="GlassFill" Color="#D4F7FAFF" />
- <SolidColorBrush x:Key="NoticeSurface" Color="#F7FFFFFF" />
- <SolidColorBrush x:Key="GlassHover" Color="#F9FFFFFF" />
- <SolidColorBrush x:Key="GlassSidebar" Color="#D4F6F8FC" />
- <SolidColorBrush x:Key="GlassEdge" Color="#CAD5E4" />
+ <SolidColorBrush x:Key="GlassFill" Color="#E4FFFFFF" />
+ <SolidColorBrush x:Key="NoticeSurface" Color="#FFFFFF" />
+ <SolidColorBrush x:Key="GlassHover" Color="#F9F9FBFE" />
+ <SolidColorBrush x:Key="GlassSidebar" Color="#E4F6F8FC" />
+ <SolidColorBrush x:Key="GlassEdge" Color="#D8DCE2" />
  <SolidColorBrush x:Key="ModalScrim" Color="#581E3049" />
  <SolidColorBrush x:Key="Muted" Color="#505660" />
  <SolidColorBrush x:Key="ScrollThumb" Color="#7D828B" />
@@ -25,7 +25,7 @@
  <SolidColorBrush x:Key="IconSurface" Color="#EDF3FF" />
  <SolidColorBrush x:Key="Divider" Color="#D8DCE2" />
  <SolidColorBrush x:Key="BorderSubtle" Color="#E5E7EB" />
- <SolidColorBrush x:Key="InsetSurface" Color="#E2FFFFFF" />
+ <SolidColorBrush x:Key="InsetSurface" Color="#EAFFFFFF" />
  <SolidColorBrush x:Key="FeedbackSurface" Color="#EEF1F4" />
  <SolidColorBrush x:Key="FeedbackTextBrush" Color="#42464D" />
  <SolidColorBrush x:Key="Surface" Color="#FFFFFF" />
@@ -33,6 +33,7 @@
  <SolidColorBrush x:Key="SidebarSurface" Color="#ECEEF1" />
  <SolidColorBrush x:Key="NavigationHover" Color="#E2E6EC" />
  <SolidColorBrush x:Key="NavigationSelected" Color="#EDF3FF" />
+ <SolidColorBrush x:Key="NavigationText" Color="#2865CC" />
  <SolidColorBrush x:Key="SwitchOff" Color="#727985" />
  <SolidColorBrush x:Key="ControlBorder" Color="#65758E" />
  <SolidColorBrush x:Key="ControlHover" Color="#E5EAF2" />

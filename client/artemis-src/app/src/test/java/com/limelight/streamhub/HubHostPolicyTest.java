@@ -32,7 +32,7 @@ public class HubHostPolicyTest {
         Activity activity=activity();HubStore store=new HubStore(activity);store.rememberHostPolicy(info(true));
         View view=HubLoginSettings.view(activity,false,null);
         assertEquals("host",store.hostPolicyMode());
-        assertNull(find(view,"退出远控后自动锁定电脑"));assertNull(find(view,"锁屏密码自动填入"));assertNull(find(view,"设置密码"));
+        assertNull(find(view,"退出远程桌面后自动锁定电脑"));assertNull(find(view,"锁屏密码自动填入"));assertNull(find(view,"设置密码"));
         assertTrue(activity.getSharedPreferences("streamhub_controls",0).getBoolean("lock_on_exit",false));
         assertTrue(allText(view).contains("已移至电脑端"));assertTrue(allText(view).contains("不会自动上传"));
     }
@@ -44,7 +44,7 @@ public class HubHostPolicyTest {
     @Test public void oldHostKeepsExplicitLegacyControlsAndPreferences()throws Exception {
         Activity activity=activity();new HubStore(activity).rememberHostPolicy(info(false));
         View view=HubLoginSettings.view(activity,false,null);
-        Switch control=(Switch)find(view,"退出远控后自动锁定电脑");assertNotNull(control);assertTrue(control.isChecked());
+        Switch control=(Switch)find(view,"退出远程桌面后自动锁定电脑");assertNotNull(control);assertTrue(control.isChecked());
         control.setChecked(false);assertFalse(activity.getSharedPreferences("streamhub_controls",0).getBoolean("lock_on_exit",true));
         assertNotNull(find(view,"设置密码"));
     }

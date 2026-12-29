@@ -35,7 +35,7 @@ public sealed class AuroraBackdrop : FrameworkElement
     private bool _allowed;
     private double _phase;
     private double _breath;
-    private AuroraAppearance _settings = new();
+    private AuroraAppearance _settings = AuroraAppearance.Default;
     private readonly AuroraReveal _reveal = new();
     private System.Windows.Interop.HwndSource? _powerSource;
     private nint _powerNotification;
@@ -389,9 +389,9 @@ public sealed class AuroraBackdrop : FrameworkElement
         var colors = settings.Swatches;
         bool light = basis.R > 127;
         double S(double offset, double harmonic = 1) => Math.Sin(phase * harmonic + offset);
-        double gain = settings.Intensity;
+        double gain = settings.FieldIntensity;
         Cloud(colors.Primary, gain * (light ? 0.70 : 0.96) * (0.85 + 0.15 * S(0.6)),
-            new(109 + 60 * S(0.35) + 13 * S(1.6, 2), 121 + 27 * S(1.1)),
+            new(109 + 60 * S(-0.5) + 13 * S(1.6, 2), 121 + 27 * S(1.1)),
             192 + 23 * S(0.4), 103 + 12 * S(2, 2), -16 + 14 * S(0.9));
         Cloud(colors.Secondary, gain * (light ? 0.61 : 0.88) * (0.84 + 0.16 * S(2.65)),
             new(223 + 54 * S(2.8) + 14 * S(0.2, 2), 67 + 31 * S(2.1)),

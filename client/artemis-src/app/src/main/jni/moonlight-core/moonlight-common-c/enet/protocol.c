@@ -83,6 +83,7 @@ enet_protocol_dispatch_incoming_commands (ENetHost * host, ENetEvent * event)
            event -> type = ENET_EVENT_TYPE_DISCONNECT;
            event -> peer = peer;
            event -> data = peer -> eventData;
+           event -> disconnectInfo = peer -> disconnectInfo;
 
            enet_peer_reset (peer);
 
@@ -133,6 +134,21 @@ enet_protocol_notify_connect (ENetHost * host, ENetPeer * peer, ENetEvent * even
         enet_protocol_dispatch_state (host, peer, peer -> state == ENET_PEER_STATE_CONNECTING ? ENET_PEER_STATE_CONNECTION_SUCCEEDED : ENET_PEER_STATE_CONNECTION_PENDING);
 }
 
+/* A send-side poll may queue this disconnect for dispatch by a different thread. */
+static void
+enet_protocol_record_disconnect (ENetPeer * peer, ENetDisconnectSource source, enet_uint32 waitMs, enet_uint32 attempts)
+{
+    ENetDisconnectInfo * info = & peer -> disconnectInfo;
+    if (peer -> state != ENET_PEER_STATE_CONNECTED)
+      return;
+
+    info -> source = source;
+    info -> ackAgeMs = peer -> lastReceiveTime ? (int) ENET_TIME_DIFFERENCE (peer -> host -> serviceTime, peer -> lastReceiveTime) : -1;
+    info -> waitMs = waitMs;
+    info -> sendAttempts = attempts;
+    info -> packetThrottle = peer -> packetThrottle;
+}
+
 static void
 enet_protocol_notify_disconnect (ENetHost * host, ENetPeer * peer, ENetEvent * event)
 {
@@ -147,6 +163,7 @@ enet_protocol_notify_disconnect (ENetHost * host, ENetPeer * peer, ENetEvent * e
         event -> type = ENET_EVENT_TYPE_DISCONNECT;
         event -> peer = peer;
         event -> data = 0;
+        event -> disconnectInfo = peer -> disconnectInfo;
 
         enet_peer_reset (peer);
     }
@@ -824,6 +841,8 @@ enet_protocol_handle_disconnect (ENetHost * host, ENetPeer * peer, const ENetPro
     if (peer -> state == ENET_PEER_STATE_DISCONNECTED || peer -> state == ENET_PEER_STATE_ZOMBIE || peer -> state == ENET_PEER_STATE_ACKNOWLEDGING_DISCONNECT)
       return 0;
 
+    enet_protocol_record_disconnect (peer, (command -> header.command & ENET_PROTOCOL_COMMAND_FLAG_ACKNOWLEDGE) ?
+                                     ENET_DISCONNECT_PEER_ACK_REQUIRED : ENET_DISCONNECT_PEER_NO_ACK, 0, 0);
     enet_peer_reset_queues (peer);
 
     if (peer -> state == ENET_PEER_STATE_CONNECTION_SUCCEEDED || peer -> state == ENET_PEER_STATE_DISCONNECTING || peer -> state == ENET_PEER_STATE_CONNECTING)
@@ -1368,11 +1387,15 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
            ENET_TIME_LESS (outgoingCommand -> sentTime, peer -> earliestTimeout))
          peer -> earliestTimeout = outgoingCommand -> sentTime;
 
+       enet_uint32 waitMs = ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout);
+       enet_uint32 retryShift = outgoingCommand -> sendAttempts - 1U;
+       /* From send 33 onward the power of two exceeds every 32-bit timeout limit. */
        if (peer -> earliestTimeout != 0 &&
-             (ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMaximum ||
-               ((1U << (outgoingCommand -> sendAttempts - 1)) >= peer -> timeoutLimit &&
-                 ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMinimum)))
+             (waitMs >= peer -> timeoutMaximum ||
+               (waitMs >= peer -> timeoutMinimum &&
+                 (retryShift >= 32 || (1U << retryShift) >= peer -> timeoutLimit))))
        {
+          enet_protocol_record_disconnect (peer, ENET_DISCONNECT_ACK_TIMEOUT, waitMs, outgoingCommand -> sendAttempts);
           enet_protocol_notify_disconnect (host, peer, event);
 
           return 1;
@@ -1386,6 +1409,15 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
           outgoingCommand -> roundTripTimeout = roundTripTimeout * ENET_MAX (1, outgoingCommand -> sendAttempts);
        else
           outgoingCommand -> roundTripTimeout = roundTripTimeout * peer -> timeoutLimit;
+
+       /* A LAN RTT can be just 1 ms. Keep the fast initial retries, then grow
+          the floor below one control heartbeat instead of retrying every 4 ms. */
+       if (peer -> state == ENET_PEER_STATE_CONNECTED && outgoingCommand -> sendAttempts >= 3)
+       {
+          enet_uint32 floorMs = ENET_MIN (64U, waitMs / 2);
+          outgoingCommand -> roundTripTimeout = ENET_MAX (outgoingCommand -> roundTripTimeout,
+                                                         ENET_MIN (floorMs, peer -> timeoutMaximum / 5));
+       }
 
        if (outgoingCommand -> packet != NULL)
        {
@@ -1523,7 +1555,8 @@ enet_protocol_check_outgoing_commands (ENetHost * host, ENetPeer * peer, ENetLis
        }
        else
        {
-          if (outgoingCommand -> packet != NULL && outgoingCommand -> fragmentOffset == 0)
+          if (outgoingCommand -> packet != NULL && outgoingCommand -> fragmentOffset == 0 &&
+              ! (outgoingCommand -> packet -> flags & ENET_PACKET_FLAG_NO_THROTTLE))
           {
              peer -> packetThrottleCounter += ENET_PEER_PACKET_THROTTLE_COUNTER;
              peer -> packetThrottleCounter %= ENET_PEER_PACKET_THROTTLE_SCALE;
@@ -1546,7 +1579,9 @@ enet_protocol_check_outgoing_commands (ENetHost * host, ENetPeer * peer, ENetLis
                      break;
 
                    outgoingCommand = (ENetOutgoingCommand *) currentCommand;
-                   if (outgoingCommand -> reliableSequenceNumber != reliableSequenceNumber ||
+                   /* Sequence numbers may coincide on another channel. Drop only continuation fragments. */
+                   if (outgoingCommand -> fragmentOffset == 0 ||
+                       outgoingCommand -> reliableSequenceNumber != reliableSequenceNumber ||
                        outgoingCommand -> unreliableSequenceNumber != unreliableSequenceNumber)
                      break;
 
@@ -1758,6 +1793,14 @@ enet_protocol_compute_wait_timeout(ENetHost * host, enet_uint32 timeout)
     {
         if (! ENET_TIME_LESS (currentPeer -> nextTimeout, host -> serviceTime)) {
             timeout = ENET_MIN (timeout, ENET_TIME_DIFFERENCE (currentPeer -> nextTimeout, host -> serviceTime) + 1);
+        }
+
+        /* A pending reliable command prevents ping. Its retry can become due
+           between the send pass and the clock refresh before this wait. */
+        if (! enet_list_empty (& currentPeer -> sentReliableCommands)) {
+            if (ENET_TIME_LESS (currentPeer -> nextTimeout, host -> serviceTime))
+              return 0;
+            continue;
         }
 
         if (currentPeer -> lastReceiveTime && currentPeer -> lastSendTime) {

@@ -1,16 +1,50 @@
 #Requires -Version 7.0
-# 公开副本需替换为自己的构建根。
 param(
-    [string]$AndroidBuildRoot = '<build-root>\android-unified',
-    [string]$ReleaseRoot = '<release-root>\android',
+    [string]$AndroidBuildRoot = 'D:\InPalmDev\build\android-unified',
+    [string]$ReleaseRoot = 'D:\InPalmDev\release\android',
     [string]$SdkRoot = 'C:\Android\Sdk',
     [string]$JavaHome = 'C:\Program Files\Microsoft\jdk-21.0.13.21-hotspot',
-    [string]$SigningRoot = '<build-root>\signing\android',
+    [string]$SigningRoot = 'C:\StreamHubDev\signing\android',
     [string]$SourceRoot = (Split-Path $PSScriptRoot -Parent),
     [switch]$OfflineBuildTree
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Get-AndroidPayload([string]$Apk, [string]$Usage, [string]$WorkDir) {
+    # R8 puts ':' after a partially shrunk class. Only whole-class removals count.
+    if (!(Test-Path -LiteralPath $Usage -PathType Leaf)) { return $Apk }
+    $removed = [IO.File]::ReadAllLines($Usage)
+    $tables = @()
+    foreach ($level in 1, 3, 5) {
+        if ($removed -cnotcontains "org.bouncycastle.pqc.crypto.picnic.LowmcConstantsL$level") { return $Apk }
+        $tables += "org/bouncycastle/pqc/crypto/picnic/lowmcL$level.bin.properties"
+    }
+
+    # A different consumer can still name a table directly, even after R8 removed its loader.
+    $archive = [IO.Compression.ZipFile]::OpenRead($Apk)
+    try {
+        if (!$archive.GetEntry('classes.dex')) { throw 'APK 缺少 classes.dex。' }
+        foreach ($path in $tables) {
+            if (!$archive.GetEntry($path)) { return $Apk }
+        }
+        foreach ($entry in $archive.Entries) {
+            if ($entry.FullName -notmatch '\.(dex|so)$') { continue }
+            $reader = [IO.StreamReader]::new($entry.Open(), [Text.Encoding]::ASCII, $false)
+            try { $code = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if ($code.Contains('lowmc', [StringComparison]::OrdinalIgnoreCase) -or $code.Contains('.bin.properties')) { return $Apk }
+        }
+    } finally { $archive.Dispose() }
+
+    $compact = Join-Path $WorkDir 'streamhub-compact.apk'
+    [IO.File]::Copy($Apk, $compact)
+    $archive = [IO.Compression.ZipFile]::Open($compact, [IO.Compression.ZipArchiveMode]::Update)
+    try {
+        foreach ($path in $tables) { $archive.GetEntry($path).Delete() }
+    } finally { $archive.Dispose() }
+    return $compact
+}
+
 $sourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 $androidSource = Join-Path $sourceRoot 'client\artemis-src'
 $versionFile = Join-Path $androidSource 'version.properties'
@@ -76,7 +110,9 @@ try {
     $unsigned = Join-Path $buildSource 'app\build\outputs\apk\nonRoot_game\release\app-nonRoot_game-release-unsigned.apk'
     $aligned = Join-Path $work 'streamhub-aligned.apk'
     $signed = Join-Path $work 'streamhub-signed.apk'
-    & "$tools\zipalign.exe" -P 16 -f 4 $unsigned $aligned
+    $usage = Join-Path $buildSource 'app\build\outputs\mapping\nonRoot_gameRelease\usage.txt'
+    $payload = Get-AndroidPayload $unsigned $usage $work
+    & "$tools\zipalign.exe" -P 16 -f 4 $payload $aligned
     if ($LASTEXITCODE -ne 0) { throw 'APK 对齐失败。' }
     & "$tools\zipalign.exe" -c -P 16 4 $aligned
     if ($LASTEXITCODE -ne 0) { throw 'APK 16K 页面与 ZIP 对齐校验失败。' }
@@ -117,7 +153,7 @@ InPalm安卓端基于 Artemis / Moonlight 修改，保留 GNU GPL v3 许可与�
 发布包名：com.streamhub.client；不会覆盖 com.limelight、com.limelight.noir 或调试包。
 源码归档对应本次构建快照；构建需要 Windows、PowerShell 7、JDK 21、Android SDK 36、
 NDK 27.0.12077973、Gradle 8.13（项目 wrapper）、AGP 8.12。
-签名密钥不在源码或APK旁分发；在电脑 <build-root>\signing\android 保留。
+签名密钥不在源码或APK旁分发；在电脑 C:\StreamHubDev\signing\android 保留。
 以后更新必须沿用同一密钥、包名并增加 versionCode；不能通过重新生成密钥升级。
 原始项目：https://github.com/ClassicOldSong/moonlight-android
 底层串流库：https://github.com/moonlight-stream/moonlight-common-c

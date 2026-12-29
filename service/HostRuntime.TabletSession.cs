@@ -1,12 +1,45 @@
 using System.Diagnostics;
-using System.Net.Http;
 using System.Text.RegularExpressions;
+using StreamHub.Host.Display;
 using StreamHub.Host.Runtime;
 
 namespace StreamHub.Service;
 
 internal sealed partial class HostRuntime
 {
+    // Keep topology changes and new sessions behind the display helper. Queries and
+    // remote release still take the gate, but cannot wait out a 25s display timeout.
+    private async Task EnterRuntimeAsync(CancellationToken token)
+    {
+        while (true)
+        {
+            await _gate.WaitAsync(token);
+            if (_displayWait is not { } pending) return;
+            _gate.Release();
+            await pending.Task.WaitAsync(token);
+        }
+    }
+
+    private async Task WaitForDisplayAsync(Task operation)
+    {
+        if (operation.IsCompleted) { await operation; return; }
+        var pending = _displayWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _gate.Release();
+        try { await operation; }
+        finally
+        {
+            await _gate.WaitAsync(CancellationToken.None);
+            _displayWait = null;
+            pending.SetResult();
+        }
+    }
+
+    private void ClearTabletDisplay()
+    {
+        _tabletDisplay = null;
+        _tabletRequestedMode = null;
+    }
+
     private async Task<TabletPreparationResult> PrepareTabletSessionAsync(RuntimeRequest request, CancellationToken cancellationToken)
     {
         if (request.LeaseId is null || !Regex.IsMatch(request.LeaseId, "^[A-Za-z0-9_-]{8,128}$"))
@@ -27,20 +60,31 @@ internal sealed partial class HostRuntime
             await StopEngineAsync(_tablet, cancellationToken);
             AddTiming(timings, "stop-engine", watch.ElapsedMilliseconds);
         }
+        void RejectReleasedLease()
+        {
+            if (_releasedTabletLeases.ContainsKey((request.ClientId, request.LeaseId)))
+                throw new InvalidOperationException("本次副屏连接已取消，请重新发起连接。");
+        }
         PruneReleasedTabletLeases();
-        if (_releasedTabletLeases.ContainsKey((request.ClientId, request.LeaseId)))
-            throw new InvalidOperationException("本次副屏连接已取消，请重新发起连接。");
+        RejectReleasedLease();
 
         var now = DateTimeOffset.UtcNow;
         if (_tablet.Desired && TabletLeaseExpired(now))
+        {
             await EndTabletSessionAsync("上次副屏连接已超时。", cancellationToken);
+            // This prepare may itself be a late rotation of the lease just retired.
+            RejectReleasedLease();
+        }
+        if (_retiringDisplayHelper is not null)
+            throw new InvalidOperationException("上次副屏显示操作仍在退出，正在等待回收桌面。");
         var current = await GetEngineStatusAsync(_tablet, cancellationToken);
+        if (current.TabletDisplayCloned) throw new TabletDisplayClonedException();
         var warmReconnect = TabletWarmActive(DateTimeOffset.UtcNow) && _displayCleanupDone &&
             current.Healthy && !current.BackendBusy;
         if (_tabletWarmExpiresAt != default && !warmReconnect)
         {
             await StopTabletEngineWithTimingAsync();
-            _tabletMode = _tabletRequestedMode = null;
+            ClearTabletDisplay();
             current = await GetEngineStatusAsync(_tablet, cancellationToken);
         }
         // Rotation reconnects reuse the authenticated lease while Sunshine can
@@ -66,11 +110,18 @@ internal sealed partial class HostRuntime
         // the virtual display are still alive.  Reusing the exact lease must
         // therefore prefer the hot display update; requiring a fresh healthy
         // probe here turns every rotation into a cold engine restart.
-        var healthyEngine = _tabletMode is not null && _tablet.Process?.Running == true &&
+        var healthyEngine = _tabletDisplay is not null && _tablet.Process?.Running == true && !current.TabletCaptureUnavailable &&
             (current.Healthy || reusingLease);
         // A normal exit detached the display even while the encoder stayed warm.
         // Always re-apply and verify the negotiated mode before reusing it.
-        var reuse = healthyEngine && _tabletRequestedMode == requested && !warmReconnect;
+        var reuse = healthyEngine && _tabletRequestedMode == requested && !warmReconnect &&
+            _tabletDisplay!.Output == _tabletEngineOutput;
+        void CheckRequestedOutput(Guid output)
+        {
+            if (request.DisplayOutput is { } supplied && !string.Equals(supplied, output.ToString("B"), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("指定的采集目标与当前虚拟副屏不一致。");
+        }
+        if (reuse) CheckRequestedOutput(_tabletEngineOutput);
         // A direction change used to stop Sunshine, detach the virtual display,
         // and start the engine again.  That path can spend more than a minute
         // waiting for the encoder and health endpoint.  The display helper can
@@ -88,81 +139,85 @@ internal sealed partial class HostRuntime
         _displayCleanupDone = false;
         try
         {
-            async Task ConfigureAndPersistModeAsync()
+            if (!reuse)
             {
-                _tablet.Message = "正在准备副屏显示模式";
-                var displayWatch = Stopwatch.StartNew();
-                var negotiation = await _configureTabletMode(
-                    new TabletDisplayRequest(requested.Width, requested.Height, requested.RefreshRate, requested.Orientation), cancellationToken);
-                _tabletMode = negotiation.Mode;
-                _tabletSupportedModes = negotiation.SupportedModes;
-                _tabletRequestedMode = requested;
-                await _profiles.ConfigureTabletAsync(_tabletMode.Orientation, request.AutoOrientation, request.DisplayOutput,
-                    cancellationToken, _tabletMode.Width, _tabletMode.Height, _tabletMode.RefreshRate);
-                AddTiming(timings, "virtual-screen", displayWatch.ElapsedMilliseconds);
-                var outputWatch = Stopwatch.StartNew();
-                if (!_profiles.HasTabletOutput())
-                    await EnsureTabletOutputAsync(cancellationToken);
-                AddTiming(timings, "virtual-output", outputWatch.ElapsedMilliseconds);
-            }
-            if (hotReconfigure)
-            {
-                Exception? lastHotError = null;
-                for (var attempt = 1; attempt <= 3; attempt++)
+                var displayWatch = new Stopwatch();
+                async Task<TabletDisplayNegotiation> ConfigureModeAsync()
+                {
+                    displayWatch.Start();
+                    var configuration = _configureTabletMode(
+                        new TabletDisplayRequest(requested.Width, requested.Height, requested.RefreshRate, requested.Orientation), cancellationToken);
+                    await WaitForDisplayAsync(configuration);
+                    if (_retiringDisplayHelper is not null)
+                        throw new InvalidOperationException("副屏配置助手仍在退出，正在等待回收桌面。");
+                    return await configuration;
+                }
+                TabletDisplayNegotiation? negotiation = null;
+                for (var attempt = 1; hotReconfigure && attempt <= 3; attempt++)
                 {
                     try
                     {
                         _tablet.Message = "正在切换副屏显示模式";
-                        await ConfigureAndPersistModeAsync();
-                        Log(warmReconnect ? "副屏在20秒保留期内重新连接，显示模式已重新配置，复用现有引擎。"
-                            : $"副屏复用现有引擎，仅更新显示模式（{requested.Orientation}°）。");
-                        lastHotError = null;
+                        negotiation = await ConfigureModeAsync();
                         break;
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    // A lost reply or timeout leaves the topology unknown. Never replay that change.
+                    catch (TabletDisplayRejectedException ex) when (_retiringDisplayHelper is null)
                     {
-                        lastHotError = ex;
-                        // A helper timeout already consumed its bounded
-                        // 15-second budget. Retrying that same blocked driver
-                        // call would turn a quick rotation into 30-45 seconds;
-                        // reserve retries for immediate topology races.
-                        var timedOut = ex.Message.Contains("超时", StringComparison.OrdinalIgnoreCase) ||
-                            ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase);
-                        if (attempt < 3 && !timedOut)
+                        if (attempt == 3)
                         {
-                            Log($"副屏显示模式热切换第 {attempt} 次失败，正在短暂重试：{ex.Message}");
-                            await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+                            Log("副屏显示模式热切换重试失败，回退到完整重启：" + ex.Message);
+                            break;
                         }
-                        else if (timedOut) break;
+                        Log($"副屏显示模式热切换第 {attempt} 次失败，正在短暂重试：{ex.Message}");
+                        await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
                     }
                 }
-                if (lastHotError is not null)
+                var reusedEngine = negotiation is not null;
+                if (negotiation is null)
                 {
-                    // A driver/console transition can reject a hot update.  A
-                    // complete restart remains the compatibility path, but only
-                    // after the short retries above have all failed.
-                    Log("副屏显示模式热切换重试失败，回退到完整重启：" + lastHotError.Message);
+                    // Keep rejected attempts and backoff in display time, but count engine shutdown separately.
+                    displayWatch.Stop();
                     await StopTabletEngineWithTimingAsync();
                     if (_tablet.Process?.Running == true)
                         throw new InvalidOperationException("副屏引擎仍在退出，请稍后重新连接。");
-                    await ConfigureAndPersistModeAsync();
+                    _tablet.Message = "正在准备副屏显示模式";
+                    negotiation = await ConfigureModeAsync();
                 }
-            }
-            else if (!reuse)
-            {
-                await StopTabletEngineWithTimingAsync();
-                if (_tablet.Process?.Running == true)
-                    throw new InvalidOperationException("副屏引擎仍在退出，请稍后重新连接。");
-                await ConfigureAndPersistModeAsync();
+                AddTiming(timings, "virtual-screen", displayWatch.ElapsedMilliseconds);
+                CheckRequestedOutput(negotiation.Output);
+                // The encoder reads output_name only at startup. Never replay a successful display change.
+                if (reusedEngine && _tabletEngineOutput != negotiation.Output)
+                {
+                    await StopTabletEngineWithTimingAsync();
+                    if (_tablet.Process?.Running == true)
+                        throw new InvalidOperationException("旧副屏引擎仍在退出，请稍后重新连接。");
+                    reusedEngine = false;
+                    Log("副屏采集目标已更换，已停用旧引擎，保留协商后的显示模式。");
+                }
+                var outputWatch = Stopwatch.StartNew();
+                var mode = negotiation.Mode;
+                await _profiles.ConfigureTabletAsync(mode.Orientation, request.AutoOrientation, negotiation.Output.ToString("B"),
+                    cancellationToken, mode.Width, mode.Height, mode.RefreshRate);
+                _tabletDisplay = negotiation;
+                _tabletRequestedMode = requested;
+                AddTiming(timings, "virtual-output", outputWatch.ElapsedMilliseconds);
+                if (reusedEngine)
+                    Log(warmReconnect ? "副屏在20秒保留期内重新连接，显示模式已重新配置，复用现有引擎。"
+                        : $"副屏复用现有引擎，仅更新显示模式（{requested.Orientation}°）。");
             }
             _tablet.Desired = true;
+            _tabletTargetVerified = null;
+            _tabletTargetVerifyAfter = default;
             await SaveDesiredAsync(cancellationToken);
             await TryStartEngineAsync(_tablet, cancellationToken, timings);
             if (_tablet.Process?.Running != true) throw new InvalidOperationException(_tablet.Message);
+            if (!healthyEngine && !cancellationToken.IsCancellationRequested)
+                _tabletVerifier.Prestart(_tabletEngineOutput);
             // Display configuration and an encoder start may take several
             // seconds. The receiver gets the full grace period after this work.
             _tabletPreparationExpiresAt = DateTimeOffset.UtcNow + TabletPreparationGrace;
-            return new TabletPreparationResult(_tabletMode!, timings, _tabletSupportedModes);
+            return new TabletPreparationResult(_tabletDisplay!.Mode, timings, _tabletDisplay.SupportedModes);
         }
         catch
         {
@@ -178,32 +233,6 @@ internal sealed partial class HostRuntime
     private bool TabletLeaseExpired(DateTimeOffset now) => _tabletStreamingSeen
         ? _tabletLeaseId is not null && now >= _tabletHeartbeatExpiresAt
         : _tabletPreparationExpiresAt != default && now >= _tabletPreparationExpiresAt;
-
-    private async Task EnsureTabletOutputAsync(CancellationToken cancellationToken)
-    {
-        // Sunshine's stable capture identifier comes from its own hardware
-        // enumeration. Only initialize the remote engine when this first-run
-        // identifier is missing; an existing healthy engine is never restarted.
-        var remote = await GetEngineStatusAsync(_remote, cancellationToken);
-        if (!remote.Healthy)
-        {
-            _remote.Desired = true;
-            if (_remote.Process?.Running != true) await TryStartEngineAsync(_remote, cancellationToken);
-            if (_remote.Process?.Running != true) throw new InvalidOperationException(_remote.Message);
-        }
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-        do
-        {
-            var output = DetectTabletOutput();
-            if (output is not null && (remote.Healthy || (await GetEngineStatusAsync(_remote, cancellationToken)).Healthy))
-            {
-                await _profiles.ConfigureTabletAsync(null, null, output, cancellationToken);
-                return;
-            }
-            await Task.Delay(250, cancellationToken);
-        } while (DateTimeOffset.UtcNow < deadline);
-        throw new InvalidOperationException("未能识别唯一的虚拟副屏，请确认显示驱动已安装且实体屏已打开，再重试连接。");
-    }
 
     private void ValidateTabletLease(RuntimeRequest request)
     {
@@ -249,7 +278,7 @@ internal sealed partial class HostRuntime
         // backend is eligible. Expiry, cancellation, explicit stop and failures
         // continue to use the existing complete shutdown path.
         var keepWarm = false;
-        if (allowWarm && _tabletStreamingSeen && _tabletMode is not null && _tabletRequestedMode is not null &&
+        if (allowWarm && _tabletStreamingSeen && _tabletDisplay is not null && _tabletRequestedMode is not null &&
             _tablet.Process?.Running == true && (_interactive || _tablet.Process.SessionId == SessionLauncher.ActiveSession))
         {
             var status = await GetEngineStatusAsync(_tablet, cancellationToken);
@@ -258,12 +287,16 @@ internal sealed partial class HostRuntime
         if (_tabletLeaseId is not null)
             RememberTabletLeaseRelease(new("tablet-release", LeaseId: _tabletLeaseId, ClientId: _tabletClientId));
         _tablet.Desired = false;
+        _tabletVerifier.Reset();
+        _tabletTargetVerified = null;
+        _tabletEncoderProbeFailed = false;
+        _tabletTargetVerifyAfter = default;
         _tabletStreamingSeen = false;
         _tabletStreamLostAt = default;
         _tabletLeaseId = _tabletClientId = null;
         _tabletPreparationExpiresAt = _tabletHeartbeatExpiresAt = default;
         _tabletWarmExpiresAt = keepWarm ? DateTimeOffset.UtcNow + TabletWarmGrace : default;
-        if (!keepWarm) _tabletMode = _tabletRequestedMode = null;
+        if (!keepWarm) ClearTabletDisplay();
         _displayCleanupDone = false;
         _displayCleanupRetryAt = DateTimeOffset.UtcNow;
         try { await SaveDesiredAsync(cancellationToken); }
@@ -282,16 +315,47 @@ internal sealed partial class HostRuntime
             }
             else if (keepWarm)
             {
-                await StopEngineAsync(_tablet, cancellationToken);
-                _tabletMode = _tabletRequestedMode = null;
-                await TryCleanupDisplayAsync(cancellationToken);
+                ClearTabletDisplay();
+                // A failed idle recheck already stopped the engine and completed or scheduled cleanup.
+                if (_tabletWarmExpiresAt != default)
+                {
+                    await StopEngineAsync(_tablet, cancellationToken);
+                    // Engine exit can restore a detached display. A failed detach already has a scheduled retry.
+                    if (_displayCleanupDone) await TryCleanupDisplayAsync(cancellationToken);
+                }
             }
         }
+    }
+
+    private void FinishDisplayHelper(OwnedProcess helper)
+    {
+        // Kill can return while a driver call still owns the old topology change.
+        _retiringDisplayHelper = helper;
+        DisplayModeProbe.StopHelper(helper);
+        if (!ReleaseExitedDisplayHelper())
+            Log("副屏显示助手尚未退出，将等待原进程结束后再回收桌面。");
+    }
+
+    private bool ReleaseExitedDisplayHelper()
+    {
+        if (_retiringDisplayHelper is not { } helper) return true;
+        if (helper.Running) return false;
+        _retiringDisplayHelper = null;
+        helper.Dispose();
+        return true;
     }
 
     private async Task TryCleanupDisplayAsync(CancellationToken cancellationToken)
     {
         if (PrivacyDisplayBusy()) return;
+        if (!ReleaseExitedDisplayHelper())
+        {
+            _displayCleanupDone = false;
+            _displayCleanupRetryAt = DateTimeOffset.UtcNow.AddSeconds(5);
+            _displayCleanupFailure = default;
+            _tablet.Message = "正在等待副屏显示助手退出并回收桌面。";
+            return;
+        }
         if (_tablet.Process?.Running == true)
         {
             var idleWarm = TabletWarmActive(DateTimeOffset.UtcNow);
@@ -304,13 +368,18 @@ internal sealed partial class HostRuntime
             if (_tablet.Process?.Running == true && !idleWarm)
             {
                 _displayCleanupDone = false;
+                _displayCleanupFailure = default;
                 _displayCleanupRetryAt = DateTimeOffset.UtcNow.AddSeconds(5);
                 return;
             }
         }
         try
         {
-            await DisableDisplayAsync(cancellationToken);
+            await WaitForDisplayAsync(_disableDisplay(cancellationToken));
+            if (_retiringDisplayHelper is not null)
+                throw new InvalidOperationException("副屏回收助手仍在退出。");
+            if (_displayCleanupFailure.Error is not null) _tablet.Message = "副屏桌面已回收。";
+            _displayCleanupFailure = default;
             _displayCleanupDone = true;
             _displayCleanupRetryAt = DateTimeOffset.UtcNow.AddSeconds(10);
         }
@@ -318,8 +387,9 @@ internal sealed partial class HostRuntime
         {
             _displayCleanupDone = false;
             _displayCleanupRetryAt = DateTimeOffset.UtcNow.AddSeconds(5);
-            _tablet.Message = "副屏桌面尚未回收，后台正在重试。";
-            Log("副屏显示区域未能回收，后台将重试：" + ex.Message);
+            var failure = (ex is TabletDisplayClonedException, ex.Message);
+            if (_displayCleanupFailure != failure) Log("副屏显示区域未能回收，后台将重试：" + ex.Message);
+            _displayCleanupFailure = failure;
         }
     }
 
@@ -332,7 +402,7 @@ internal sealed partial class HostRuntime
             _root, _interactive);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(25));
-        try { await helper.Process.WaitForExitAsync(timeout.Token); }
+        try { await helper.WaitForExitAsync(timeout.Token); }
         catch
         {
             if (helper.Running) helper.Process.Kill(entireProcessTree: true);
@@ -344,36 +414,26 @@ internal sealed partial class HostRuntime
             throw new InvalidOperationException("电脑登录会话已切换，请重新准备副屏连接。");
     }
 
+    internal static void CheckDisplayDisableExit(int exitCode)
+    {
+        if (exitCode == TabletDisplayClonedException.ExitCode) throw new TabletDisplayClonedException();
+        if (exitCode != 0)
+            throw new InvalidOperationException("副屏显示助手未能停用虚拟显示器，请确认电脑已登录且实体屏处于打开状态。");
+    }
+
     private async Task DisableDisplayAsync(CancellationToken cancellationToken)
     {
         var executable = Environment.ProcessPath ?? throw new InvalidOperationException("未能找到后台显示助手。\n");
-        using var helper = SessionLauncher.Start(executable, ["--display-disable"], _root, _interactive);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(25));
-        try { await helper.Process.WaitForExitAsync(timeout.Token); }
-        catch
+        var helper = SessionLauncher.Start(executable, ["--display-disable"], _root, _interactive);
+        try
         {
-            if (helper.Running) helper.Process.Kill(entireProcessTree: true);
-            throw;
+            await helper.WaitForExitAsync(timeout.Token);
+            if (!_interactive && helper.SessionId != SessionLauncher.ActiveSession)
+                throw new InvalidOperationException("电脑登录会话已切换，请重新停用副屏连接。");
+            CheckDisplayDisableExit(helper.ExitCode);
         }
-        if (helper.ExitCode != 0)
-            throw new InvalidOperationException("副屏显示助手未能停用虚拟显示器，请确认电脑已登录且实体屏处于打开状态。");
-        if (!_interactive && helper.SessionId != SessionLauncher.ActiveSession)
-            throw new InvalidOperationException("电脑登录会话已切换，请重新停用副屏连接。");
-    }
-
-    private string? DetectTabletOutput()
-    {
-        var path = Path.Combine(_data, "logs", "remote.log");
-        if (!File.Exists(path)) return null;
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        if (stream.Length > 4 * 1024 * 1024) stream.Seek(-4 * 1024 * 1024, SeekOrigin.End);
-        using var reader = new StreamReader(stream);
-        var text = reader.ReadToEnd();
-        var matches = Regex.Matches(text, "\\\"device_id\\\"\\s*:\\s*\\\"(?<id>\\{[0-9a-fA-F-]{36}\\})\\\"(?<body>.*?)(?=\\\"device_id\\\"|\\z)", RegexOptions.Singleline);
-        var candidates = matches.Cast<Match>().Where(m => Regex.IsMatch(m.Groups["body"].Value, "\\\"manufacturer_id\\\"\\s*:\\s*\\\"MTT\\\"") &&
-            Regex.IsMatch(m.Groups["body"].Value, "\\\"product_code\\\"\\s*:\\s*\\\"1337\\\""))
-            .Select(m => m.Groups["id"].Value).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return candidates.Length == 1 ? candidates[0] : null;
+        finally { FinishDisplayHelper(helper); }
     }
 }

@@ -41,6 +41,51 @@ public class HubOverlayPlacementTest {
                 }
         }
     }
+    @Test public void nearestFreePositionMatchesExhaustiveSearchIncludingCornersAndTightGaps() {
+        var safe = new HubOverlayPlacement.Box(3, 4, 12, 11);
+        var random = new java.util.Random(192);
+        for (int i = 0; i < 2000; i++) {
+            var wanted = randomBox(random, safe);
+            var obstacles = new HubOverlayPlacement.Box[] {randomBox(random, safe),
+                    randomBox(random, safe), i % 2 == 0 ? null : randomBox(random, safe)};
+            var placed = HubOverlayPlacement.avoid(wanted, safe, obstacles);
+            int best = Integer.MAX_VALUE;
+            for (int y = safe.y; y + wanted.height <= safe.y + safe.height; y++) {
+                for (int x = safe.x; x + wanted.width <= safe.x + safe.width; x++) {
+                    if (fits(x, y, wanted, obstacles)) best = Math.min(best, distance(x, y, wanted));
+                }
+            }
+            if (best == Integer.MAX_VALUE) assertNull(placed);
+            else {
+                assertNotNull(placed);
+                contained(placed, safe);
+                assertEquals(wanted.width, placed.width);
+                assertEquals(wanted.height, placed.height);
+                assertTrue(fits(placed.x, placed.y, placed, obstacles));
+                assertEquals(best, distance(placed.x, placed.y, wanted));
+            }
+        }
+    }
+
+    private static HubOverlayPlacement.Box randomBox(java.util.Random random, HubOverlayPlacement.Box safe) {
+        return HubOverlayPlacement.anchor(safe.x + random.nextInt(safe.width), safe.y + random.nextInt(safe.height),
+                1 + random.nextInt(8), 1 + random.nextInt(8), safe);
+    }
+
+    private static int distance(int x, int y, HubOverlayPlacement.Box wanted) {
+        int dx = x - wanted.x, dy = y - wanted.y;
+        return dx * dx + dy * dy;
+    }
+
+    private static boolean fits(int x, int y, HubOverlayPlacement.Box wanted, HubOverlayPlacement.Box[] obstacles) {
+        for (var obstacle : obstacles) {
+            if (obstacle == null) continue;
+            if (Math.max(x, obstacle.x) < Math.min(x + wanted.width, obstacle.x + obstacle.width)
+                    && Math.max(y, obstacle.y) < Math.min(y + wanted.height, obstacle.y + obstacle.height)) return false;
+        }
+        return true;
+    }
+
     @Test public void rightEdgeOpensToLeftWithoutMovingTheButton() {
         HubOverlayPlacement.Box safe=new HubOverlayPlacement.Box(8,8,1200,900);
         HubOverlayPlacement.Box anchor=HubOverlayPlacement.anchor(1120,160,88,48,safe);

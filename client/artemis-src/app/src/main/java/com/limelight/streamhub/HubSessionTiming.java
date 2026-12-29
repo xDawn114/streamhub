@@ -31,6 +31,7 @@ public final class HubSessionTiming {
         return true;
     }
     public synchronized boolean mediaConnected() { return mediaConnected; }
+    synchronized boolean hasFrame() { return firstFrame; }
     public synchronized boolean connectionReported() { return connectionReported; }
     public synchronized long pendingReportGeneration() {
         return mediaConnected && !connectionReported ? connectionStarted : -1;

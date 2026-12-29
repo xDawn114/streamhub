@@ -13,17 +13,22 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-/** SAF imports/exports only a selected keyboard layout, never application/binding preferences. */
+/** SAF for a selected keyboard layout or the original shortcut-file format. */
 public final class HubKeyboardLayoutsActivity extends HubSecondaryActivity {
+    static final String SHORTCUT_FILES = "shortcutFiles";
     private static final int IMPORT=361,EXPORT=362,IMPORT_SHORTCUTS=363,EXPORT_SHORTCUTS=364;
     private TextView selected;
     private String pendingLayout,pendingExport;
-    @Override protected String pageTitle(){return "屏幕键盘布局";}
+    @Override protected String pageTitle(){return getIntent().getBooleanExtra(SHORTCUT_FILES,false)?"快捷键文件":"屏幕键盘布局";}
     private String layout(){return PreferenceManager.getDefaultSharedPreferences(this).getString(
             KeyBoardControllerConfigurationLoader.OSC_PREFERENCE,KeyBoardControllerConfigurationLoader.OSC_PREFERENCE_VALUE);}
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         if(state!=null){pendingLayout=state.getString("layout");pendingExport=state.getString("export");}
+        if(getIntent().getBooleanExtra(SHORTCUT_FILES,false)){
+            shortcutFiles();
+            return;
+        }
         content.addView(text("完整屏幕键盘可在串流控制面板中打开；点完整键盘的配置图标，可依次启用、移动和缩放按键，再次点配置图标保存。布局选择与导入在下次打开键盘时生效。",14,true));
         LinearLayout box=card(content,"当前布局");selected=text("",16,false);box.addView(selected);refresh();
         action(box,"选择布局",false,()->{
@@ -45,20 +50,23 @@ public final class HubKeyboardLayoutsActivity extends HubSecondaryActivity {
                 intent.putExtra(Intent.EXTRA_TITLE,"InPalm-键盘布局.json");choose(intent,EXPORT);
             }catch(Exception error){message("无法导出布局："+error.getMessage());}
         });
-        LinearLayout shortcuts=card(content,"自定义快捷键");
-        shortcuts.addView(text("兼容原有JSON快捷键文件；导入后显示在串流面板的快捷键页，点按发送并释放按键。",14,true));
-        action(shortcuts,"导入快捷键文件",false,()->choose(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json"),IMPORT_SHORTCUTS));
-        action(shortcuts,"导出快捷键文件",false,()->{
-            pendingExport=getSharedPreferences(HubShortcutBindings.PREFS,MODE_PRIVATE).getString(HubShortcutBindings.KEY,"{\"data\":[]}");
-            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
-            intent.putExtra(Intent.EXTRA_TITLE,"InPalm-快捷键.json");choose(intent,EXPORT_SHORTCUTS);
-        });
+        shortcutFiles();
         LinearLayout danger=card(content,"");
         Button reset=action(danger,"还原当前布局",false,()->HubStreamUi.hubDialog(this).setTitle("还原当前键盘布局？")
             .setMessage("只清除当前布局的自定义位置和大小，其余布局及电脑绑定保留。")
             .setNegativeButton("取消",null).setPositiveButton("还原",(d,w)->replace(layout(),Collections.emptyMap())).show()
             .getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(HubTheme.danger(this)));
         reset.setTextColor(HubTheme.danger(this));
+    }
+    private void shortcutFiles(){
+        LinearLayout shortcuts=card(content,"自定义快捷键");
+        shortcuts.addView(text("兼容原有 JSON 快捷键文件。导入后可在串流面板使用，也可在“编辑快捷栏”中点“添加按钮”选用。导出仅包含导入的快捷键，不包含快捷栏分组。",14,true));
+        action(shortcuts,"导入快捷键文件",false,()->choose(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json"),IMPORT_SHORTCUTS));
+        action(shortcuts,"导出快捷键文件",false,()->{
+            pendingExport=getSharedPreferences(HubShortcutBindings.PREFS,MODE_PRIVATE).getString(HubShortcutBindings.KEY,"{\"data\":[]}");
+            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
+            intent.putExtra(Intent.EXTRA_TITLE,"InPalm-快捷键.json");choose(intent,EXPORT_SHORTCUTS);
+        });
     }
     private String[] names(){return new String[]{"布局 1","布局 2","布局 3","布局 4","布局 5"};}
     private void refresh(){String value=layout();String[] values=getResources().getStringArray(R.array.keyboard_axi_values),names=names();
@@ -76,10 +84,11 @@ public final class HubKeyboardLayoutsActivity extends HubSecondaryActivity {
             }else if(request==IMPORT_SHORTCUTS){
                 String json;try(InputStream input=getContentResolver().openInputStream(uri)){json=readBounded(input);}
                 int count=HubShortcutBindings.parse(json).size();
-                HubStreamUi.hubDialog(this).setTitle("导入自定义快捷键？").setMessage("将替换已导入的快捷键，共"+count+"项；内置快捷键和键盘布局保留。")
+                if(count==0){message("文件中没有快捷键，已保留原数据。");return;}
+                HubStreamUi.hubDialog(this).setTitle("导入自定义快捷键？").setMessage("将用这 "+count+" 项替换已导入的快捷键。快捷栏分组、内置快捷键和键盘布局保留。")
                     .setNegativeButton("取消",null).setPositiveButton("导入",(d,w)->{
                         SharedPreferences prefs=getSharedPreferences(HubShortcutBindings.PREFS,MODE_PRIVATE);String old=prefs.getString(HubShortcutBindings.KEY,null);
-                        if(prefs.edit().putString(HubShortcutBindings.KEY,json).commit())message("已导入快捷键，下次展开串流面板时显示。");
+                        if(prefs.edit().putString(HubShortcutBindings.KEY,json).commit())message("已导入快捷键。打开“编辑快捷栏”，点“添加按钮”即可选用。");
                         else {prefs.edit().putString(HubShortcutBindings.KEY,old).commit();message("快捷键未保存，请重试。");}
                     }).show();
             }else if(request==IMPORT){

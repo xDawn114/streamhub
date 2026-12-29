@@ -54,9 +54,15 @@ import com.limelight.streamhub.HubControlClient;
 import com.limelight.streamhub.HubClipboard;
 import com.limelight.streamhub.HubClipboardPreview;
 import com.limelight.streamhub.HubStreamWarnings;
+import com.limelight.streamhub.HubTabletStartup;
 import com.limelight.streamhub.HubNetworkLadder;
+import com.limelight.streamhub.HubMediaBudget;
 import com.limelight.streamhub.HubStreamLoadPolicy;
+import com.limelight.streamhub.HubSessionDiagnostics;
 import com.limelight.streamhub.HubSessionLease;
+import com.limelight.streamhub.HubPickerWindow;
+import com.limelight.streamhub.HubQuickTransfer;
+import com.limelight.streamhub.HubSessionLease.StopSource;
 import com.limelight.streamhub.HubLiveControls;
 import com.limelight.streamhub.HubDesktopInput;
 import com.limelight.streamhub.HubDisplayCapabilities;
@@ -67,6 +73,8 @@ import com.limelight.ui.GameGestures;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ExternalDisplayControlActivity;
+import com.limelight.utils.HubScreenTouch;
+import com.limelight.utils.HubTouchGesture;
 import com.limelight.utils.MouseModeOption;
 import com.limelight.utils.PanZoomHandler;
 import com.limelight.utils.PerformanceDataTracker;
@@ -125,6 +133,7 @@ import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.RadioGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -246,7 +255,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     private boolean quitOnStop = false;
     private boolean connectionStopRequested = false;
-    private static volatile CountDownLatch hubConnectionStop = new CountDownLatch(0);
+    public enum HubStopStage { NATIVE, TABLET_QUIT, REMOTE_END, TABLET_END }
+    private static final class HubStop extends CountDownLatch {
+        volatile HubStopStage stage = HubStopStage.NATIVE;
+        HubStop(int count) { super(count); }
+    }
+    private static volatile HubStop hubConnectionStop = new HubStop(0);
     private boolean isHidingOverlays;
     private boolean floatingButtonShown;
     private boolean overlayToggleZoomButtonShown;
@@ -298,6 +312,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public static final String EXTRA_STREAMHUB_MODE = RtStreamSession.EXTRA_MODE;
     private String streamHubMode;
     private RtInputToolbar streamHubInputToolbar;
+    private HubPickerWindow hubPicker;
+    private HubQuickTransfer hubTransfer;
+    private boolean pickerOutputSuspended;
+    private java.util.function.BooleanSupplier pickerStream;
     private AndroidAudioRenderer hubAudioRenderer;
     private String hubPreviewDeviceId="";
     private boolean hubFullscreen=true;
@@ -307,12 +325,15 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private volatile String hubLastPerfText = "";
     private volatile long hubLastPerfAt;
     private HubRotationMonitor hubRotationMonitor;
-    private boolean hubRotationReconnect;
+    private HubSessionLease.Reconnect hubReconnect;
     private HubSessionLease hubSessionLease;
     private HubLiveControls hubLiveControls;
     private HubDesktopInput hubDesktopInput;
     private HubStreamWarnings hubWarnings;
+    private HubTabletStartup hubTabletStartup;
     private boolean hubGestureNative, hubGestureActive;
+    private HubScreenTouch hubScreenTouch;
+    private HubTouchGesture hubTouchGesture;
 
     public static final String CLIPBOARD_IDENTIFIER = "ArtemisStreaming";
 
@@ -380,6 +401,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // A recreated picker cannot restore a decoder, the pending selection or its original focus.
+        if (isHubManagedSession() && savedInstanceState != null && savedInstanceState.getBoolean("HubPickerOpen")) {
+            Toast.makeText(this, "选择期间系统回收了远控，请重新连接后再选择文件", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         if (isHubManagedSession()) hubSessionLease = HubSessionLease.start(this, getIntent());
         if (hubSessionLease != null) {
             hubStartupTrace = hubSessionLease.startupTrace();
@@ -552,6 +579,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
         // Listen for non-touch events on the game surface
         streamView = findViewById(R.id.surfaceView);
+        if (Build.VERSION.SDK_INT >= 34 && isHubManagedSession() && RtStreamSession.REMOTE.equals(streamHubMode))
+            streamView.setSurfaceLifecycle(android.view.SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
         streamView.setOnGenericMotionListener(this);
         streamView.setOnKeyListener(this);
         streamView.setInputCallbacks(this);
@@ -771,12 +800,19 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 glPrefs.glRenderer,
                 this);
         if (hubSessionLease != null) decoderRenderer.setFirstFrameRenderedListener(() -> {
-            hubSessionLease.firstFrame(hubStartupTrace);
-            if("remote".equals(streamHubMode))runOnUiThread(()->streamView.postDelayed(()->{
-                if(connected&&!isFinishing())com.limelight.streamhub.HubDevicePreview.capture(Game.this,streamView,hubPreviewDeviceId);
-            },1500));
-            android.util.Log.i("HubConnection", "stream-first-frame elapsedMs=" +
-                    hubSessionLease.connectionElapsedMs());
+            long firstFrameMs = hubSessionLease.firstFrame(hubStartupTrace);
+            if (firstFrameMs < 0) return;
+            if (isHubManagedTablet() && !onExternelDisplay) runOnUiThread(() -> {
+                if (hubTabletStartup == null && !connectionStopRequested && !isFinishing() && !isDestroyed()
+                        && hubStartupTrace.acceptsMedia() && streamView.isAttachedToWindow()) {
+                    hubTabletStartup = new HubTabletStartup((FrameLayout) rootView, streamView, hubStartupTrace);
+                }
+            });
+            if ("remote".equals(streamHubMode)) runOnUiThread(() -> streamView.postDelayed(() -> {
+                if (connected && !isFinishing() && hubStartupTrace.acceptsMedia())
+                    com.limelight.streamhub.HubDevicePreview.capture(Game.this, streamView, hubPreviewDeviceId);
+            }, 1500));
+            android.util.Log.i("HubConnection", "stream-first-frame elapsedMs=" + firstFrameMs);
             if (getIntent().getBooleanExtra("HubCustomResolution", false) && getIntent().getBooleanExtra("HubPreparedDegraded", false))
                 runOnUiThread(() -> Toast.makeText(this, "电脑未采用全部请求参数，实际画面：" + displayWidth + " × " + displayHeight + " / " + Math.round(prefConfig.fps) + " FPS", Toast.LENGTH_LONG).show());
         });
@@ -797,6 +833,13 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         hubStartupTrace.stageCompleted(key);
                     }
                     @Override public void event(String key) { hubStartupTrace.event(key); }
+                    @Override public void frameRendered(long nanos) {
+                        var stream = hubStartupTrace.frameRendered(nanos);
+                        if (stream != null) finishPickerFrame(stream);
+                    }
+                    @Override public void outputFormat(android.media.MediaFormat format) {
+                        if (hubStartupTrace.acceptsMedia()) HubSessionDiagnostics.decoderSize(format);
+                    }
                 });
 
         // Don't stream HDR if the decoder can't support it
@@ -886,7 +929,21 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         int hubSessionBitrate = isMetered ? prefConfig.meteredBitrate : prefConfig.bitrate;
         if (isHubManagedSession()) {
             hubStreamLoadPolicy = new HubStreamLoadPolicy();
-            hubNetworkLadder = hubSessionBitrate > 0 ? new HubNetworkLadder(hubSessionBitrate) : null;
+            if (hubSessionBitrate > 0) {
+                android.net.Network network = connMgr.getActiveNetwork();
+                HubStore settings = new HubStore(this);
+                String binding = settings.get("bindingRevision", "");
+                android.content.SharedPreferences prefs = ProfilesManager.getInstance().getOverlayingSharedPreferences(this);
+                boolean manual = HubTransportPolicy.manualBitrate(prefs, isMetered,
+                        settings.get("qualityPreset", "advanced"));
+                allowAdaptiveBitrate = !manual;
+                if (hubSessionLease != null)
+                    hubSessionBitrate = hubSessionLease.startupBitrateKbps(hubStartupTrace, hubRoute, manual, hubSessionBitrate);
+                String key = manual || network == null || binding.isEmpty() ? "" : binding + ":" + network.getNetworkHandle()
+                        + ":" + streamHubMode + ":" + hubRoute + ":" + host + ":" + isMetered;
+                hubNetworkLadder = HubMediaBudget.SHARED.start(key, hubSessionBitrate, android.os.SystemClock.elapsedRealtime());
+                hubSessionBitrate = hubNetworkLadder.initialKbps();
+            }
         }
         StreamConfiguration config = new StreamConfiguration.Builder()
                 .setResolution(
@@ -900,6 +957,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 .setApp(app)
                 .setEnableUltraLowLatency(prefConfig.enableUltraLowLatency)
                 .setBitrate(hubSessionBitrate)
+                .setAdaptiveBitrate(allowAdaptiveBitrate)
                 .setEnableSops(prefConfig.enableSops)
                 // This protocol flag means Windows host playback, not Android
                 // playback. Client audio is selected separately at conn.start.
@@ -914,12 +972,17 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 .setColorRange(decoderRenderer.getPreferredColorRange())
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
                 .build();
+        if (isHubManagedSession()) {
+            HubSessionDiagnostics.streamConfig(streamHubMode, hubRoute, config,
+                    getIntent().getBooleanExtra("HubCustomResolution", false));
+        }
 
         // Initialize the connection
         conn = new NvConnection(getApplicationContext(),
                 new ComputerDetails.AddressTuple(host, port),
                 httpsPort, uniqueId, config,
                 PlatformBinding.getCryptoProvider(this), serverCert);
+        restoreHubInputMode();
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         keyboardTranslator = new KeyboardTranslator(prefConfig);
 
@@ -988,10 +1051,60 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         setupOverlayToggleButton();
         if ((streamHubMode != null || getIntent().getBooleanExtra("HubCompatibleUi",false)) && !onExternelDisplay) {
             hubLiveControls = new HubLiveControls(this);
-            if ("remote".equals(streamHubMode) && isHubManagedSession())
+            if ("remote".equals(streamHubMode) && isHubManagedSession()) {
                 hubDesktopInput = new HubDesktopInput(this, getIntent().getStringExtra(EXTRA_HOST), getIntent().getStringExtra("HubLeaseId"));
+                hubDesktopInput.setInputEnabled(conn.isInputEnabled());
+                hubPicker = new HubPickerWindow(this, this::updatePipAutoEnter, () -> {
+                    stopConnection(StopSource.STOP);
+                    finish();
+                });
+                hubTransfer = new HubQuickTransfer(this, host, hubLeaseId(), this::canTransfer,
+                        this::canPasteFromRemote, this::launchPicker);
+            }
             hubWarnings = new HubStreamWarnings(this);
-            streamHubInputToolbar = new RtInputToolbar(this, (FrameLayout) rootView, new RtInputToolbar.Callbacks() {
+            streamHubInputToolbar = createHubInputToolbar();
+            String modeTitle = RtStreamSession.TABLET.equals(streamHubMode) ? "平板副屏" : "远程桌面";
+            String targetName = pcName == null || pcName.trim().isEmpty() ? "我的电脑" : pcName;
+            String frameRate = Math.abs(chosenFrameRate - Math.round(chosenFrameRate)) < 0.01f
+                    ? Integer.toString(Math.round(chosenFrameRate)) : String.format(Locale.CHINA, "%.1f", chosenFrameRate);
+            streamHubInputToolbar.setSessionInfo(targetName + " · " + modeTitle,
+                    "目标 " + displayWidth + " × " + displayHeight + " · " + frameRate + " 帧/秒 · " + hubActualRoute(host) + " · " + host);
+            streamHubInputToolbar.setStatsVisible(prefConfig.enablePerfOverlay);
+            if (isHubManagedSession()) positionHubOverlays();
+        }
+        if (!onExternelDisplay && HubRotationMonitor.isAutomaticTablet(getIntent(), streamHubMode)) {
+            hubRotationMonitor = new HubRotationMonitor(this, degrees -> rotateHubTablet(degrees, true));
+            hubRotationMonitor.start();
+        }
+    }
+
+    private void restoreHubInputMode() {
+        if (hubSessionLease != null) conn.setInputEnabled(hubSessionLease.allowsInput(hubStartupTrace));
+    }
+
+    private void toggleHubViewOnly() {
+        if (conn == null || !connected) {
+            Toast.makeText(this, "连接成功后可切换仅观看", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean allow = !conn.isInputEnabled();
+        if (hubSessionLease != null && !hubSessionLease.setViewOnly(hubStartupTrace, !allow)) return;
+        if (!allow) {
+            if (hubTransfer != null) hubTransfer.onRemoteFocusLost();
+            releaseHubTouches();
+        }
+        if (hubDesktopInput != null) hubDesktopInput.setInputEnabled(allow);
+        try { conn.setInputEnabled(allow); }
+        catch (RuntimeException error) {
+            LimeLog.warning("Input mode release: " + error);
+            Toast.makeText(this, "已停止输入，部分按键未能释放，请断开后重连", Toast.LENGTH_LONG).show();
+        }
+        clearPendingCommitText();
+    }
+
+    private RtInputToolbar createHubInputToolbar() {
+        return new RtInputToolbar(this, (FrameLayout) rootView,
+            new RtInputToolbar.Callbacks() {
                 @Override public android.view.SurfaceView frostSource() {
                     if (!connected || !isHubManagedSession() || isFinishing() || hubPreviewDeviceId.isEmpty()) return null;
                     var trust = new com.limelight.streamhub.HubStore(Game.this);
@@ -1002,10 +1115,30 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 @Override public void hideKeyboard() { hideAllStreamKeyboards(); }
                 @Override public void sendKeys(short[] keys) { Game.this.sendKeys(keys); }
                 @Override public void sendMouseButton(byte button) {
-                    if (connected && conn != null && conn.isInputEnabled()) {
+                    mouseButtonState(button, true);
+                    mouseButtonState(button, false);
+                }
+                private float residualX, residualY;
+                @Override public void mouseButtonState(byte button, boolean down) {
+                    if (!connected || conn == null || !conn.isInputEnabled()) return;
+                    residualX = residualY = 0;
+                    if (down) {
+                        // A delayed touch release must precede the floating button's press.
+                        prepareForFloatingMouse(touchContextMap);
+                        prepareForFloatingMouse(trackpadContextMap);
                         conn.sendMouseButtonDown(button);
-                        conn.sendMouseButtonUp(button);
-                    }
+                    } else conn.sendMouseButtonUp(button);
+                }
+                @Override public void moveHeldMouse(float dx, float dy) {
+                    if (!connected || conn == null || !conn.isInputEnabled()) return;
+                    int width = streamView.getWidth(), height = streamView.getHeight();
+                    if (width == 0 || height == 0) return;
+                    residualX += dx * REFERENCE_HORIZ_RES / width * prefConfig.touchPadSensitivity * 0.01f;
+                    residualY += dy * REFERENCE_VERT_RES / height * prefConfig.touchPadYSensitity * 0.01f;
+                    short x = (short) Math.round(residualX), y = (short) Math.round(residualY);
+                    residualX -= x;
+                    residualY -= y;
+                    if (x != 0 || y != 0) conn.sendMouseMove(x, y);
                 }
                 @Override public void sendMouseHighResScroll(short amount) {
                     if (connected && conn != null && conn.isInputEnabled()) conn.sendMouseHighResScroll(amount);
@@ -1024,14 +1157,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 @Override public boolean audioMuted() { return hubAudioRenderer!=null && hubAudioRenderer.isMuted(); }
                 @Override public void toggleAudio() { if(hubAudioRenderer!=null)hubAudioRenderer.setMuted(!hubAudioRenderer.isMuted()); }
                 @Override public boolean viewOnly() { return conn!=null && !conn.isInputEnabled(); }
-                @Override public void toggleViewOnly() {
-                    if(conn==null||!connected){Toast.makeText(Game.this,"连接成功后可切换仅观看",Toast.LENGTH_SHORT).show();return;}
-                    boolean allow=!conn.isInputEnabled();
-                    if(hubDesktopInput!=null)hubDesktopInput.setInputEnabled(allow);
-                    try {conn.setInputEnabled(allow);}
-                    catch(RuntimeException error){LimeLog.warning("Input mode release: "+error);Toast.makeText(Game.this,"已停止输入，部分按键未能释放，建议断开后重连",Toast.LENGTH_LONG).show();}
-                    commitTextHandler.removeCallbacks(flushCommitTextQueue);commitTextQueue.clear();
-                }
+                @Override public void toggleViewOnly() { toggleHubViewOnly(); }
                 @Override public boolean pipAvailable() { return Build.VERSION.SDK_INT>=26 && getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE); }
                 @Override public void enterPip() {
                     if(Build.VERSION.SDK_INT<26||!connected)return;
@@ -1047,13 +1173,23 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     hideSystemUi.run();
                 }
                 @Override public Rect videoBounds() { return hubVideoBounds(); }
-                @Override public View mouseModes(Runnable changed) { return hubTouchModes(changed); }
+                private RadioGroup moreModes;
+                @Override public View mouseModes(Runnable changed) {
+                    moreModes = hubTouchModes(changed);
+                    return moreModes;
+                }
                 @Override public boolean trackpadMode(){return prefConfig.touchscreenTrackpad;}
-                @Override public void setTrackpadMode(boolean value){
-                    releaseHubTouches();
-                    android.content.SharedPreferences controls=getSharedPreferences("streamhub_controls",MODE_PRIVATE);
-                    int mode = value ? 2 : HubGamePanelBridge.compatibleTouch(Game.this) ? 0 : 1;
-                    controls.edit().putInt("input_mode",mode).apply();applyMouseMode(value?2:mode==1?0:1);
+                @Override public void setTrackpadMode(boolean value) {
+                    int mode = value ? 2 : HubGamePanelBridge.directTouchMode(Game.this);
+                    selectHubInputMode(mode);
+                    if (moreModes != null) moreModes.check(moreModes.getChildAt(mode).getId());
+                }
+                @Override public boolean gestureAvailable() { return supportsHubGestures(); }
+                @Override public boolean gestureMode() { return hubTouchGesture != null; }
+                @Override public void setGestureMode() {
+                    if (!supportsHubGestures()) return;
+                    selectHubInputMode(HubGamePanelBridge.GESTURE_MODE);
+                    if (moreModes != null) moreModes.clearCheck();
                 }
                 @Override public View warningSettings() { return hubWarnings.inline(Game.this, Game.this::updateHubManagedNetworkWarning); }
                 @Override public void showLockSettings(HubStreamPage page) { if(hubLiveControls!=null)hubLiveControls.showLockSettings(page); }
@@ -1070,51 +1206,65 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 @Override public void resetZoom() { Game.this.resetHubViewport(); }
                 @Override public void scaleZoom(float factor) { Game.this.scaleHubViewport(factor); }
                 @Override public void sendClipboard() { Game.this.sendClipboard(true); }
+                @Override public void quickTransfer(String action) {
+                    if (canTransfer()) hubTransfer.run(action);
+                    else Toast.makeText(Game.this, "请在已连接且允许操作的远控桌面使用文件传输", Toast.LENGTH_SHORT).show();
+                }
                 @Override public void fetchClipboard() { Game.this.getClipboard(0); }
                 @Override public void disconnect() { if(hubSessionLease!=null)hubSessionLease.userExit();finish(); }
             });
-            String modeTitle = RtStreamSession.TABLET.equals(streamHubMode) ? "平板副屏" : "远程桌面";
-            String targetName = pcName == null || pcName.trim().isEmpty() ? "我的电脑" : pcName;
-            String frameRate = Math.abs(chosenFrameRate - Math.round(chosenFrameRate)) < 0.01f
-                    ? Integer.toString(Math.round(chosenFrameRate)) : String.format(Locale.CHINA, "%.1f", chosenFrameRate);
-            streamHubInputToolbar.setSessionInfo(targetName + " · " + modeTitle,
-                    "目标 " + displayWidth + " × " + displayHeight + " · " + frameRate + " 帧/秒 · " + hubActualRoute(host) + " · " + host);
-            streamHubInputToolbar.setStatsVisible(prefConfig.enablePerfOverlay);
-            if (isHubManagedSession()) positionHubOverlays();
-        }
-        if (!onExternelDisplay && HubRotationMonitor.isAutomaticTablet(getIntent(), streamHubMode)) {
-            hubRotationMonitor = new HubRotationMonitor(this, degrees -> {
-                if (isFinishing() || isDestroyed()) return;
-                boolean custom = getIntent().getBooleanExtra("HubCustomResolution", false);
-                boolean portrait = degrees == 90 || degrees == 270;
-                int longEdge = Math.max(displayWidth, displayHeight), shortEdge = Math.min(displayWidth, displayHeight);
-                reconnectHubStream(degrees, custom ? (portrait ? shortEdge : longEdge) : 0,
-                        custom ? (portrait ? longEdge : shortEdge) : 0, custom ? Math.round(prefConfig.fps) : 0);
+    }
 
-            });
-            hubRotationMonitor.start();
-        }
+    private void rotateHubTablet(int degrees, boolean automatic) {
+        if (isFinishing() || isDestroyed()) return;
+        boolean custom = getIntent().getBooleanExtra("HubCustomResolution", false);
+        boolean portrait = degrees == 90 || degrees == 270;
+        int longEdge = Math.max(displayWidth, displayHeight), shortEdge = Math.min(displayWidth, displayHeight);
+        reconnectHubStream(StopSource.ROTATION, degrees, custom ? (portrait ? shortEdge : longEdge) : 0,
+                custom ? (portrait ? longEdge : shortEdge) : 0, custom ? Math.round(prefConfig.fps) : 0, automatic);
     }
 
     private void showHubResolution(HubStreamPage page) {
         HubGamePanelBridge.resolution(this, page, hubLiveControls, isHubManagedSession() && connected,
                 isHubManagedTablet(), displayWidth, displayHeight, Math.round(prefConfig.fps),
                 this::hubPreparedOrientation,
-                (width, height, fps) -> reconnectHubStream(hubPreparedOrientation(), width, height, fps));
+                (width, height, fps) -> reconnectHubStream(StopSource.RESOLUTION, hubPreparedOrientation(),
+                        width, height, fps, getIntent().getBooleanExtra("HubAutoRotate", false)));
     }
 
-    private void reconnectHubStream(int degrees, int width, int height, int fps) {
-        if (isFinishing() || hubRotationReconnect || !isHubManagedSession()) return;
-        displayedFailureDialog = true; hubRotationReconnect = true; quitOnStop = false;
-        stopConnection();
+    private void reconnectHubStream(StopSource source, int degrees, int width, int height, int fps, boolean automatic) {
+        if (isFinishing() || connectionStopRequested || hubReconnect != null || hubSessionLease == null
+                || (hubPicker != null && hubPicker.pending())) return;
+        hubReconnect = hubSessionLease.offerReconnect(hubStartupTrace);
+        if (hubReconnect == null) return;
+        launchHubReconnect(source, degrees, width, height, fps, automatic);
+    }
+
+    private boolean recoverInterruptedStream(int error) {
+        if (hubSessionLease == null || !connected || displayedFailureDialog || isFinishing() || isDestroyed()
+                || !hubShortcutForeground || !hasWindowFocus() || isInPictureInPictureMode()
+                || (hubPicker != null && hubPicker.pending())) return false;
+        hubReconnect = hubSessionLease.offerRecovery(hubStartupTrace, error);
+        if (hubReconnect == null) return false;
+        boolean custom = getIntent().getBooleanExtra("HubCustomResolution", false);
+        launchHubReconnect(StopSource.RECOVERY, hubPreparedOrientation(), custom ? displayWidth : 0,
+                custom ? displayHeight : 0, custom ? Math.round(prefConfig.fps) : 0,
+                getIntent().getBooleanExtra("HubAutoRotate", false));
+        return true;
+    }
+
+    private void launchHubReconnect(StopSource source, int degrees, int width, int height, int fps, boolean automatic) {
+        displayedFailureDialog = true; quitOnStop = false;
+        stopConnection(source);
+        if (!connectionStopRequested) hubReconnect.nativeStopped();
         Intent reconnect = new Intent().setClassName(getPackageName(), "com.limelight.streamhub.HubActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra("HubReconnect", true).putExtra("HubReconnectMode", streamHubMode)
-                .putExtra("HubLeaseId", getIntent().getStringExtra("HubLeaseId"))
                 .putExtra("HubRequestId", getIntent().getStringExtra("HubRequestId"))
                 .putExtra("HubOrientation", degrees).putExtra("HubLink", getIntent().getStringExtra("HubLink"))
-                .putExtra("HubAutoRotate", getIntent().getBooleanExtra("HubAutoRotate", false))
+                .putExtra("HubAutoRotate", automatic)
                 .putExtra("HubTargetWidth", width).putExtra("HubTargetHeight", height).putExtra("HubTargetFps", fps);
+        hubReconnect.attach(reconnect);
         finish(); startActivity(reconnect);
     }
 
@@ -1623,7 +1773,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             return;
         }
 
-        boolean autoEnter = connected && suppressPipRefCount == 0;
+        boolean autoEnter = connected && suppressPipRefCount == 0 && (hubPicker == null || !hubPicker.pending());
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             setPictureInPictureParams(getPictureInPictureParams(autoEnter));
@@ -1690,6 +1840,15 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && hubPicker != null) {
+            hubPicker.finishReturn();
+            restorePickerOutput();
+            watchPickerFrame(true);
+        }
+        if (!hasFocus && hubStartupTrace != null) {
+            // A transient overlay can take focus before the first new frame is rendered.
+            hubStartupTrace.cancelPickerFrame();
+        }
         if (!hasFocus) hubWindowSwitchShortcut.reset();
         if (hasFocus && hubShortcutForeground) com.limelight.streamhub.HubSystemShortcuts.activate(hubShortcutTarget);
         else com.limelight.streamhub.HubSystemShortcuts.deactivate(hubShortcutTarget);
@@ -2149,10 +2308,13 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        if (hubPicker != null) hubPicker.close();
+        if (hubTransfer != null) hubTransfer.close();
+        HubMediaBudget.SHARED.stop(hubNetworkLadder);
         com.limelight.streamhub.HubSystemShortcuts.deactivate(hubShortcutTarget);
         super.onDestroy();
-        if (hubSessionLease != null && !connectionStopRequested && !hubRotationReconnect) {
-            if (conn != null && attemptedConnection) stopConnection();
+        if (hubSessionLease != null && !connectionStopRequested && hubReconnect == null) {
+            if (conn != null && attemptedConnection) stopConnection(StopSource.DESTROY);
             else new Thread(hubSessionLease::end, "Hub-EndUnusedLease").start();
         }
         if (hubRotationMonitor != null) hubRotationMonitor.close();
@@ -2160,8 +2322,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         if (hubDesktopInput != null) hubDesktopInput.close();
         if (streamHubInputToolbar != null) streamHubInputToolbar.dispose();
         if (notificationOverlayView != null) notificationOverlayView.removeCallbacks(hubHideAdvisory);
-        commitTextHandler.removeCallbacks(flushCommitTextQueue);
-        commitTextQueue.clear();
+        clearPendingCommitText();
 
         instance = null;
 
@@ -2203,7 +2364,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     protected void onPause() {
+        if (hubPicker != null) hubPicker.finishReturn();
+        if (hubStartupTrace != null) hubStartupTrace.cancelPickerFrame();
         hubShortcutForeground = false;
+        if (hubTransfer != null) hubTransfer.onRemoteFocusLost();
         com.limelight.streamhub.HubSystemShortcuts.deactivate(hubShortcutTarget);
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
@@ -2214,7 +2378,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             // Ungrab input to prevent further input device notifications
             setInputGrabState(false);
             // Home can resume before onStop; publish the cleanup barrier first.
-            if (isHubManagedSession() && !hubRotationReconnect) stopConnection();
+            if (isHubManagedSession() && hubReconnect == null) stopConnection(StopSource.FINISHING);
         }
 
         super.onPause();
@@ -2226,12 +2390,87 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         HubAurora.setVideoVisible(this, true);
     }
 
+    private boolean canTransfer() {
+        return hubTransfer != null && connected && conn != null && conn.isInputEnabled() && hubReconnect == null
+                && !connectionStopRequested && !isFinishing() && !isDestroyed()
+                && hubStartupTrace != null && hubSessionLease != null && hubSessionLease.isActiveVideo(hubStartupTrace)
+                && hubStartupTrace.acceptsMedia();
+    }
+
+    private boolean canPasteFromRemote() {
+        return hubShortcutForeground && hasWindowFocus() && surfaceCreated && !pickerOutputSuspended && !isInPictureInPictureMode()
+                && pickerStream == null && !hubPicker.pending() && hubPicker.unlocked();
+    }
+
+    private boolean launchPicker(Intent intent, int requestCode) {
+        if (!canTransfer() || !surfaceCreated || !hubShortcutForeground || isInPictureInPictureMode()) return false;
+        releaseHubTouches();
+        NvConnection media = conn;
+        HubSessionLease lease = hubSessionLease;
+        var video = hubStartupTrace;
+        java.util.function.BooleanSupplier stream = () -> conn == media && hubSessionLease == lease
+                && hubStartupTrace == video && connected && !connectionStopRequested && lease.isActiveVideo(video);
+        // A partial picker can leave the live Surface visible. Switch only on surfaceDestroyed.
+        if (hubPicker.launch(intent, requestCode, stream)) {
+            pickerStream = stream;
+            hubStartupTrace.cancelPickerFrame();
+            hubStartupTrace.event("picker-open");
+            return true;
+        }
+        return false;
+    }
+
+    private void watchPickerFrame(boolean focused) {
+        if (focused && hubTransfer != null) hubTransfer.onRemoteForeground();
+        if (pickerStream == null || hubPicker.pending() || !focused || !hubShortcutForeground || !surfaceCreated
+                || pickerOutputSuspended || connectionStopRequested || !connected || isInPictureInPictureMode()) return;
+        hubStartupTrace.awaitPickerFrame(pickerStream);
+    }
+
+    private void finishPickerFrame(java.util.function.BooleanSupplier stream) {
+        if (stream != pickerStream || !stream.getAsBoolean() || !hubShortcutForeground || !hasWindowFocus()
+                || !surfaceCreated || pickerOutputSuspended || hubPicker.pending()) return;
+        pickerStream = null;
+        hubTransfer.onRemoteForeground();
+    }
+
+    private void restorePickerOutput() {
+        if (!pickerOutputSuspended || !surfaceCreated || connectionStopRequested || hubPicker.pending()) return;
+        // A late surfaceChanged or focus callback can deliver the first valid replacement.
+        Surface surface = streamView.getHolder().getSurface();
+        if (surface.isValid() && decoderRenderer.resumePickerOutput(surface)) pickerOutputSuspended = false;
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (hubPicker != null && hubPicker.pending()) state.putBoolean("HubPickerOpen", true);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (hubPicker == null || !hubPicker.complete(requestCode)) return;
+        restorePickerOutput();
+        if (pickerStream == null || !pickerStream.getAsBoolean()) {
+            pickerStream = null;
+            android.util.Log.i("HubConnection", "picker-stream-changed");
+            hubTransfer.result(requestCode, RESULT_CANCELED, null);
+            return;
+        }
+        hubStartupTrace.event("picker-return");
+        watchPickerFrame(hasWindowFocus());
+        hubTransfer.result(requestCode, resultCode, data);
+    }
+
     @Override
     protected void onStop() {
+        if (hubTabletStartup != null) hubTabletStartup.close();
         HubAurora.setVideoVisible(this, false);
         super.onStop();
+        if (hubPicker != null && hubPicker.retain() && connected && !connectionStopRequested && hubReconnect == null)
+            return;
+        if (hubPicker != null) hubPicker.close();
         if (hubRotationMonitor != null) hubRotationMonitor.close();
-        if (getIntent().getBooleanExtra("HubManaged", false) && !hubRotationReconnect) quitOnStop = true;
+        if (getIntent().getBooleanExtra("HubManaged", false) && hubReconnect == null) quitOnStop = true;
 
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
@@ -2249,9 +2488,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
         if (conn != null) {
             displayedFailureDialog = true;
-            stopConnection();
+            stopConnection(StopSource.STOP);
         }
-        if (hubSessionLease != null && !connectionStopRequested && !hubRotationReconnect)
+        if (hubSessionLease != null && !connectionStopRequested && hubReconnect == null)
             new Thread(hubSessionLease::end, "Hub-EndLease").start();
         if (conn != null && decoderRenderer != null && prefConfig != null) {
             int videoFormat = decoderRenderer.getActiveVideoFormat();
@@ -2337,6 +2576,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     private void setInputGrabState(boolean grab) {
+        if (!grab && (hubTouchGesture != null || hubScreenTouch != null)) releaseHubTouches();
         // Grab/ungrab the mouse cursor
         if (inputCaptureProvider != null && grab) {
             inputCaptureProvider.enableCapture();
@@ -2519,6 +2759,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     };
     @Override protected void onResume() {
         super.onResume(); hubShortcutForeground = true;
+        watchPickerFrame(hasWindowFocus());
         if (hasWindowFocus()) com.limelight.streamhub.HubSystemShortcuts.activate(hubShortcutTarget);
     }
     private void sendHubWindowSwitch(boolean reverse) {
@@ -3003,20 +3244,76 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
     }
 
-    private void releaseHubTouches() {
-        hubGestureActive=false;
-        if(connected && conn!=null) {
-            conn.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL,0,0,0,0,0,0,MoonBridge.LI_ROT_UNKNOWN);
-            for (TouchContext touch : touchContextMap) {
-                if (touch != null) touch.cancelTouch();
-                if (touch instanceof AbsoluteTouchContext) ((AbsoluteTouchContext) touch).resetCompatibilityScroll();
-            }
+    private static void prepareForFloatingMouse(TouchContext[] contexts) {
+        for (TouchContext touch : contexts) {
+            if (touch instanceof TrackpadContext) ((TrackpadContext) touch).onExternalButtonDown();
+            else if (touch instanceof AbsoluteTouchContext) touch.cancelTouch();
         }
     }
-    private View hubTouchModes(Runnable changed) {
-        return HubGamePanelBridge.touchModes(this, prefConfig.touchscreenTrackpad,
-                this::releaseHubTouches, this::applyMouseMode, changed);
+
+    private void releaseHubTouches() {
+        if (streamHubInputToolbar != null) streamHubInputToolbar.releaseMouse();
+        resetHubSurface(false);
+        for (TouchContext touch : trackpadContextMap) {
+            if (touch != null) touch.cancelTouch();
+        }
     }
+
+    private void resetHubSurface(boolean startingGesture) {
+        boolean cancelNative = (hubTouchGesture == null && hubScreenTouch == null)
+                || (hubGestureActive && hubGestureNative && (hubScreenTouch == null || !hubScreenTouch.active()));
+        if (hubTouchGesture != null || hubScreenTouch != null) {
+            if (hubTouchGesture != null) hubTouchGesture.cancel();
+            if (hubScreenTouch != null) hubScreenTouch.cancel();
+            threeFingerDownTime = fourFingerDownTime = fiveFingerDownTime = 0;
+            if (!startingGesture) hubViewportAwaitDown = true;
+        }
+        hubGestureActive = false;
+        if (cancelNative && connected && conn != null) {
+            conn.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL,0,0,0,0,0,0,MoonBridge.LI_ROT_UNKNOWN);
+        }
+        for (TouchContext touch : touchContextMap) {
+            // A second tap on the same trackpad can still become a double-click or drag.
+            if (startingGesture && touch instanceof TrackpadContext && ((TrackpadContext) touch).hasPendingClick()) continue;
+            if (touch != null) touch.cancelTouch();
+            if (touch instanceof AbsoluteTouchContext) ((AbsoluteTouchContext) touch).resetCompatibilityScroll();
+        }
+    }
+
+    private RadioGroup hubTouchModes(Runnable changed) {
+        RadioGroup choices = (RadioGroup) HubGamePanelBridge.touchModes(
+                this, prefConfig.touchscreenTrackpad, this::releaseHubTouches, this::applyMouseMode, changed);
+        if (hubTouchGesture != null) choices.clearCheck();
+        return choices;
+    }
+
+    private boolean hubInputAllowed() {
+        return connected && !connectionStopRequested && conn != null && conn.isInputEnabled();
+    }
+
+    private void forwardHubScreenDown(View view, MotionEvent down) {
+        if (hubGestureNative) trySendTouchEvent(view, down);
+        else handleTouchInput(down, touchContextMap, view != streamView);
+    }
+
+    private boolean supportsHubGestures() {
+        return isHubManagedSession() && RtStreamSession.REMOTE.equals(streamHubMode)
+                && !onExternelDisplay && allowChangeMouseMode;
+    }
+
+    private void selectHubInputMode(int mode) {
+        releaseHubTouches();
+        getSharedPreferences("streamhub_controls", MODE_PRIVATE).edit().putInt("input_mode", mode).apply();
+        applyHubInputMode(mode);
+    }
+
+    private void applyHubInputMode(int mode) {
+        if (mode == HubGamePanelBridge.GESTURE_MODE && !supportsHubGestures()) {
+            mode = HubGamePanelBridge.directTouchMode(this);
+        }
+        applyMouseMode(HubGamePanelBridge.mouseMode(mode), mode == HubGamePanelBridge.GESTURE_MODE);
+    }
+
     private TouchContext getTouchContext(int actionIndex, TouchContext[] inputContextMap)
     {
         if (actionIndex < inputContextMap.length) {
@@ -3039,7 +3336,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 streamView.requestFocus();
                 Rect visibleFrame = new Rect();
                 streamView.getWindowVisibleDisplayFrame(visibleFrame);
-                boolean keyboardVisible = streamView.getRootView().getHeight() - visibleFrame.bottom > UiHelper.dpToPx(this, 120);
+                boolean keyboardVisible = RtInputToolbar.imeVisible(streamView.getRootWindowInsets(),
+                        streamView.getRootView().getHeight() - visibleFrame.bottom > UiHelper.dpToPx(this, 120));
                 if (keyboardVisible) hideStreamKeyboard();
                 else streamView.post(() -> {
                     if (isHubManagedSession() && (isFinishing() || isDestroyed() || !streamView.onCheckIsTextEditor())) return;
@@ -3761,7 +4059,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         return true;
                     }
 
-                    if (prefConfig.enableMultiTouchGestures || !prefConfig.enableMultiTouchScreen) {
+                    if ((hubTouchGesture != null || hubScreenTouch != null) && (event.getActionMasked() == MotionEvent.ACTION_CANCEL
+                            || (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0)) {
+                        resetHubSurface(false);
+                        return true;
+                    }
+                    if (prefConfig.enableMultiTouchGestures || !prefConfig.enableMultiTouchScreen || hubScreenTouch != null) {
                         int pointerCount = event.getPointerCount();
                         if (pointerCount > 2) {
                             int eventAction = event.getActionMasked();
@@ -3779,8 +4082,13 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     }
 
                     if (isHubManagedSession()) {
+                        if (hubScreenTouch != null && !hubInputAllowed()) {
+                            resetHubSurface(false);
+                            return true;
+                        }
                         if(event.getActionMasked()==MotionEvent.ACTION_DOWN) {
-                            releaseHubTouches();
+                            // A split DOWN on the surface can coexist with a finger on the wheel.
+                            resetHubSurface(true);
                             hubGestureActive=true;
                             boolean login=hubDesktopInput!=null && hubDesktopInput.locked();
                             float[] point=getStreamViewRelativeNormalizedXY(view,event,event.getActionIndex());
@@ -3789,10 +4097,29 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                             hubGestureNative=!prefConfig.touchscreenTrackpad && (login ||
                                     prefConfig.enableMultiTouchScreen && !caption && !taskbar &&
                                     !HubGamePanelBridge.compatibleTouch(this));
+                            if (hubScreenTouch != null && !login) hubScreenTouch.begin(event);
                             if(hubDesktopInput!=null)hubDesktopInput.traceGesture(login,caption,hubGestureNative);
+                        }
+                        if (hubScreenTouch != null) {
+                            if (!hubGestureActive) return true;
+                            if (hubScreenTouch.active() && hubScreenTouch.consume(view, event)) {
+                                if (!hubScreenTouch.active()) hubGestureActive = false;
+                                return true;
+                            }
                         }
                         boolean nativeGesture=hubGestureActive && hubGestureNative;
                         if(event.getActionMasked()==MotionEvent.ACTION_UP || event.getActionMasked()==MotionEvent.ACTION_CANCEL)hubGestureActive=false;
+                        if (hubTouchGesture != null) {
+                            boolean inputAllowed = hubInputAllowed();
+                            if (!nativeGesture) {
+                                hubTouchGesture.handle(view, event, inputAllowed);
+                                return true;
+                            }
+                            if (!inputAllowed) {
+                                hubGestureActive = false;
+                                return true;
+                            }
+                        }
                         // A gesture never falls through from partially delivered touch to mouse.
                         if(nativeGesture) {
                             trySendTouchEvent(view,event);
@@ -4019,6 +4346,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     private void cancelStaleTouchState(MotionEvent event, View view) {
+        if (hubTouchGesture != null || hubScreenTouch != null) {
+            resetHubSurface(false);
+            return;
+        }
         MotionEvent cancelEvent = MotionEvent.obtain(event);
         cancelEvent.setAction(MotionEvent.ACTION_CANCEL);
         view.dispatchTouchEvent(cancelEvent);
@@ -4141,6 +4472,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouch(View view, MotionEvent event) {
+        if (streamHubInputToolbar != null && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                && streamHubInputToolbar.dragHeldMouse(event)) return true;
         if (streamHubInputToolbar != null && isHubManagedSession()
                 && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
             // The stream surface receives touches outside the floating control
@@ -4225,20 +4558,47 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         return hubConnectionStop.getCount() != 0;
     }
 
-    private void stopConnection() {
+    public static HubStopStage hubStopStage() {
+        return hubConnectionStop.stage;
+    }
+
+    private void stopConnection(StopSource source) {
         final boolean hubManaged = getIntent().getBooleanExtra("HubManaged", false);
         if (!connectionStopRequested && conn != null && (connecting || connected || (hubManaged && attemptedConnection))) {
             connectionStopRequested = true;
+            if (hubManaged && connected) {
+                // Drain the old connection before the next one can acquire the shared native bridge.
+                clearPendingCommitText();
+                try { releaseHubTouches(); }
+                catch (RuntimeException error) { LimeLog.warning("Touch release during disconnect: " + error); }
+                try { conn.setInputEnabled(false); }
+                catch (RuntimeException error) { LimeLog.warning("Input release during disconnect: " + error); }
+            } else if (streamHubInputToolbar != null) streamHubInputToolbar.releaseMouse();
+            pickerStream = null;
+            if (hubStartupTrace != null) hubStartupTrace.cancelPickerFrame();
+            HubMediaBudget.SHARED.stop(hubNetworkLadder);
+            if (hubSessionLease != null) {
+                hubSessionLease.stopRequested(hubStartupTrace, source);
+                if (hubTabletStartup != null) hubTabletStartup.close();
+                // A host disconnect and a service shutdown share the same native end code.
+                if (source == StopSource.NATIVE_GRACEFUL && !isFinishing() && !isDestroyed()
+                        && hubSessionLease.isActiveVideo(hubStartupTrace)) {
+                    Toast.makeText(getApplicationContext(), isHubManagedTablet()
+                            ? "电脑端已结束无线副屏" : "电脑端已结束远程控制", Toast.LENGTH_LONG).show();
+                }
+            }
             final NvConnection stoppingConnection = conn;
             final NvHTTP stoppingHttp = httpConn;
             // Tablet uses its existing media quit; remote ends are lease-scoped
             // by the product host. Rotation retains both app and lease.
-            final boolean shouldQuit = HubSessionLease.shouldQuitBackend(hubManaged, streamHubMode, quitOnStop, hubRotationReconnect);
-            final CountDownLatch stopFinished = hubManaged ? new CountDownLatch(1) : null;
+            final HubSessionLease.Reconnect reconnect = hubReconnect;
+            final boolean shouldQuit = HubSessionLease.shouldQuitBackend(hubManaged, streamHubMode, quitOnStop, reconnect != null);
+            final HubStop stopFinished = hubManaged ? new HubStop(1) : null;
             if (stopFinished != null) hubConnectionStop = stopFinished;
             connecting = connected = false;
             if (hubDesktopInput != null) { hubDesktopInput.close(); hubDesktopInput = null; }
-            setHubConnectionState(hubRotationReconnect ? "正在调整画面并重连…" : "正在结束连接…");
+            setHubConnectionState(source == StopSource.RECOVERY ? "串流中断，正在尝试恢复…"
+                    : reconnect != null ? "正在调整画面并重连…" : "正在结束连接…");
             updatePipAutoEnter();
 
             if (controllerHandler != null) controllerHandler.stop();
@@ -4262,8 +4622,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         // Rotation is a session-preserving reconfigure. Calling
                         // quitApp here changes the host to IDLE and forces a
                         // full virtual-display teardown before the new activity.
-                        if (stoppingHttp != null && shouldQuit && !hubRotationReconnect) {
+                        if (stoppingHttp != null && shouldQuit) {
                             try {
+                                if (stopFinished != null) stopFinished.stage = HubStopStage.TABLET_QUIT;
                                 if (!hubManaged) sleep(1000);
                                 stoppingHttp.quitApp();
                                 if (!hubManaged) Game.this.runOnUiThread(() -> Toast.makeText(Game.this, Game.this.getResources().getString(R.string.applist_quit_success) + " " + AppView.getDisplayAppName(appName), Toast.LENGTH_LONG).show());
@@ -4273,12 +4634,16 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                             }
                         }
                     } finally {
-                        // Rotation is a stream-preserving reconfiguration. Keep the
-                        // lease heartbeat alive so the host can reuse the healthy
-                        //副屏引擎 and only change its display mode. Ordinary exits
-                        // still end the lease and clean the virtual display.
+                        // A cancelled switch must drain its lease before lifting the stop barrier.
                         try {
-                            if (hubSessionLease != null && !hubRotationReconnect) hubSessionLease.endAfterStream();
+                            if (hubSessionLease != null && (reconnect == null || reconnect.nativeStopped())) {
+                                if (stopFinished != null) {
+                                    if (RtStreamSession.REMOTE.equals(streamHubMode)) stopFinished.stage = HubStopStage.REMOTE_END;
+                                    else if (RtStreamSession.TABLET.equals(streamHubMode)) stopFinished.stage = HubStopStage.TABLET_END;
+                                }
+                                if (reconnect == null) hubSessionLease.endAfterStream();
+                                else reconnect.endStoppedStream();
+                            }
                         } finally {
                             if (stopFinished != null) stopFinished.countDown();
                         }
@@ -4292,7 +4657,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public boolean stageFailed(final String stage, final int portFlags, final int errorCode) {
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
-        final int portTestResult = portFlags == 0 ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
+        final int portTestResult = portFlags == 0 || isHubManagedSession() ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
                 MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
 
         if (errorCode == 0 && portFlags != 0 && (portTestResult == MoonBridge.ML_TEST_RESULT_INCONCLUSIVE || portTestResult == 0)) {
@@ -4311,7 +4676,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 if (!displayedFailureDialog) {
                     displayedFailureDialog = true;
                     setHubConnectionState("连接失败，请返回后重试");
-                    if (isHubManagedSession()) { quitOnStop = true; stopConnection(); }
+                    if (isHubManagedSession()) { quitOnStop = true; stopConnection(StopSource.STAGE_FAILED); }
                     LimeLog.severe(stage + " failed: " + errorCode);
 
                     // If video initialization failed and the surface is still valid, display extra information for the user
@@ -4335,7 +4700,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                         }
                     }
 
-                    if (portFlags != 0) {
+                    if (isHubManagedSession()) {
+                        if (errorCode == 403) dialogText += "\n请在电脑端检查此设备的远控或副屏权限。";
+                        else if ("video stream initialization".equals(stage)) dialogText += "\n请降低分辨率或更换解码设置后重试。";
+                        else dialogText += "\n请检查电脑端 InPalm 的串流状态和当前网络，然后重新连接。";
+                    } else if (portFlags != 0) {
                         dialogText += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
                                 MoonBridge.stringifyPortFlags(portFlags, "\n");
                     }
@@ -4368,23 +4737,26 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void connectionTerminated(final int errorCode) {
-        if (hubSessionLease != null && !hubRotationReconnect && !connectionStopRequested &&
-                errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
+        if (hubSessionLease != null && hubReconnect == null && !connectionStopRequested) {
             hubSessionLease.terminated(hubStartupTrace, errorCode);
         }
         // Start native cleanup before the optional network diagnostic, which can block.
-        if (isHubManagedSession() && !hubRotationReconnect) runOnUiThread(() -> {
-            if (!hubRotationReconnect && !connectionStopRequested) stopConnection();
+        final StopSource stopSource = errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION
+                ? StopSource.NATIVE_GRACEFUL : StopSource.NATIVE_ERROR;
+        if (isHubManagedSession() && hubReconnect == null) runOnUiThread(() -> {
+            if (hubReconnect == null && !connectionStopRequested && !recoverInterruptedStream(errorCode))
+                stopConnection(stopSource);
         });
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
-        final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
+        final int portFlags = isHubManagedSession() ? 0 : MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
         final int portTestResult = portFlags == 0 ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
                 MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
 
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (hubReconnect != null) return;
                 // Let the display go to sleep now
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -4398,7 +4770,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 if (!displayedFailureDialog) {
                     displayedFailureDialog = true;
                     LimeLog.severe("Connection terminated: " + errorCode);
-                    stopConnection();
+                    stopConnection(stopSource);
 
                     // Display the error dialog if it was an unexpected termination.
                     // Otherwise, just finish the activity immediately.
@@ -4443,7 +4815,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                             }
                         }
 
-                        if (portFlags != 0) {
+                        if (isHubManagedSession() && HubSessionLease.transportInterrupted(errorCode)) {
+                            message = "串流传输中断（" + errorCode + "）。请检查网络与电脑端会话状态，再手动连接。";
+                        } else if (portFlags != 0) {
                             message += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
                                     MoonBridge.stringifyPortFlags(portFlags, "\n");
                         }
@@ -4502,7 +4876,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (connectionStopRequested || isFinishing() || isDestroyed()) return;
+                if (connectionStopRequested || isFinishing() || isDestroyed()
+                        || (hubStartupTrace != null && hubStartupTrace.mediaEnded())) return;
                 if (spinner != null) {
                     spinner.dismiss();
                     spinner = null;
@@ -4622,6 +4997,10 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
 
         LimeLog.info("surfaceChanged-->"+width+" x "+height + "----"+displayWidth+" x "+displayHeight);
+        if (hubPicker != null && !hubPicker.pending()) {
+            restorePickerOutput();
+            watchPickerFrame(hasWindowFocus());
+        }
 
         if (!attemptedConnection) {
             attemptedConnection = true;
@@ -4667,8 +5046,16 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        if (hubTabletStartup != null) hubTabletStartup.close();
         if (!surfaceCreated) {
             throw new IllegalStateException("Surface destroyed before creation!");
+        }
+
+        surfaceCreated = false;
+        if (hubStartupTrace != null) hubStartupTrace.cancelPickerFrame();
+        if (hubPicker != null && hubPicker.retainOnSurfaceLoss() && connected && !connectionStopRequested && hubReconnect == null) {
+            if (!pickerOutputSuspended) pickerOutputSuspended = decoderRenderer.suspendPickerOutput();
+            if (pickerOutputSuspended) return;
         }
 
         if (attemptedConnection) {
@@ -4676,7 +5063,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             decoderRenderer.prepareForStop();
 
             if (connected) {
-                stopConnection();
+                stopConnection(StopSource.SURFACE);
             }
         }
     }
@@ -4767,6 +5154,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     @Override
     public boolean needsPerfUpdates() { return isHubManagedSession(); }
 
+    private boolean allowAdaptiveBitrate;
     private volatile HubNetworkLadder hubNetworkLadder;
     private volatile HubStreamLoadPolicy hubStreamLoadPolicy;
     @Override
@@ -4776,7 +5164,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     public void onNetworkSample(long nowMs, int lostFrames, int totalFrames, int rttMs) {
         HubNetworkLadder ladder = hubNetworkLadder;
         if (ladder != null) {
-            ladder.sample(nowMs, lostFrames, totalFrames, rttMs);
+            HubMediaBudget.SHARED.sample(ladder, nowMs, lostFrames, totalFrames, rttMs);
             updateHubManagedNetworkWarning();
         }
     }
@@ -4856,10 +5244,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
         }
         int panelModeId = currentDisplay.getMode().getModeId();
         int requestedPanelModeId = getWindow().getAttributes().preferredDisplayModeId;
-        runOnUiThread(() -> com.limelight.streamhub.HubSessionDiagnostics.performance(this, prefConfig.fps,
-                panelHz, desiredRefreshRate, panelModeId, requestedPanelModeId,
-                getIntent().getIntExtra("HubPreparedFps", 0),
-                receivedFps, renderedFps, decodeMs, rttMs, lostFrames, totalFrames));
+        var video = hubStartupTrace;
+        if (video == null) return;
+        runOnUiThread(() -> {
+            if (connectionStopRequested || !hubSessionLease.isActiveVideo(video)) return;
+            video.performance(prefConfig.fps, panelHz, desiredRefreshRate, panelModeId, requestedPanelModeId,
+                    getIntent().getIntExtra("HubPreparedFps", 0),
+                    receivedFps, renderedFps, decodeMs, rttMs, lostFrames, totalFrames);
+        });
     }
 
     private Display currentStreamingDisplay() {
@@ -4983,6 +5375,12 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     public void rotateScreen() {
+        if (isHubManagedTablet() && !onExternelDisplay) {
+            // A manual turn must survive the host reconfiguration even when the sensor stays still.
+            int degrees = hubPreparedOrientation();
+            if (connected) rotateHubTablet(degrees % 180 == 0 ? degrees + 90 : degrees - 90, false);
+            return;
+        }
         if (currentOrientation == Configuration.ORIENTATION_LANDSCAPE) {
             currentOrientation = Configuration.ORIENTATION_PORTRAIT;
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
@@ -5010,8 +5408,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
      */
     private void initMouseMode() {
         if (isHubManagedSession()) {
-            int mode = HubGamePanelBridge.inputMode(this);
-            applyMouseMode(mode == 1 ? 0 : mode == 2 ? 2 : 1);
+            applyHubInputMode(HubGamePanelBridge.inputMode(this));
             return;
         }
         String[] mouseModes = getResources().getStringArray(R.array.mouse_mode_names);
@@ -5133,6 +5530,15 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     }
 
     private void applyMouseMode(int mode) {
+        applyMouseMode(mode, false);
+    }
+
+    private void applyMouseMode(int mode, boolean gestureMode) {
+        if (hubTouchGesture != null) hubTouchGesture.cancel();
+        if (hubScreenTouch != null) hubScreenTouch.cancel();
+        hubTouchGesture = gestureMode ? new HubTouchGesture(streamView, panZoomHandler, conn) : null;
+        hubScreenTouch = !gestureMode && (mode == 0 || mode == 1) && supportsHubGestures()
+                ? new HubScreenTouch(streamView, conn, this::forwardHubScreenDown) : null;
         switch (mode) {
             case 0: // Multi-touch
             prefConfig.enableMultiTouchScreen = true;
@@ -5154,7 +5560,8 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 break;
         }
 
-        //Initialize touch contexts
+        TrackpadContext.RemoteGesture remoteGesture = mode == 2 && isHubManagedSession()
+                && RtStreamSession.REMOTE.equals(streamHubMode) ? new TrackpadContext.RemoteGesture(this) : null;
         for (int i = 0; i < touchContextMap.length; i++) {
             if (touchContextMap[i] != null) touchContextMap[i].cancelTouch();
             if (mode == 4) {
@@ -5165,7 +5572,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             } else if (mode == 3) {
                 touchContextMap[i] = new RelativeTouchContext(conn, i, REFERENCE_HORIZ_RES, REFERENCE_VERT_RES, streamView, prefConfig);
             } else {
-                touchContextMap[i] = new TrackpadContext(conn, i);
+                touchContextMap[i] = new TrackpadContext(conn, i, remoteGesture);
             }
         }
 
@@ -5209,8 +5616,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 + "\n刷新率状态：" + (HubDisplayModePolicy.isApplied(hubStreamingDisplay.getRefreshRate(), desiredRefreshRate,
                         hubStreamingDisplay.getMode().getModeId(), getWindow().getAttributes().preferredDisplayModeId)
                         ? "已应用" : "系统调度")
-                + "\n目标码率：" + (prefConfig.bitrate / 1000) + " Mbps"
-                + (hubNetworkLadder == null ? "" : "\n网络建议码率：" + (hubNetworkLadder.recommendationKbps() / 1000f) + " Mbps（需下次连接时调整）")
+                + "\n初始请求码率：" + ((hubNetworkLadder == null ? prefConfig.bitrate : hubNetworkLadder.initialKbps()) / 1000f) + " Mbps"
+                + (hubNetworkLadder == null ? "" : "\n网络建议码率：" + (hubNetworkLadder.recommendationKbps() / 1000f) + " Mbps"
+                        + (allowAdaptiveBitrate ? "（自动，支持的电脑可在播放中调节）" : "（手动，保持请求值）"))
                 + (hubLastPerfAt == 0 ? "" : "\n统计时间：" + Math.max(0, (android.os.SystemClock.elapsedRealtime() - hubLastPerfAt) / 1000) + " 秒前")
                 + "\n\n实时统计\n" + stats;
     }
@@ -5335,6 +5743,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             }
         }
         return true;
+    }
+
+    private void clearPendingCommitText() {
+        commitTextHandler.removeCallbacks(flushCommitTextQueue);
+        commitTextQueue.clear();
     }
 
     private void enqueueCommitText(String text) {

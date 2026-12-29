@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Bitmap;
 import android.graphics.Path;
-import android.graphics.RadialGradient;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
@@ -35,6 +34,7 @@ final class HubGlass extends Drawable {
     private final float radius;
     private final boolean dark;
     private final boolean streaming;
+    private boolean controlPanel;
     private boolean veil;
     private int alpha = 255;
     private int generation;
@@ -44,11 +44,23 @@ final class HubGlass extends Drawable {
     private final Rect samplePixels = new Rect();
     private final RectF sampleDestination = new RectF();
     private Shader streamGradient;
-    private final Paint streamGlow = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     HubGlass(Context context, int radiusDp) { this(context, radiusDp, false); }
 
     HubGlass veil() { veil = true; return this; }
+
+    static HubGlass controlPanel(Context context) {
+        HubGlass glass = new HubGlass(context, 20, true);
+        glass.controlPanel = true;
+        return glass;
+    }
+
+    boolean videoFrostAllowed() {
+        return streaming && (controlPanel || HubTheme.optics(context).material() == HubOptics.DYNAMIC)
+                && !HubMotion.reduced(context) && !HubAurora.powerSaver(context);
+    }
+
+    boolean isStreaming() { return streaming; }
 
     int clearSample() {
         if (sample != null) { sample = null; sampleTarget = null; sampleSource = null; invalidateSelf(); }
@@ -80,31 +92,65 @@ final class HubGlass extends Drawable {
         private static final java.util.Set<Backdrop> attached = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
         private final View source;
         private final int radius;
-        private final boolean popup;
+        private final boolean rail;
+        private final GradientDrawable lens = new GradientDrawable();
+        private final GradientDrawable highlight = new GradientDrawable();
+        private boolean highContrast;
         private final int[] here = new int[2], there = new int[2];
         private final ViewTreeObserver.OnScrollChangedListener scroll = this::sampleChanged;
         private ViewTreeObserver observer;
         private Frost frost;
 
-        Backdrop(View source, int corner, boolean popup) {
+        Backdrop(View source, int corner, boolean rail) {
             super(source.getContext());
             this.source = source;
-            this.popup = popup;
+            this.rail = rail;
             radius = HubMotion.dp(getContext(), corner);
+            lens.setCornerRadius(radius);
+            highlight.setCornerRadius(radius);
+            highlight.setColor(android.graphics.Color.TRANSPARENT);
+            setMaterial(HubMotion.highContrast(getContext()));
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override public void getOutline(View view, Outline outline) {
-                    outline.setRoundRect(0, 0, getWidth(), getHeight(), radius);
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
                 }
             });
             setClipToOutline(true);
         }
 
+        private void setMaterial(boolean contrast) {
+            Context context = getContext();
+            highContrast = contrast;
+            boolean dark = HubTheme.isDark(context);
+            if (contrast) {
+                int solid = HubTheme.surface(context);
+                lens.setColors(new int[]{solid, solid});
+                lens.setStroke(HubMotion.dp(context, 1), HubTheme.controlBorder(context));
+                return;
+            }
+            lens.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+            int frost = dark ? 0xff54749a : 0xffdceafb;
+            lens.setColors(new int[]{
+                    androidx.core.graphics.ColorUtils.blendARGB(
+                            HubTheme.surface(context), frost, dark ? 0.12f : 0.28f),
+                    androidx.core.graphics.ColorUtils.blendARGB(
+                            HubTheme.background(context), frost, dark ? 0.12f : 0.28f)});
+            lens.setStroke(Math.max(1, HubMotion.dp(context, 1)), HubTheme.border(context));
+            highlight.setStroke(1, dark ? 0x42ffffff : 0xcaffffff);
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            lens.setBounds(0, 0, w, h);
+            int inset = HubMotion.dp(getContext(), 1);
+            highlight.setBounds(inset, inset, w - inset, h - inset);
+        }
+
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             observer = source.getViewTreeObserver();
-            if (!popup && observer.isAlive()) observer.addOnScrollChangedListener(scroll);
-            if (!popup) attached.add(this);
+            if (!rail && observer.isAlive()) observer.addOnScrollChangedListener(scroll);
+            attached.add(this);
         }
 
         @Override protected void onDetachedFromWindow() {
@@ -115,20 +161,43 @@ final class HubGlass extends Drawable {
             super.onDetachedFromWindow();
         }
 
-        void sampleChanged() { if (isShown() && hasWindowFocus() && HubTheme.decorativeMotion(getContext())) invalidate(); }
+        @Override public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            invalidate();
+        }
+
+        boolean canSample(boolean hardware, boolean focused) {
+            return android.os.Build.VERSION.SDK_INT >= 31 && hardware && focused
+                    && !HubMotion.highContrast(getContext()) && !HubAurora.videoVisible()
+                    && !HubAurora.powerSaver(getContext());
+        }
+
+        void sampleChanged() {
+            if (isShown() && canSample(isHardwareAccelerated(), hasWindowFocus())) invalidate();
+        }
         static void refresh(Context context) {
             for (Backdrop item : attached) if (item.getContext() == context) item.sampleChanged();
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            if (android.os.Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated() ||
-                    !HubTheme.decorativeMotion(getContext()) || (!popup && !hasWindowFocus()) || getWidth() == 0 || getHeight() == 0) return;
+            boolean contrast = HubMotion.highContrast(getContext());
+            if (highContrast != contrast) setMaterial(contrast);
+            boolean blur = canSample(canvas.isHardwareAccelerated(), hasWindowFocus());
+            if (blur) drawSample(canvas);
+            // Only the blurred sample may show through. Never reveal sharp text underneath.
+            lens.setAlpha(blur ? (HubTheme.optics(getContext()).heavy ? 208 : 148) : 255);
+            lens.draw(canvas);
+            if (!contrast) highlight.draw(canvas);
+        }
+
+        @android.annotation.TargetApi(31)
+        private void drawSample(Canvas canvas) {
             if (frost == null) frost = new Frost();
             getLocationOnScreen(here);
             source.getLocationOnScreen(there);
             ViewGroup parent = source.getRootView() instanceof ViewGroup ? (ViewGroup) source.getRootView() : null;
             HubAurora aurora = parent != null ? HubAurora.find(parent) : null;
-            frost.draw(canvas, this, source, aurora, here[0], here[1], there[0], there[1]);
+            frost.draw(canvas, this, rail ? null : source, aurora, here[0], here[1], there[0], there[1]);
         }
     }
 
@@ -158,9 +227,11 @@ final class HubGlass extends Drawable {
                     aurora.draw(recording);
                     recording.restoreToCount(saved);
                 }
-                recording.translate(sx - x + radius, sy - y + radius);
-                recording.clipRect(0, 0, source.getWidth(), source.getHeight());
-                source.draw(recording);
+                if (source != null) {
+                    recording.translate(sx - x + radius, sy - y + radius);
+                    recording.clipRect(0, 0, source.getWidth(), source.getHeight());
+                    source.draw(recording);
+                }
             } finally { layer.endRecording(); }
             int saved = output.save();
             output.translate(-radius, -radius);
@@ -171,19 +242,23 @@ final class HubGlass extends Drawable {
     }
 
     static int mistFill(boolean dark, boolean heavy, boolean veil) {
-        return dark ? (heavy ? (veil ? 0xf21b202c : 0xda1b202c) : (veil ? 0xeb202630 : 0xc4202630)) :
-                (heavy ? (veil ? 0xf4f7faff : 0xdaf7faff) : (veil ? 0xedf7faff : 0xc4f7faff));
+        int opacity = heavy ? (veil ? 0xf9 : 0xeb) : (veil ? 0xf5 : 0xe0);
+        return (opacity << 24) | (dark ? 0x232324 : 0xffffff);
     }
 
     static Drawable field(Context context) {
         float density = context.getResources().getDisplayMetrics().density;
         GradientDrawable focused = new GradientDrawable();
         focused.setColor(HubTheme.field(context));
-        focused.setCornerRadius(8 * density);
+        focused.setCornerRadius(HubTheme.CONTROL_RADIUS * density);
         focused.setStroke(Math.max(1, Math.round(2 * density)), HubTheme.focus(context));
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_focused}, focused);
-        states.addState(new int[]{}, new HubGlass(context, 8));
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(HubTheme.field(context));
+        normal.setCornerRadius(HubTheme.CONTROL_RADIUS * density);
+        normal.setStroke(Math.max(1, Math.round(density)), HubTheme.controlBorder(context));
+        states.addState(new int[]{}, normal);
         return states;
     }
 
@@ -206,21 +281,9 @@ final class HubGlass extends Drawable {
             if (streaming) {
                 sampleClip.reset();
                 sampleClip.addRoundRect(face, radius, radius, Path.Direction.CW);
-                streamGradient = new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
-                        0xff263647, 0xff161e2a, Shader.TileMode.CLAMP);
-                HubOptics optics = HubTheme.optics(context);
-                int primary = HubStreamUi.opticalTint(optics.primary), secondary = HubStreamUi.opticalTint(optics.secondary);
-                int highlight = HubStreamUi.opticalTint(optics.highlight);
-                streamGlow.setShader(new RadialGradient(bounds.right - bounds.width() * .12f,
-                        bounds.top + bounds.height() * .10f, Math.max(bounds.width(), bounds.height()) * .66f,
-                        new int[]{0x20_000000 | secondary, 0x0C_000000 | primary, 0x00_000000 | primary},
-                        new float[]{0, .44f, 1}, Shader.TileMode.CLAMP));
-                edge.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
-                        new int[]{0xB0_000000 | highlight, 0x76_000000 | secondary, 0x80_000000 | primary}, null, Shader.TileMode.CLAMP));
-            } else {
-                edge.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
-                        new int[]{dark ? 0xFF8098A9 : 0xFFFFFFFF, dark ? 0xFF46536A : 0xFFBCD9E6,
-                                dark ? 0xFF343843 : 0xFFCBD4E2}, null, Shader.TileMode.CLAMP));
+                streamGradient = new LinearGradient(bounds.left, bounds.top, bounds.left, bounds.bottom,
+                        0xFF202022, HubStreamUi.BACKGROUND, Shader.TileMode.CLAMP);
+                return;
             }
             sheen.setShader(new LinearGradient(bounds.left, bounds.top,
                     bounds.left + bounds.width() * 0.54f, bounds.top + bounds.height() * 0.55f,
@@ -230,13 +293,17 @@ final class HubGlass extends Drawable {
 
     @Override public void draw(Canvas canvas) {
         HubOptics optics = HubTheme.optics(context);
-        boolean flat = HubMotion.reduced(context) || HubAurora.powerSaver(context) || !streaming && !optics.enabled;
+        boolean highContrast = streaming && HubMotion.highContrast(context);
+        edge.setColor(streaming ? (highContrast ? HubStreamUi.TEXT : HubStreamUi.BORDER)
+                : HubTheme.border(context));
+        edge.setAlpha(streaming ? edge.getAlpha() * alpha / 255 : alpha);
+        float rimRadius = Math.max(0, radius - edge.getStrokeWidth() / 2f);
         if (streaming) {
-            fill.setShader(streamGradient);
+            fill.setShader(highContrast ? null : streamGradient);
             fill.setColor(HubStreamUi.SURFACE);
             fill.setAlpha(alpha);
             canvas.drawRoundRect(face, radius, radius, fill);
-            if (sample != null && !flat && optics.enabled) {
+            if (sample != null && videoFrostAllowed()) {
                 sampleTarget.getLocationOnScreen(targetLocation);
                 sampleSource.getLocationOnScreen(sourceLocation);
                 int x = targetLocation[0] - sourceLocation[0] + (int) face.left;
@@ -250,27 +317,21 @@ final class HubGlass extends Drawable {
                     canvas.drawBitmap(sample, samplePixels, sampleDestination, samplePaint);
                     canvas.restoreToCount(save);
                     fill.setShader(null);
-                    fill.setColor(optics.heavy ? 0xc6162332 : 0xc0131e2c);
+                    fill.setColor(optics.heavy ? 0xC0101011 : 0xB0101011);
                     fill.setAlpha(fill.getAlpha() * alpha / 255);
                     canvas.drawRoundRect(face, radius, radius, fill);
                 }
             }
-            if (!flat && optics.enabled) {
-                streamGlow.setAlpha(alpha);
-                canvas.drawRoundRect(face, radius, radius, streamGlow);
-            }
-            float rimRadius = Math.max(0, radius - edge.getStrokeWidth() / 2f);
             canvas.drawRoundRect(rim, rimRadius, rimRadius, edge);
             return;
         }
+        boolean flat = !optics.enabled || HubMotion.reduced(context) || HubAurora.powerSaver(context);
         fill.setColor(flat ? HubTheme.surface(context) : mistFill(dark, optics.heavy, veil));
         fill.setAlpha(fill.getAlpha() * alpha / 255);
         canvas.drawRoundRect(face, radius, radius, fill);
-        if (!flat) {
+        if (!flat)
             canvas.drawRoundRect(face, radius, radius, sheen);
-            float rimRadius = Math.max(0, radius - edge.getStrokeWidth() / 2f);
-            canvas.drawRoundRect(rim, rimRadius, rimRadius, edge);
-        }
+        canvas.drawRoundRect(rim, rimRadius, rimRadius, edge);
     }
 
     @Override public void getOutline(Outline outline) { outline.setRoundRect(getBounds(), radius); }

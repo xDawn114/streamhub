@@ -1326,9 +1326,9 @@ int LiSendTouchEvent(uint8_t eventType, uint32_t pointerId, float x, float y, fl
 
     holder->channelId = CTRL_CHANNEL_TOUCH;
 
-    // Allow move and hover events to be dropped if a newer one arrives, but don't allow
-    // state changing events like up/down/leave events to be dropped.
-    holder->enetPacketFlags = TOUCH_EVENT_IS_BATCHABLE(eventType) ? 0 : ENET_PACKET_FLAG_RELIABLE;
+    // Don't thin contact moves to 1 in 32 or block newer positions behind a lost one.
+    holder->enetPacketFlags = eventType == LI_TOUCH_EVENT_MOVE ? ENET_PACKET_FLAG_NO_THROTTLE :
+                              eventType == LI_TOUCH_EVENT_HOVER ? 0 : ENET_PACKET_FLAG_RELIABLE;
 
     holder->packet.touch.header.size = BE32(sizeof(SS_TOUCH_PACKET) - sizeof(uint32_t));
     holder->packet.touch.header.magic = LE32(SS_TOUCH_MAGIC);

@@ -31,121 +31,11 @@ final class HubAdvancedSettingsView {
     void build() {
         android.content.SharedPreferences prefs = HubAdvancedPreferences.active(activity);
         LinearLayout video = activity.card("视频 · 下次连接生效");
-        final View[] fps = new View[1];
-        fps[0] =
-                activity.settingLink(
-                        video,
-                        "帧率",
-                        "",
-                        v -> {
-                            String current =
-                                    HubAdvancedPreferences.active(activity)
-                                            .getString("list_fps", "60");
-                            String[] values = {"30", "60", "90", "120"};
-                            int selected = 4;
-                            for (int i = 0; i < values.length; i++)
-                                if (values[i].equals(current)) selected = i;
-                            HubStreamUi.hubDialog(activity)
-                                    .setTitle("帧率")
-                                    .setSingleChoiceItems(
-                                            new String[] {
-                                                "30 FPS", "60 FPS", "90 FPS", "120 FPS", "自定义…"
-                                            },
-                                            selected,
-                                            (d, which) -> {
-                                                d.dismiss();
-                                                if (which == 4) {
-                                                    showCustomFrameRate(fps[0]);
-                                                    return;
-                                                }
-                                                String value = values[which];
-                                                if (!HubAdvancedPreferences.save(
-                                                        activity,
-                                                        java.util.Map.of(
-                                                                "list_fps",
-                                                                value,
-                                                                "custom_refresh_rate",
-                                                                value))) return;
-                                                store.put("qualityPreset", "advanced");
-                                                activity.settingValue(fps[0], value + " FPS");
-                                            })
-                                    .setNegativeButton("取消", null)
-                                    .show();
-                        });
-        activity.settingValue(fps[0], prefs.getString("list_fps", "60") + " FPS");
-        final View[] bitrate = new View[1];
-        bitrate[0] =
-                activity.settingLink(
-                        video,
-                        "码率",
-                        "",
-                        v -> {
-                            LinearLayout input = activity.column();
-                            input.setPadding(dp(24), dp(8), dp(24), dp(8));
-                            EditText value = activity.field(input, "码率（Mbps）", "1–150", false);
-                            value.setInputType(
-                                    InputType.TYPE_CLASS_NUMBER
-                                            | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-                            value.setText(
-                                    scaledNumber(
-                                            prefs.getInt(
-                                                    "seekbar_bitrate_kbps",
-                                                    prefs.getInt("seekbar_bitrate", 18) * 1000),
-                                            1000));
-                            AlertDialog dialog =
-                                    HubStreamUi.hubDialog(activity)
-                                            .setTitle("码率")
-                                            .setView(input)
-                                            .setNegativeButton("取消", null)
-                                            .setPositiveButton("保存", null)
-                                            .create();
-                            dialog.setOnShowListener(
-                                    d ->
-                                            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                                                    .setOnClickListener(
-                                                            button -> {
-                                                                int selected;
-                                                                try {
-                                                                    selected =
-                                                                            scaledInput(
-                                                                                    value.getText()
-                                                                                            .toString(),
-                                                                                    1,
-                                                                                    150,
-                                                                                    1000);
-                                                                } catch (
-                                                                        IllegalArgumentException
-                                                                                error) {
-                                                                    value.setError(
-                                                                            "请输入1–150之间的数值，最多三位小数");
-                                                                    return;
-                                                                }
-                                                                if (!HubAdvancedPreferences.save(
-                                                                        activity,
-                                                                        java.util.Map.of(
-                                                                                "seekbar_bitrate_kbps",
-                                                                                selected))) return;
-                                                                store.put(
-                                                                        "qualityPreset",
-                                                                        "advanced");
-                                                                activity.settingValue(
-                                                                        bitrate[0],
-                                                                        scaledNumber(selected, 1000)
-                                                                                + " Mbps");
-                                                                dialog.dismiss();
-                                                            }));
-                            dialog.show();
-                        });
-        activity.settingValue(
-                bitrate[0],
-                prefs.contains("seekbar_bitrate_kbps") || prefs.contains("seekbar_bitrate")
-                        ? scaledNumber(
-                                        prefs.getInt(
-                                                "seekbar_bitrate_kbps",
-                                                prefs.getInt("seekbar_bitrate", 18) * 1000),
-                                        1000)
-                                + " Mbps"
-                        : "自动");
+        View fps = activity.settingLink(video, "帧率", "", this::showFrameRate);
+        activity.settingValue(fps, prefs.getString("list_fps", "60") + " FPS");
+        View bitrate = activity.settingLink(video, "码率", "", this::showBitrate);
+        String mbps = HubAdvancedPreferences.bitrateMbps(prefs);
+        activity.settingValue(bitrate, mbps.isEmpty() ? "自动" : mbps + " Mbps");
         preferenceChoice(
                 video,
                 "视频编码",
@@ -270,6 +160,91 @@ final class HubAdvancedSettingsView {
         if (!pipAvailable) pip.setTooltipText("当前系统不支持画中画。");
     }
 
+    private void showFrameRate(View row) {
+        String current = HubAdvancedPreferences.active(activity).getString("list_fps", "60");
+        String[] values = {"30", "60", "90", "120"};
+        int selected = java.util.Arrays.asList(values).indexOf(current);
+        var dialogBuilder = HubStreamUi.hubDialog(activity)
+                .setTitle("帧率")
+                .setSingleChoiceItems(new String[]{"30 FPS", "60 FPS", "90 FPS", "120 FPS", "自定义…"},
+                        selected < 0 ? values.length : selected, (dialog, which) -> {
+                            dialog.dismiss();
+                            if (which == values.length) showCustomFrameRate(row);
+                            else saveFrameRate(row, values[which]);
+                        })
+                .setNegativeButton("取消", null);
+        HubPresetMotion.show(dialogBuilder, false);
+    }
+
+    private boolean saveFrameRate(View row, String value) {
+        if (!HubAdvancedPreferences.save(activity,
+                java.util.Map.of("list_fps", value, "custom_refresh_rate", value))) return false;
+        store.put("qualityPreset", "advanced");
+        activity.settingValue(row, value + " FPS");
+        HubMotion.selected(HubActivity.settingSummary(row));
+        return true;
+    }
+
+    private void showCustomFrameRate(View row) {
+        LinearLayout input = numberForm();
+        EditText value = activity.field(input, "帧率（FPS）", "30–120", false);
+        value.setInputType(InputType.TYPE_CLASS_NUMBER);
+        value.setText(HubAdvancedPreferences.active(activity).getString("list_fps", "60"));
+        showNumberDialog("自定义帧率", input, null, () -> {
+            String selected = value.getText().toString().trim();
+            try {
+                int fps = Integer.parseInt(selected);
+                if (fps < 30 || fps > 120) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException error) {
+                value.setError("请输入30–120之间的整数");
+                return false;
+            }
+            return saveFrameRate(row, selected);
+        });
+    }
+
+    private LinearLayout numberForm() {
+        LinearLayout input = activity.column();
+        input.setPadding(dp(24), dp(8), dp(24), dp(8));
+        return input;
+    }
+
+    private void showNumberDialog(String title, LinearLayout input,
+            java.util.function.BooleanSupplier auto, java.util.function.BooleanSupplier save) {
+        AlertDialog.Builder builder = HubStreamUi.hubDialog(activity).setTitle(title).setView(input)
+                .setNegativeButton("取消", null).setPositiveButton("保存", null);
+        if (auto != null) builder.setNeutralButton("自动", null);
+        AlertDialog dialog = builder.create();
+        // Keep invalid edits and failed writes visible instead of auto-dismissing.
+        dialog.setOnShowListener(d -> {
+            if (auto != null) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                if (auto.getAsBoolean()) dialog.dismiss();
+            });
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (save.getAsBoolean()) dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
+    private void showBitrate(View row) {
+        LinearLayout input = numberForm();
+        EditText value = activity.field(input, "码率（Mbps）", "1–150", false);
+        value.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        value.setText(HubAdvancedPreferences.bitrateMbps(HubAdvancedPreferences.active(activity)));
+        showNumberDialog("码率", input, () -> saveBitrate(row, 0), () -> {
+            Integer selected = readNumber(value, 1, 150, 1000);
+            return selected != null && saveBitrate(row, selected);
+        });
+    }
+
+    private boolean saveBitrate(View row, int kbps) {
+        if (!HubAdvancedPreferences.saveBitrate(activity, kbps)) return false;
+        if (kbps > 0) store.put("qualityPreset", "advanced");
+        activity.settingValue(row, kbps == 0 ? "自动" : scaledNumber(kbps, 1000) + " Mbps");
+        return true;
+    }
+
     private void preferenceNumber(
             LinearLayout parent,
             String title,
@@ -280,89 +255,25 @@ final class HubAdvancedSettingsView {
             String unit,
             int multiplier,
             String note) {
-        final View[] row = {null};
-        java.util.function.IntFunction<String> format =
-                value ->
-                        value == 0 && multiplier == 1000
-                                ? "自动"
-                                : scaledNumber(value, multiplier) + " " + unit;
-        row[0] =
-                activity.settingLink(
-                        parent,
-                        title,
-                        "",
-                        v -> {
-                            LinearLayout input = activity.column();
-                            input.setPadding(dp(24), dp(8), dp(24), dp(8));
-                            EditText value =
-                                    activity.field(
-                                            input,
-                                            title + "（" + unit + "）",
-                                            min + "–" + max,
-                                            false);
-                            value.setInputType(
-                                    InputType.TYPE_CLASS_NUMBER
-                                            | (min < 0 ? InputType.TYPE_NUMBER_FLAG_SIGNED : 0)
-                                            | (multiplier > 1
-                                                    ? InputType.TYPE_NUMBER_FLAG_DECIMAL
-                                                    : 0));
-                            value.setText(
-                                    scaledNumber(
-                                            HubAdvancedPreferences.active(activity)
-                                                    .getInt(key, fallback),
-                                            multiplier));
-                            if (note != null) input.addView(activity.label(note, 13, mutedColor));
-                            AlertDialog dialog =
-                                    HubStreamUi.hubDialog(activity)
-                                            .setTitle(title)
-                                            .setView(input)
-                                            .setNegativeButton("取消", null)
-                                            .setPositiveButton("保存", null)
-                                            .create();
-                            dialog.setOnShowListener(
-                                    d ->
-                                            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                                                    .setOnClickListener(
-                                                            button -> {
-                                                                int selected;
-                                                                try {
-                                                                    selected =
-                                                                            scaledInput(
-                                                                                    value.getText()
-                                                                                            .toString(),
-                                                                                    min,
-                                                                                    max,
-                                                                                    multiplier);
-                                                                } catch (
-                                                                        IllegalArgumentException
-                                                                                error) {
-                                                                    value.setError(
-                                                                            "请输入"
-                                                                                    + min
-                                                                                    + "–"
-                                                                                    + max
-                                                                                    + "之间的"
-                                                                                    + (multiplier
-                                                                                                    > 1
-                                                                                            ? "数值，最多三位小数"
-                                                                                            : "整数"));
-                                                                    return;
-                                                                }
-                                                                if (!HubAdvancedPreferences.save(
-                                                                        activity,
-                                                                        java.util.Map.of(
-                                                                                key, selected)))
-                                                                    return;
-                                                                activity.settingValue(
-                                                                        row[0],
-                                                                        format.apply(selected));
-                                                                dialog.dismiss();
-                                                            }));
-                            dialog.show();
-                        });
-        activity.settingValue(
-                row[0],
-                format.apply(HubAdvancedPreferences.active(activity).getInt(key, fallback)));
+        java.util.function.IntFunction<String> format = value -> value == 0 && multiplier == 1000
+                ? "自动" : scaledNumber(value, multiplier) + " " + unit;
+        View row = activity.settingLink(parent, title, "", target -> {
+            LinearLayout input = numberForm();
+            EditText value = activity.field(input, title + "（" + unit + "）", min + "–" + max, false);
+            value.setInputType(InputType.TYPE_CLASS_NUMBER
+                    | (min < 0 ? InputType.TYPE_NUMBER_FLAG_SIGNED : 0)
+                    | (multiplier > 1 ? InputType.TYPE_NUMBER_FLAG_DECIMAL : 0));
+            value.setText(scaledNumber(HubAdvancedPreferences.active(activity).getInt(key, fallback), multiplier));
+            if (note != null) input.addView(activity.label(note, 13, mutedColor));
+            showNumberDialog(title, input, null, () -> {
+                Integer selected = readNumber(value, min, max, multiplier);
+                if (selected == null || !HubAdvancedPreferences.save(activity, java.util.Map.of(key, selected)))
+                    return false;
+                activity.settingValue(target, format.apply(selected));
+                return true;
+            });
+        });
+        activity.settingValue(row, format.apply(HubAdvancedPreferences.active(activity).getInt(key, fallback)));
     }
 
     private static String scaledNumber(int value, int multiplier) {
@@ -372,59 +283,17 @@ final class HubAdvancedSettingsView {
                 .toPlainString();
     }
 
-    private static int scaledInput(String text, int min, int max, int multiplier) {
+    private static Integer readNumber(EditText field, int min, int max, int multiplier) {
         try {
-            java.math.BigDecimal value = new java.math.BigDecimal(text.trim());
+            java.math.BigDecimal value = new java.math.BigDecimal(field.getText().toString().trim());
             if (value.compareTo(java.math.BigDecimal.valueOf(min)) < 0
                     || value.compareTo(java.math.BigDecimal.valueOf(max)) > 0)
                 throw new IllegalArgumentException();
             return value.multiply(java.math.BigDecimal.valueOf(multiplier)).intValueExact();
-        } catch (ArithmeticException error) {
-            throw new IllegalArgumentException(error);
+        } catch (IllegalArgumentException | ArithmeticException error) {
+            field.setError("请输入" + min + "–" + max + "之间的" + (multiplier > 1 ? "数值，最多三位小数" : "整数"));
+            return null;
         }
-    }
-
-    private void showCustomFrameRate(View row) {
-        android.content.SharedPreferences prefs = HubAdvancedPreferences.active(activity);
-        LinearLayout input = activity.column();
-        input.setPadding(dp(24), dp(8), dp(24), dp(8));
-        EditText value = activity.field(input, "帧率（FPS）", "30–120", false);
-        value.setSingleLine(true);
-        value.setInputType(InputType.TYPE_CLASS_NUMBER);
-        value.setText(prefs.getString("list_fps", "60"));
-        AlertDialog dialog =
-                HubStreamUi.hubDialog(activity)
-                        .setTitle("自定义帧率")
-                        .setView(input)
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("保存", null)
-                        .create();
-        dialog.setOnShowListener(
-                d ->
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                                .setOnClickListener(
-                                        v -> {
-                                            String selected = value.getText().toString().trim();
-                                            try {
-                                                int fps = Integer.parseInt(selected);
-                                                if (fps < 30 || fps > 120)
-                                                    throw new IllegalArgumentException();
-                                            } catch (IllegalArgumentException error) {
-                                                value.setError("请输入30–120之间的整数");
-                                                return;
-                                            }
-                                            if (!HubAdvancedPreferences.save(
-                                                    activity,
-                                                    java.util.Map.of(
-                                                            "list_fps",
-                                                            selected,
-                                                            "custom_refresh_rate",
-                                                            selected))) return;
-                                            store.put("qualityPreset", "advanced");
-                                            activity.settingValue(row, selected + " FPS");
-                                            dialog.dismiss();
-                                        }));
-        dialog.show();
     }
 
     private void preferenceChoice(
@@ -444,11 +313,7 @@ final class HubAdvancedSettingsView {
                 labels,
                 selected,
                 position -> {
-                    java.util.Map<String, Object> changed = new java.util.LinkedHashMap<>();
-                    changed.put(key, values[position]);
-                    if ("list_fps".equals(key))
-                        changed.put("custom_refresh_rate", values[position]);
-                    if (!HubAdvancedPreferences.save(activity, changed)) {
+                    if (!HubAdvancedPreferences.save(activity, java.util.Map.of(key, values[position]))) {
                         build();
                         return;
                     }

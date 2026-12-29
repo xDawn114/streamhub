@@ -152,6 +152,8 @@ public sealed class PayloadArchive
         }
     }
 
+#if !WINDOWS
+    // Only the net8.0 packer and its tests write archives. The Windows installer reads them.
     public static (int Aliases, long OmittedBytes) Create(string stage, string archivePath, bool deduplicate = true,
         CompressionLevel compression = CompressionLevel.SmallestSize)
     {
@@ -193,7 +195,21 @@ public sealed class PayloadArchive
         var targets = aliases.Select(a => a.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         using var output = new FileStream(archivePath, FileMode.CreateNew, FileAccess.Write);
         using var zip = new ZipArchive(output, ZipArchiveMode.Create);
-        foreach (var name in records.Keys.Where(n => !targets.Contains(n)).Append(ManifestName).Order(StringComparer.Ordinal))
+        // Keep shared self-contained runtime bytes within the solid LZMA2 dictionary.
+        int BundleOrder(string name) => compression != CompressionLevel.NoCompression ? 0 : name switch
+        {
+            "InPalm.exe" => 0,
+            "service/InPalm.Service.exe" => 1,
+            "InPalm.Uninstall.exe" => 2,
+            // Keep compressed sources and network binaries out of the receiver/tool/engine window.
+            _ when Path.GetExtension(name) is ".gz" or ".xz" or ".zip" => 7,
+            _ when name.StartsWith("components/network/", StringComparison.Ordinal) => 6,
+            Remote + "sunshine.exe" => 5,
+            _ when name.StartsWith(Remote + "tools/", StringComparison.Ordinal) => 4,
+            _ => 3
+        };
+        foreach (var name in records.Keys.Where(n => !targets.Contains(n)).Append(ManifestName)
+            .OrderBy(BundleOrder).ThenBy(n => n, StringComparer.Ordinal))
             zip.CreateEntryFromFile(Path.Combine(root, name.Replace('/', Path.DirectorySeparatorChar)), name, compression);
         if (aliases.Count > 0)
         {
@@ -202,4 +218,5 @@ public sealed class PayloadArchive
         }
         return (aliases.Count, omitted);
     }
+#endif
 }

@@ -1,0 +1,21 @@
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -787,4 +787,6 @@
+           break;
+         case ENET_EVENT_TYPE_CONNECT:
++          // Keep ENet from discarding a recoverable peer before the session ping deadline.
++          enet_peer_timeout(event.peer, 0, static_cast<enet_uint32>(config::stream.ping_timeout.count()), 0);
+           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+           break;
+--- a/third-party/moonlight-common-c/enet/protocol.c
++++ b/third-party/moonlight-common-c/enet/protocol.c
+@@ -1371,6 +1371,7 @@
+        if (peer -> earliestTimeout != 0 &&
+              (ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMaximum ||
+-               ((1U << (outgoingCommand -> sendAttempts - 1)) >= peer -> timeoutLimit &&
+-                 ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMinimum)))
++               (ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMinimum &&
++                 (outgoingCommand -> sendAttempts > 32 ||
++                  (1U << (outgoingCommand -> sendAttempts - 1)) >= peer -> timeoutLimit))))
+        {
+           enet_protocol_notify_disconnect (host, peer, event);

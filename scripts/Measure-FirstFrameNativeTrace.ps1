@@ -8,15 +8,16 @@ foreach ($taskLog in $LogPath) {
         if ($taskLine -notmatch '\[StreamHubFrame\] session=(\d+) origin_us=(\d+) phase=([a-z-]+) elapsed_ms=(\d+) frame=(-?\d+)') { continue }
         $taskKey = $taskFull + '|' + $Matches[1] + '|' + $Matches[2]
         if (-not $taskSessions.Contains($taskKey)) {
-            $taskSessions[$taskKey] = @{ source=$taskFull; session=$Matches[1]; originUs=$Matches[2]; phases=@{}; duplicate=$false }
+            $taskSessions[$taskKey] = @{ source=$taskFull; session=$Matches[1]; originUs=$Matches[2]; phases=@{}; duplicates=@{} }
         }
         $taskSession = $taskSessions[$taskKey]
-        if ($taskSession.phases.ContainsKey($Matches[3])) { $taskSession.duplicate = $true; continue }
+        if ($taskSession.phases.ContainsKey($Matches[3])) { $taskSession.duplicates[$Matches[3]] = $true; continue }
         $taskSession.phases[$Matches[3]] = @{ ms=[long]$Matches[4]; frame=[long]$Matches[5] }
     }
 }
 function Get-Delta($Session, [string]$From, [string]$To) {
     if (-not $Session.phases.ContainsKey($From) -or -not $Session.phases.ContainsKey($To)) { return $null }
+    if ($Session.duplicates.ContainsKey($From) -or $Session.duplicates.ContainsKey($To)) { return $null }
     $taskValue = $Session.phases[$To].ms - $Session.phases[$From].ms
     if ($taskValue -lt 0) { return $null }
     return $taskValue
@@ -26,21 +27,26 @@ $taskResults = @(foreach ($taskSession in $taskSessions.Values) {
     $taskMissing = @($taskRequired | Where-Object { -not $taskSession.phases.ContainsKey($_) })
     $taskFrames = @(@('first-idr-encoded','first-idr-dequeued','first-idr-send-begin','first-idr-send-complete') |
         Where-Object { $taskSession.phases.ContainsKey($_) } | ForEach-Object { $taskSession.phases[$_].frame } | Select-Object -Unique)
-    $taskOrdered = @('encoder-begin','encoder-ready','encode-submit','first-idr-encoded','first-idr-dequeued','first-idr-send-begin','first-idr-send-complete')
+    $taskOrdered = @('encoder-begin','encoder-ready')
+    if ($taskSession.phases.ContainsKey('first-capture-available')) { $taskOrdered += 'first-capture-available' }
+    $taskOrdered += 'encode-submit','first-idr-encoded','first-idr-dequeued','first-idr-send-begin','first-idr-send-complete'
     $taskOrderValid = $true
     for ($taskI = 1; $taskI -lt $taskOrdered.Count; $taskI++) {
-        if ($taskSession.phases.ContainsKey($taskOrdered[$taskI-1]) -and $taskSession.phases.ContainsKey($taskOrdered[$taskI]) -and
-            $null -eq (Get-Delta $taskSession $taskOrdered[$taskI-1] $taskOrdered[$taskI])) { $taskOrderValid = $false }
+        $taskFrom = $taskSession.phases[$taskOrdered[$taskI-1]]
+        $taskTo = $taskSession.phases[$taskOrdered[$taskI]]
+        if ($null -ne $taskFrom -and $null -ne $taskTo -and $taskFrom.ms -gt $taskTo.ms) { $taskOrderValid = $false }
     }
     [ordered]@{
         source=$taskSession.source; session=$taskSession.session; originUs=$taskSession.originUs
-        complete=($taskMissing.Count -eq 0 -and -not $taskSession.duplicate -and $taskOrderValid -and $taskFrames.Count -eq 1)
+        complete=($taskMissing.Count -eq 0 -and $taskSession.duplicates.Count -eq 0 -and $taskOrderValid -and $taskFrames.Count -eq 1)
         orderedStages=$taskOrderValid; sameIdrFrame=($taskFrames.Count -eq 1)
-        duplicateStages=$taskSession.duplicate; missingStages=$taskMissing
+        duplicateStages=($taskSession.duplicates.Count -gt 0); missingStages=$taskMissing
         videoPingMs=(Get-Delta $taskSession 'video-wait-begin' 'video-ping-ready')
         captureSchedulingMs=(Get-Delta $taskSession 'capture-begin' 'encode-device-begin')
         encodeDeviceMs=(Get-Delta $taskSession 'encode-device-begin' 'encode-device-ready')
         encoderInitMs=(Get-Delta $taskSession 'encoder-begin' 'encoder-ready')
+        encoderReadyToFirstCaptureMs=(Get-Delta $taskSession 'encoder-ready' 'first-capture-available')
+        firstCaptureToEncodeSubmitMs=(Get-Delta $taskSession 'first-capture-available' 'encode-submit')
         idrQueueToRequestMs=(Get-Delta $taskSession 'initial-idr-queued' 'idr-requested')
         encodeSubmitToIdrMs=(Get-Delta $taskSession 'encode-submit' 'first-idr-encoded')
         encodedToSenderMs=(Get-Delta $taskSession 'first-idr-encoded' 'first-idr-dequeued')

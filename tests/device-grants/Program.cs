@@ -77,7 +77,7 @@ using (var historyCertificate = new CertificateRequest("CN=HistoryFixture", hist
 // Device presentation metadata must never rotate credentials or widen grants.
 byte[]? metadataSaved = null; int metadataWrites = 0;
 var metadata = new ControlDeviceRegistry(save: bytes => { metadataSaved = bytes.ToArray(); metadataWrites++; });
-var metadataGrant = metadata.Issue("metadata-client", "PA2573", ControlScope.Remote | ControlScope.Tablet);
+var metadataGrant = metadata.Issue("metadata-client", "TAB001", ControlScope.Remote | ControlScope.Tablet);
 long grantRevision = metadata.Revision;
 metadata.Seen(metadataGrant.Principal, "tablet");
 int firstSeenWrites = metadataWrites;
@@ -90,7 +90,7 @@ Check(metadataRestored.Authenticate(Bearer(metadataGrant.Token), legacy) is { Na
     restoredMetadataPrincipal.Scope == (ControlScope.Remote | ControlScope.Tablet) &&
     metadataRestored.Snapshot().Devices[0] is { DeviceType: "tablet", LastSeen: not null }, "alias and type persist while identity, token and scope stay intact");
 metadata.Rename(metadataGrant.Principal.Id, "  ");
-Check(metadata.Resolve(metadataGrant.Principal.Id).Name == "PA2573", "blank alias restores original model name");
+Check(metadata.Resolve(metadataGrant.Principal.Id).Name == "TAB001", "blank alias restores original model name");
 try { metadata.Rename(metadataGrant.Principal.Id, "bad\nname"); throw new Exception("control character accepted"); }
 catch (ArgumentException) { checks.Add("alias rejects control characters"); }
 var oldDatabase = System.Text.Json.Nodes.JsonNode.Parse(Encoding.UTF8.GetString(metadataSaved!))!;
@@ -120,16 +120,20 @@ var calls = new List<RuntimeRequest>();
 var engine = new EngineStatus("remote", true, true, null, 48989, true, "fixture");
 var status = new RuntimeStatus("fixture", "fixture", engine, engine with { Profile="tablet", Port=49089 }, new(false,false,null,"fixture"), "fixture", root, DateTimeOffset.UtcNow);
 var runtime = new RuntimeClient((request, _) => { calls.Add(request); return Task.FromResult(new RuntimeResponse(true,"fixture",status)); });
+await FileShortcutChecks.RunAsync(Path.Combine(root, "shortcuts"), runtime, Check);
 var vault = new FileTransferVault(Path.Combine(root,"vault"));
 await using var api = new ControlApiServer(runtime, (_,_,_) => Task.CompletedTask, new([],legacy), X509KeyStorageFlags.EphemeralKeySet,
     _ => Task.FromResult(new HostDisplayMode(1280,720,60)), vault,
     (_,_,_,_,_,_) => Task.FromResult<ClipboardPayload?>(new("text","fixture")), deviceRegistry:devices);
 typeof(ControlApiServer).GetField("_token",flags)!.SetValue(api,legacy);
-async Task<(int Status,string Body)> Send(byte[] token, string path, object? body = null, string? fileClient = null)
+async Task<(int Status,string Body)> Send(byte[] token, string path, object? body = null, string? fileClient = null,
+    int? stageVersion = null, CancellationToken aborted = default)
 {
     var context = new DefaultHttpContext(); context.Connection.RemoteIpAddress = IPAddress.Loopback;
     context.Request.Method = body is null ? "GET" : "POST"; context.Request.Path = path;
     context.Request.Headers.Authorization = Bearer(token); context.Response.Body = new MemoryStream();
+    context.RequestAborted = aborted;
+    if (stageVersion is int version) context.Request.Headers["X-StreamHub-Stage-Version"] = version.ToString();
     if (fileClient is not null) context.Request.Headers["X-StreamHub-Client"] = fileClient;
     if (body is not null)
     {
@@ -171,6 +175,8 @@ Check((await Send(a.Token,"/v1/session/desktop",new { LeaseId=lease,ClientId=b.P
 Check((await Send(b.Token,"/v1/prepare-jobs",new { Mode="remote",ClientId=b.Principal.ClientId,LeaseId=lease })).Status == 403,"case variant cannot bypass mode scope check");
 Check((await Send(a.Token,"/v1/clipboard",new { leaseId=lease,mode="remote",clientId=b.Principal.ClientId,action="read" })).Status == 403,"clipboard separately checks device identity");
 Check((await Send(a.Token,"/v1/files/register",new { clientId=b.Principal.ClientId,name="fixture",key=Convert.ToHexString(RandomNumberGenerator.GetBytes(32)) },a.Principal.ClientId)).Status == 403,"file registration checks body and header identity");
+var operationGate = (SemaphoreSlim)typeof(ControlApiServer).GetField("_operationGate",flags)!.GetValue(api)!;
+await operationGate.WaitAsync();
 var preparation = await Send(a.Token,"/v1/prepare-jobs",new { mode="remote",clientId=a.Principal.ClientId,leaseId=lease });
 Check(preparation.Status == 200,"authorized preparation accepted against fixture runtime");
 string jobId = JsonDocument.Parse(preparation.Body).RootElement.GetProperty("jobId").GetString()!;
@@ -178,6 +184,29 @@ devices.SetScope(b.Principal.Id,ControlScope.All);
 Check((await Send(b.Token,"/v1/jobs/"+jobId)).Status == 403,"other device cannot read prepare result");
 Check((await Send(b.Token,"/v1/jobs/"+jobId+"/cancel",new { })).Status == 403,"other device cannot cancel prepare job");
 Check((await Send(a.Token,"/v1/jobs/"+jobId)).Status == 200,"owner can inspect preparation job");
+var jobPath = "/v1/jobs/" + jobId;
+int StageVersion(string body) => JsonDocument.Parse(body).RootElement.GetProperty("stageVersion").GetInt32();
+Check((await Send(b.Token, jobPath, stageVersion: 0)).Status == 403, "stage notification checks owner before waiting");
+Check(StageVersion((await Send(a.Token, jobPath, stageVersion: 1)).Body) == 0, "stale stage immediately returns the current snapshot");
+var unchanged = Send(a.Token, jobPath, stageVersion: 0);
+Check(!unchanged.IsCompleted && StageVersion((await unchanged.WaitAsync(TimeSpan.FromSeconds(3))).Body) == 0,
+    "unchanged preparation returns bounded progress without cancelling the job");
+using (var abort = new CancellationTokenSource())
+{
+    var poll = Send(a.Token, jobPath, stageVersion: 0, aborted: abort.Token);
+    Check(!poll.IsCompleted, "pending job waits on the current version");
+    abort.Cancel();
+    Check((await poll).Body.Length == 0, "aborting a wait releases only that request");
+}
+var revokedPoll = Send(a.Token, jobPath, stageVersion: 0);
+devices.SetScope(a.Principal.Id, ControlScope.Files);
+Check((await revokedPoll).Status == 403, "permission is rechecked before returning delayed progress");
+devices.SetScope(a.Principal.Id, ControlScope.All);
+var notified = Send(a.Token, jobPath, stageVersion: 0);
+Check(!notified.IsCompleted, "new subscriber waits on the same job");
+operationGate.Release();
+var changed = await notified.WaitAsync(TimeSpan.FromMilliseconds(900));
+Check(changed.Status == 200 && StageVersion(changed.Body) > 0, "stage transition wakes the original job waiter before timeout");
 Check((await Send(a.Token,"/v1/session/heartbeat",new { leaseId=lease,mode="remote",clientId=a.Principal.ClientId,streamReady=true })).Status == 200,"authorized heartbeat reaches synthetic runtime");
 Check(calls.Any(r => r.Command == "remote-heartbeat" && r.ControllerCredentialId == a.Principal.Id && r.ControllerName == "平板夹具"),"session label comes from verified credential");
 devices.Revoke(a.Principal.Id);

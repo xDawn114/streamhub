@@ -1,0 +1,12 @@
+--- a/third-party/moonlight-common-c/enet/protocol.c
++++ b/third-party/moonlight-common-c/enet/protocol.c
+@@ -1389,3 +1389,8 @@
+           outgoingCommand -> roundTripTimeout = roundTripTimeout * peer -> timeoutLimit;
++
++       /* Leave time for an ACK after recovery without probing faster than the measured RTO. */
++       if (peer -> state == ENET_PEER_STATE_CONNECTED)
++          outgoingCommand -> roundTripTimeout = ENET_MIN (outgoingCommand -> roundTripTimeout,
++                                                        ENET_MAX (roundTripTimeout, peer -> pingInterval));
+-
++
+        if (outgoingCommand -> packet != NULL)

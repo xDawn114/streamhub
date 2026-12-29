@@ -29,9 +29,21 @@ final class HubWindowLayout {
         return new HubWindowLayout(context);
     }
 
+    static String landscapeDockPosition(Context context) {
+        String value = context.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE)
+                .getString("landscape_quick_bar_position", "left");
+        return "right".equals(value) || "bottom".equals(value) ? value : "left";
+    }
+
     boolean compact() { return Math.min(widthDp, heightDp) < 600; }
+    boolean landscapeRail() {
+        return widthDp > heightDp && widthDp >= 600 && !"bottom".equals(landscapeDockPosition(context));
+    }
+    boolean railOnRight() {
+        return landscapeRail() && "right".equals(landscapeDockPosition(context));
+    }
     int railWidthDp() {
-        if (widthDp <= heightDp || widthDp < 600) return 0;
+        if (!landscapeRail()) return 0;
         return railCapsuleWidthDp() + 2 * railMarginDp();
     }
     int railMarginDp() { return compact() ? 6 : 12; }

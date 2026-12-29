@@ -13,17 +13,26 @@ import java.util.concurrent.*;
 public final class HubFileService extends Service {
     private static final String CHANNEL = "streamhub-files";
     private static final int NOTICE = 7403;
+    private static final String DESTINATION_UNAVAILABLE =
+            "原保存目录不可用，请在远控「最近传输」点此任务或在文件页重新授权原目录后继续。";
     private static volatile HubFileService instance;
+    static final CopyOnWriteArraySet<HubQuickTransfer> transferListeners =
+            new CopyOnWriteArraySet<>();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile boolean paused, active;
     private volatile HubFileClient client;
+    private volatile String runningTask;
     private volatile InputStream sourceInput;
-    private String currentId = "";
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Notification transferNotice;
+    private int lastStartId;
+    private boolean quickQueueRequested;
     private HubFileTasks tasks;
     private long lastNotice, runStartedAt, previousElapsed, initialOffset;
 
     public static boolean busy() {
-        return instance != null && instance.active;
+        HubFileService current = instance;
+        return current != null && current.active;
     }
 
     public static void start(Context context, String id, boolean discard) {
@@ -34,13 +43,30 @@ public final class HubFileService extends Service {
         context.startForegroundService(intent);
     }
 
+    // Picker callbacks and finishTransfer run on the main thread. Never schedule a second consumer.
+    static void startQueued(Context context, String id) {
+        HubFileService current = instance;
+        if (current != null && current.active) {
+            current.quickQueueRequested = true;
+            return;
+        }
+        context.startForegroundService(new Intent(context, HubFileService.class)
+                .putExtra("id", id).putExtra("queued", true));
+    }
+
     public static void pause() {
         HubFileService current = instance;
         if (current != null) {
             current.paused = true;
-            if (current.client != null) current.client.cancel();
+            String id = current.runningTask;
+            if (id != null) {
+                for (HubQuickTransfer listener : transferListeners) listener.stopPendingPaste(id);
+            }
+            HubFileClient running = current.client;
+            if (running != null) running.cancel();
+            InputStream input = current.sourceInput;
             try {
-                if (current.sourceInput != null) current.sourceInput.close();
+                if (input != null) input.close();
             } catch (IOException ignored) {
             }
         }
@@ -55,73 +81,107 @@ public final class HubFileService extends Service {
                 .createNotificationChannel(
                         new NotificationChannel(
                                 CHANNEL, "文件传输", NotificationManager.IMPORTANCE_LOW));
-        startForeground(NOTICE, notice("正在准备文件传输", 0, true));
+        transferNotice = notice("正在准备文件传输", 0, true);
+        startForeground(NOTICE, transferNotice);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && "pause".equals(intent.getAction())) {
-            pause();
-            return START_NOT_STICKY;
+        // Even a pause from a notification supersedes the previous Android start ID.
+        lastStartId = startId;
+        if (intent == null || "pause".equals(intent.getAction())) {
+            if (intent != null) pause();
+            if (!active) stopIfCurrent();
+        } else if (intent.getBooleanExtra("queued", false)) {
+            quickQueueRequested = true;
+            if (!active) {
+                String id = intent.getStringExtra("id");
+                // The previous worker may already have attempted this file before intent delivery.
+                String computer = new HubStore(this).get("deviceId", "");
+                if (tasks.list().stream().anyMatch(task -> task.optString("id").equals(id)
+                        && HubFileTasks.isQueued(task, computer))) startTransfer(id, false);
+                else stopIfCurrent();
+            }
+        } else if (!active) {
+            startTransfer(intent.getStringExtra("id"), intent.getBooleanExtra("discard", false));
         }
-        if (intent == null || active) {
-            if (!active) stopSelf();
-            return START_NOT_STICKY;
-        }
-        currentId = intent.getStringExtra("id");
-        boolean discard = intent.getBooleanExtra("discard", false);
-        active = true;
-        paused = false;
-        worker.execute(
-                () -> {
-                    runTask(currentId, discard);
-                    while (!paused && !discard) {
-                        try {
-                            if (!"completed".equals(tasks.read(currentId).optString("state")))
-                                break;
-                            JSONObject next =
-                                    tasks.nextQueued(new HubStore(this).get("deviceId", ""));
-                            if (next == null) break;
-                            currentId = next.getString("id");
-                            runTask(currentId, false);
-                        } catch (Exception error) {
-                            break;
-                        }
-                    }
-                    new Handler(Looper.getMainLooper())
-                            .post(
-                                    () -> {
-                                        // Recheck on the main thread: a picker may have queued
-                                        // another
-                                        // file while the worker was completing its final transfer.
-                                        JSONObject next = null;
-                                        if (!paused && !discard)
-                                            next =
-                                                    tasks.nextQueued(
-                                                            new HubStore(this).get("deviceId", ""));
-                                        active = false;
-                                        if (next != null)
-                                            onStartCommand(
-                                                    new Intent()
-                                                            .putExtra("id", next.optString("id")),
-                                                    0,
-                                                    startId);
-                                        else {
-                                            stopForeground(true);
-                                            stopSelfResult(startId);
-                                        }
-                                    });
-                });
         return START_NOT_STICKY; // Persisted tasks resume explicitly after process death.
     }
 
+    private void startTransfer(String id, boolean discard) {
+        active = true;
+        paused = false;
+        worker.execute(() -> {
+            String currentId = id;
+            runTask(currentId, discard);
+            while (!paused && !discard) {
+                JSONObject next = tasks.nextQueued(new HubStore(this).get("deviceId", ""));
+                if (next == null || next.optString("id").equals(currentId)) break;
+                currentId = next.optString("id");
+                runTask(currentId, false);
+            }
+            String lastId = currentId;
+            main.post(() -> finishTransfer(lastId, discard));
+        });
+    }
+
+    private void finishTransfer(String lastId, boolean discard) {
+        if (instance != this) return;
+        runningTask = null;
+        // A picker may have queued another file between the final lookup and this callback.
+        JSONObject next = paused || discard ? null : tasks.nextQueued(new HubStore(this).get("deviceId", ""));
+        // If saving the first progress record failed, the same task still looks unattempted.
+        if (next != null && !next.optString("id").equals(lastId)) {
+            startTransfer(next.optString("id"), false);
+            return;
+        }
+        active = false;
+        for (HubQuickTransfer listener : transferListeners) listener.showTransferSummary();
+        stopIfCurrent();
+    }
+
+    private void stopIfCurrent() {
+        if (quickQueueRequested && tasks.nextQueued(new HubStore(this).get("deviceId", "")) != null)
+            android.widget.Toast.makeText(this, "仍有文件等待传输，请在「最近传输」点选文件继续传输。",
+                    android.widget.Toast.LENGTH_LONG).show();
+        quickQueueRequested = false;
+        if (stopSelfResult(lastStartId)) {
+            if (transferNotice != null && transferNotice.contentIntent != null) transferNotice.contentIntent.cancel();
+            transferNotice = null;
+            stopForeground(true);
+        }
+    }
+
+    // Opening a full-screen file page would stop the current Game activity.
+    static void sessionChanged() {
+        HubFileService service = instance;
+        if (service == null) return;
+        service.main.post(() -> {
+            Notification previous = service.transferNotice;
+            if (instance != service || previous == null) return;
+            boolean canOpen = !HubSessionLease.active();
+            if (canOpen == (previous.contentIntent != null)) return;
+            Notification updated = previous.clone();
+            updated.contentIntent = service.openFiles();
+            service.updateNotice(updated);
+        });
+    }
+
+    private PendingIntent openFiles() {
+        if (HubSessionLease.active()) return null;
+        return PendingIntent.getActivity(this, 0, new Intent(this, HubFilesActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void updateNotice(Notification notification) {
+        // A progress callback may reach the main thread before the session-change callback.
+        if (notification.contentIntent == null && transferNotice.contentIntent != null)
+            transferNotice.contentIntent.cancel();
+        transferNotice = notification;
+        getSystemService(NotificationManager.class).notify(NOTICE, notification);
+    }
+
     private Notification notice(String message, int percent, boolean indeterminate) {
-        PendingIntent open =
-                PendingIntent.getActivity(
-                        this,
-                        0,
-                        new Intent(this, HubFilesActivity.class),
-                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent pause =
                 PendingIntent.getService(
                         this,
@@ -132,7 +192,7 @@ public final class HubFileService extends Service {
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentTitle("InPalm · 文件传输")
                 .setContentText(message)
-                .setContentIntent(open)
+                .setContentIntent(openFiles())
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -145,6 +205,22 @@ public final class HubFileService extends Service {
         if (paused || Thread.currentThread().isInterrupted())
             throw new CancellationException("已暂停，可以继续传输。");
         if (client != null) client.check();
+    }
+
+    private void paceBlock(long bytes) throws Exception {
+        long delay = HubMediaBudget.SHARED.fileDelay(SystemClock.elapsedRealtime(), bytes);
+        try {
+            if (delay > 0) {
+                check();
+                do {
+                    HubMediaBudget.SHARED.awaitFileSlot(SystemClock.elapsedRealtime());
+                    check();
+                } while (!HubMediaBudget.SHARED.fileSlotReady(SystemClock.elapsedRealtime(), bytes));
+            }
+        } catch (Exception failure) {
+            HubMediaBudget.SHARED.cancelFileWait();
+            throw failure;
+        }
     }
 
     private void waitForRetry(long delayMs) throws Exception {
@@ -179,21 +255,27 @@ public final class HubFileService extends Service {
                                     Math.max(
                                             0,
                                             task.optLong("offset", 0) * 100 / Math.max(1, size)));
-            ((NotificationManager) getSystemService(NOTIFICATION_SERVICE))
-                    .notify(NOTICE, notice(message, percent, size == 0));
+            main.post(() -> {
+                if (instance == this && transferNotice != null) updateNotice(notice(message, percent, size == 0));
+            });
         }
     }
 
-    private void runTask(String id, boolean discard) {
+    void runTask(String id, boolean discard) {
+        // Keep the task identifiable until the main thread processes its completion.
+        runningTask = id;
         JSONObject task = null;
+        boolean reselect = false;
         try {
             task = tasks.read(id);
+            if ("completed".equals(task.optString("state"))
+                    || ("cancelled".equals(task.optString("state"))
+                            && !(discard && task.optBoolean("remoteCancelPending")))) return;
             task.put("attempted", true);
             tasks.save(task);
             runStartedAt = SystemClock.elapsedRealtime();
             previousElapsed = task.optLong("elapsedMs");
             initialOffset = task.optLong("offset");
-            if ("completed".equals(task.optString("state"))) return;
             if (discard) {
                 String message =
                         task.has("publicationPhase") && !task.optBoolean("saved")
@@ -220,8 +302,6 @@ public final class HubFileService extends Service {
                 progress(task, message);
                 return;
             }
-            if (!new HubStore(this).get("deviceId", "").equals(task.getString("computer")))
-                throw new IOException("电脑绑定已改变，旧任务不会发给新电脑。");
             task.put("state", "running");
             progress(task, "正在准备文件");
             HubFileRetryWindow retries = new HubFileRetryWindow();
@@ -229,7 +309,14 @@ public final class HubFileService extends Service {
                 check();
                 long startOffset = task.optLong("offset");
                 try {
+                    if ("download".equals(task.getString("direction")) && !task.optBoolean("saved")) {
+                        requireDestination(task);
+                        check();
+                    }
                     client = new HubFileClient(this);
+                    // Each retry captures a fresh binding, including changes during backoff.
+                    if (!new HubStore(this).get("deviceId", "").equals(task.getString("computer")))
+                        throw new IOException("电脑绑定已改变，旧任务不会发给新电脑。");
                     client.connect();
                     if ("upload".equals(task.getString("direction"))) upload(task);
                     else download(task);
@@ -264,17 +351,65 @@ public final class HubFileService extends Service {
         } catch (Exception error) {
             if (task != null)
                 try {
-                    task.put("state", "paused");
-                    progress(
-                            task,
-                            "已暂停：" + (error.getMessage() == null ? "请刷新或重试" : error.getMessage()));
+                    if (error instanceof DownloadCancelled) {
+                        reselect = ((DownloadCancelled) error).reselect;
+                        task.put("state", "cancelled");
+                        tasks.data(id).delete();
+                        progress(task, error.getMessage());
+                    } else {
+                        task.put("state", "paused");
+                        String reason = error.getMessage() == null ? "请刷新或重试" : error.getMessage();
+                        progress(task, reason.startsWith("已暂停") ? reason : "已暂停：" + reason);
+                    }
                 } catch (Exception ignored) {
                 }
         } finally {
             runStartedAt = 0;
             if (client != null) client.cancel();
             client = null;
+            // A pause or cancellation also retires the original one-shot paste request.
+            if (task != null && "upload".equals(task.optString("direction"))) {
+                for (HubQuickTransfer listener : transferListeners)
+                    listener.uploadFinished(id, task.optString("state"));
+            } else if (!discard && task != null && "download".equals(task.optString("direction"))) {
+                boolean saved = task.optBoolean("saved");
+                for (HubQuickTransfer listener : transferListeners)
+                    listener.downloadFinished(id, saved, reselect);
+            }
         }
+    }
+
+    static String createUpload(HubFileClient client, JSONObject task) throws Exception {
+        JSONObject body = new JSONObject()
+                .put("name", task.getString("name"))
+                .put("size", task.getLong("size"))
+                .put("sha256", task.getString("sha256"));
+        for (HubQuickTransfer listener : transferListeners) {
+            String id = listener.createPendingUpload(task.getString("id"), task.getString("computer"), client, body);
+            if (id != null) return id;
+        }
+        return requestUpload(client, body);
+    }
+
+    static String requestUpload(HubFileClient client, JSONObject body) throws Exception {
+        Object value;
+        try {
+            value = client.json("tasks", body).getJSONObject("task").opt("id");
+        } catch (HubFileRetryPolicy.HttpFailure error) {
+            if (!body.has("focusId") && !body.has("leaseId")) throw error;
+            // The queue persists the failure message. Never save an echoed shortcut request.
+            throw new HubFileRetryPolicy.HttpFailure(error.status,
+                    "电脑未接受快捷上传（" + error.status + "），请检查授权后重新选择文件。");
+        } catch (org.json.JSONException malformed) {
+            throw new IOException("电脑返回的上传任务无效。");
+        } catch (Exception error) {
+            if (!body.has("leaseId")) throw error;
+            throw new IOException("未能在电脑创建上传任务，请检查连接后重试。");
+        }
+        if (!(value instanceof String) || !((String) value).matches("[A-Za-z0-9_-]{8,128}")
+                || value.equals(body.opt("focusId")) || value.equals(body.opt("leaseId")))
+            throw new IOException("电脑返回的上传任务标识无效。");
+        return (String) value;
     }
 
     private void upload(JSONObject task) throws Exception {
@@ -313,15 +448,7 @@ public final class HubFileService extends Service {
             tasks.save(task);
         }
         if (task.optString("remoteId").isEmpty()) {
-            JSONObject remote =
-                    client.json(
-                                    "tasks",
-                                    new JSONObject()
-                                            .put("name", task.getString("name"))
-                                            .put("size", task.getLong("size"))
-                                            .put("sha256", task.getString("sha256")))
-                            .getJSONObject("task");
-            task.put("remoteId", remote.getString("id"));
+            task.put("remoteId", createUpload(client, task));
             tasks.save(task);
         }
         String remoteId = task.getString("remoteId");
@@ -339,6 +466,7 @@ public final class HubFileService extends Service {
                 check();
                 byte[] bytes = new byte[(int) Math.min(256 * 1024, size - offset)];
                 input.readFully(bytes);
+                paceBlock(bytes.length);
                 client.data(remoteId, offset, bytes);
                 offset += bytes.length;
                 task.put("offset", offset);
@@ -349,8 +477,15 @@ public final class HubFileService extends Service {
         }
         check();
         JSONObject completion = client.json("tasks/" + remoteId + "/complete", new JSONObject());
-        if (!"running".equals(completion.optString("completionState")))
-            return; // Older hosts finish synchronously.
+        if ("failed".equals(completion.optString("completionState")))
+            throw new IOException(completion.optString("completionMessage", "电脑保存失败，请继续重试。"));
+        if (!"running".equals(completion.optString("completionState"))) {
+            JSONObject finished = completion.optJSONObject("task");
+            if (finished == null) finished = client.json("tasks/" + remoteId, null).getJSONObject("task");
+            if (!"completed".equals(finished.optString("state")))
+                throw new IOException("电脑保存未完成，请继续重试。");
+            return;
+        }
         progress(task, "已发送，电脑正在校验并保存文件…");
         while (true) {
             check();
@@ -365,17 +500,73 @@ public final class HubFileService extends Service {
         }
     }
 
+    private Uri requireDestination(JSONObject task) throws Exception {
+        Uri tree = Uri.parse(task.getString("uri"));
+        if (!HubFileDocuments.canSaveTo(this, tree)) throw new IOException(DESTINATION_UNAVAILABLE);
+        return tree;
+    }
+
+    private static final class DownloadCancelled extends IOException {
+        final boolean reselect;
+
+        DownloadCancelled() {
+            super("所选文件已变化或无法读取，请在电脑上重新选择，再点「保存到本机」。");
+            reselect = true;
+        }
+
+        DownloadCancelled(JSONObject task) {
+            super(task.optBoolean("saved") ? "电脑端已取消，文件已保存到本机。"
+                    : task.has("publicationPhase") ? "电脑端已取消，请检查原保存目录中的文件。"
+                    : "电脑端已取消下载。");
+            reselect = false;
+        }
+    }
+
+    private static void requireDownloadFile(JSONObject task, JSONObject remote) throws Exception {
+        if (!"download".equals(remote.opt("direction"))
+                || !task.getString("name").equals(remote.opt("name")))
+            throw new IOException("电脑返回的下载任务不匹配，请重新选择文件。");
+    }
+
+    private void requireReady(JSONObject task, JSONObject remote) throws Exception {
+        check();
+        requireDownloadFile(task, remote);
+        if (!task.getString("remoteId").equals(remote.opt("id")))
+            throw new IOException("电脑返回的下载任务不匹配，请重新选择文件。");
+        String state = remote.optString("state");
+        if ("cancelled".equals(state)) throw new DownloadCancelled(task);
+        if ("failed".equals(state)) throw new IOException("电脑准备文件失败，请检查源文件后重新选择。");
+        if (!"ready".equals(state) && !(task.optBoolean("saved") && "completed".equals(state)))
+            throw new IOException("电脑端下载任务未就绪或已结束，请检查后重试。");
+        if (remote.getLong("size") != task.getLong("size"))
+            throw new IOException("文件大小已改变，请重新选择。");
+        if (!task.has("browsePath") || task.optBoolean("browseReady")) {
+            if (!remote.getString("sha256").equalsIgnoreCase(task.getString("sha256")))
+                throw new IOException("电脑文件信息已改变，请重新选择。");
+        }
+    }
+
     private void download(JSONObject task) throws Exception {
+        check();
         if (task.has("browsePath") && !task.optBoolean("browseReady")) {
             JSONObject remote;
             if (task.optString("remoteId").isEmpty()) {
-                remote =
-                        client.json(
-                                        "fetch",
-                                        new JSONObject()
-                                                .put("rootId", task.optString("browseRootId"))
-                                                .put("path", task.getString("browsePath")))
-                                .getJSONObject("task");
+                JSONObject request = new JSONObject()
+                        .put("rootId", task.optString("browseRootId"))
+                        .put("path", task.getString("browsePath"))
+                        .putOpt("selectionVersion", task.opt("selectionVersion"));
+                try {
+                    remote = client.json("fetch", request).getJSONObject("task");
+                } catch (HubFileRetryPolicy.HttpFailure error) {
+                    // Retrying this immutable selection would request the same stale version forever.
+                    if (error.reselect && request.has("selectionVersion"))
+                        throw new DownloadCancelled();
+                    throw error;
+                }
+                if (!(remote.opt("id") instanceof String)
+                        || !remote.getString("id").matches("[A-Za-z0-9_-]{8,128}"))
+                    throw new IOException("电脑返回的下载任务无效。");
+                requireDownloadFile(task, remote);
                 task.put("remoteId", remote.getString("id"));
                 tasks.save(task);
             } else
@@ -383,20 +574,17 @@ public final class HubFileService extends Service {
                         client.json("tasks/" + task.getString("remoteId"), null)
                                 .getJSONObject("task");
             long deadline = SystemClock.elapsedRealtime() + 180000;
-            while (!"ready".equals(remote.optString("state"))) {
+            while ("staging".equals(remote.optString("state"))) {
                 check();
-                if (SystemClock.elapsedRealtime() > deadline
-                        || "failed".equals(remote.optString("state"))
-                        || "cancelled".equals(remote.optString("state")))
-                    throw new IOException("电脑准备文件未完成，请重新选择文件。");
+                if (SystemClock.elapsedRealtime() >= deadline)
+                    throw new IOException("电脑准备文件超时，请稍后继续传输。");
                 progress(task, "电脑正在准备下载文件…");
                 waitForRetry(500);
                 remote =
                         client.json("tasks/" + task.getString("remoteId"), null)
                                 .getJSONObject("task");
             }
-            if (remote.getLong("size") != task.getLong("size"))
-                throw new IOException("文件大小已改变，请重新选择。");
+            requireReady(task, remote);
             task.put("sha256", remote.getString("sha256")).put("browseReady", true);
             tasks.save(task);
         }
@@ -404,10 +592,10 @@ public final class HubFileService extends Service {
         File spool = tasks.data(id);
         long size = task.getLong("size"), offset = task.optLong("offset");
         JSONObject remote = client.json("tasks/" + remoteId, null).getJSONObject("task");
-        if (!remote.getString("sha256").equalsIgnoreCase(task.getString("sha256"))
-                || remote.getLong("size") != size) throw new IOException("电脑文件信息已改变。");
+        requireReady(task, remote);
         if (task.optBoolean("saved")) {
-            client.json("tasks/" + remoteId + "/complete", new JSONObject());
+            if (!"completed".equals(remote.optString("state")))
+                client.json("tasks/" + remoteId + "/complete", new JSONObject());
             return;
         }
         if (offset < 0 || offset > size || spool.length() < offset) {
@@ -419,7 +607,9 @@ public final class HubFileService extends Service {
             output.seek(offset);
             while (offset < size) {
                 check();
+                paceBlock(Math.min(256 * 1024, size - offset));
                 byte[] bytes = client.data(remoteId, offset, null);
+                check();
                 if (bytes.length == 0 || bytes.length > size - offset)
                     throw new IOException("接收文件块长度不符。");
                 output.write(bytes);
@@ -431,28 +621,27 @@ public final class HubFileService extends Service {
                         "接收 " + offset * 100 / Math.max(1, size) + "% · " + task.getString("name"));
             }
         }
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (InputStream input = new FileInputStream(spool)) {
-            byte[] bytes = new byte[256 * 1024];
-            int read;
-            while ((read = input.read(bytes)) != -1) {
-                check();
-                digest.update(bytes, 0, read);
-            }
-        }
-        if (!HubControlClient.hex(digest.digest()).equalsIgnoreCase(task.getString("sha256"))) {
+        if (!HubFileTasks.sha256(spool, this::check).equalsIgnoreCase(task.getString("sha256"))) {
             task.put("offset", 0);
             tasks.save(task);
             throw new IOException("文件校验失败，尚未保存到接收文件夹。");
         }
         check();
+        // The host can cancel while the last block is in flight or while we verify the spool.
+        requireReady(task, client.json("tasks/" + remoteId, null).getJSONObject("task"));
+        Uri destination = requireDestination(task);
         progress(task, "校验通过，正在保存到所选文件夹…");
-        HubFilePublication.publish(
-                task,
-                spool,
-                tasks::save,
-                new HubSafDocuments(getContentResolver(), Uri.parse(task.getString("uri"))),
-                this::check);
+        try {
+            HubFilePublication.publish(
+                    task,
+                    spool,
+                    tasks::save,
+                    new HubSafDocuments(getContentResolver(), destination),
+                    this::check);
+        } catch (SecurityException denied) {
+            throw new IOException(DESTINATION_UNAVAILABLE);
+        }
+        check();
         client.json("tasks/" + remoteId + "/complete", new JSONObject());
     }
 

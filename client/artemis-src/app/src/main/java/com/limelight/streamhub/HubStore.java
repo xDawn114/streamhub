@@ -34,6 +34,30 @@ public final class HubStore {
     }
     public String get(String key, String fallback) { return preferences.getString(key, fallback); }
     public void put(String key, String value) { preferences.edit().putString(key, value).apply(); }
+    java.util.List<HubBindings.Device> bindings() {
+        synchronized (HubStore.class) { return new HubBindings(preferences).devices(); }
+    }
+    void selectBinding(String id) {
+        synchronized (HubStore.class) {
+            if (!id.equals(get("deviceId", ""))) ensureBindingChangeAllowed();
+            new HubBindings(preferences).select(id);
+        }
+    }
+    private void ensureBindingChangeAllowed() {
+        if (HubSessionLease.bindingChangeBlocked(context))
+            throw new IllegalStateException("上次连接尚未结束，请先连接当前电脑完成收尾，再切换电脑。");
+    }
+    String replacementName(String id, String invitation) {
+        synchronized (HubStore.class) {
+            HubBindings bindings = new HubBindings(preferences);
+            String sealed = bindings.sealedTrust(id);
+            if (sealed.isEmpty()) return null;
+            try { if (invitation.equals(codec.open(sealed))) return null; }
+            catch (Exception ignored) { /* Unreadable trust also requires explicit replacement. */ }
+            for (HubBindings.Device device : bindings.devices()) if (device.id.equals(id)) return device.name;
+            return "我的电脑";
+        }
+    }
     /** Only call with authenticated /info metadata for the current binding. Never cache a password. */
     public void rememberHostPolicy(org.json.JSONObject info) {
         if (info == null || !bound() || !get("deviceId", "").equals(info.optString("deviceId"))) return;
@@ -65,43 +89,51 @@ public final class HubStore {
     }
     public java.util.List<String> candidates(String route) {
         HubTransports.Settings settings = transport();
-        String network = HubNetworkStamp.current(); long now = System.currentTimeMillis();
+        HubRoutes routes = HubRoutes.snapshot();
+        String network = HubNetworkStamp.current(routes); long now = System.currentTimeMillis();
+        String last = get("lastHost", ""), remote = null;
         java.util.List<String> result = new java.util.ArrayList<>();
-        for (String host : settings.transport().candidates(HubRoutes.usableAddresses(get("hosts", "")), settings, route))
-            if ("manual".equals(settings.provider) || HubAddressFreshness.eligible(HubRoutes.type(host), preferences.getLong("seen-" + host, 0),
-                    get("network-" + host, ""), network, now)) result.add(host);
-        String last = get("lastHost", "");
+        for (String host : settings.transport().candidates(HubRoutes.usableAddresses(get("hosts", "")), settings, route, routes)) {
+            if (!"manual".equals(settings.provider)) {
+                String type = routes.classify(host);
+                if (!HubAddressFreshness.eligible(type, preferences.getLong("seen-" + host, 0),
+                        get("network-" + host, ""), network, now)) continue;
+                // Reserve one eligible remote without re-enumerating interfaces after sorting.
+                if ("auto".equals(route) && "remote".equals(type) && (remote == null || host.equals(last)))
+                    remote = host;
+            }
+            result.add(host);
+        }
         if (result.remove(last)) result.add(0, last);
         // Apply route priority before the candidate cap even on a first launch.
-        if ("auto".equals(route)) result.sort(java.util.Comparator.comparingInt(host ->
-            "usb".equals(HubRoutes.type(host)) ? 0 : "lan".equals(HubRoutes.type(host)) ? 1 : 2));
-        return result.size() > 8 ? new java.util.ArrayList<>(result.subList(0, 8)) : result;
+        if ("auto".equals(route)) result.sort(java.util.Comparator.comparingInt(routes::priority));
+        return HubTransports.limitCandidates(result, remote);
     }
     public void mergeAddresses(org.json.JSONArray addresses, String reachableHost) {
-        if (addresses == null || addresses.length() == 0) return;
         synchronized (HubStore.class) {
             java.util.LinkedHashSet<String> fresh = new java.util.LinkedHashSet<>();
-            for (int i = 0; i < Math.min(64, addresses.length()); i++) {
+            if (reachableHost != null && HubRoutes.isUsableIpv4(reachableHost.trim()))
+                fresh.add(reachableHost.trim());
+            for (int i = 0; addresses != null && i < Math.min(64, addresses.length()); i++) {
                 String host = addresses.optString(i, "").trim();
                 if (HubRoutes.isUsableIpv4(host)) fresh.add(host);
             }
             if (fresh.isEmpty()) return;
+            long now = System.currentTimeMillis();
+            HubRoutes routes = HubRoutes.snapshot();
+            String network = HubNetworkStamp.current(routes);
             java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
             if (reachableHost != null && HubRoutes.isUsableIpv4(reachableHost.trim())) merged.add(reachableHost.trim());
             merged.addAll(fresh);
             for (String saved : get("hosts", "").split("[,;，；\\s]+")) {
                 String host = saved.trim(); if (!HubRoutes.isUsableIpv4(host)) continue;
-                if (!HubAddressFreshness.eligible(HubRoutes.type(host), preferences.getLong("seen-" + host, 0),
-                        get("network-" + host, ""), HubNetworkStamp.current(), System.currentTimeMillis())) continue;
                 if (merged.size() >= 24) break;
-                boolean replacedUsb = false;
-                if (!fresh.contains(host)) for (String discovered : fresh) {
-                    if (HubRoutes.sameUsbSubnet(host, discovered)) { replacedUsb = true; break; }
-                }
-                if (!replacedUsb) merged.add(host);
+                if (fresh.contains(host)) continue;
+                if (!HubAddressFreshness.eligible(routes.classify(host), preferences.getLong("seen-" + host, 0),
+                        get("network-" + host, ""), network, now)) continue;
+                if (!routes.replacedUsb(host, fresh)) merged.add(host);
             }
             SharedPreferences.Editor edit = preferences.edit().putString("hosts", android.text.TextUtils.join(",", merged));
-            long now = System.currentTimeMillis(); String network = HubNetworkStamp.current();
             for (String host : fresh) edit.putLong("seen-" + host, now).putString("network-" + host, network);
             if (reachableHost != null) edit.putLong("seen-" + reachableHost, now).putString("network-" + reachableHost, network);
             edit.apply();
@@ -162,15 +194,19 @@ public final class HubStore {
             if (HubRoutes.isUsableIpv4(reported.optString(i))) addresses.add(reported.optString(i));
         synchronized (HubStore.class) {
             checkBindingCancelled(cancelled);
-            String previousDevice=get("deviceId","");
+            ensureBindingChangeAllowed();
+            HubBindings bindings = new HubBindings(preferences);
             boolean sameTrust = false;
-            if (deviceId.equals(get("deviceId", "")) && bound()) {
-                try { sameTrust = invitation.equals(codec.open(get("invitation", ""))); }
+            String previousTrust = bindings.sealedTrust(deviceId);
+            if (!previousTrust.isEmpty()) {
+                try { sameTrust = invitation.equals(codec.open(previousTrust)); }
                 catch (Exception ignored) { /* Unreadable old trust must not preserve media pins. */ }
             }
             SharedPreferences.Editor edit = preferences.edit();
-            for (String name : preferences.getAll().keySet())
-                if ((!sameTrust && name.startsWith("cert-")) || name.startsWith("seen-") || name.startsWith("network-")) edit.remove(name);
+            bindings.prepareBinding(edit, deviceId);
+            if (!sameTrust) {
+                edit.remove("cert-" + deviceId + "-remote").remove("cert-" + deviceId + "-tablet");
+            }
             edit.putString("invitation", sealed).putString("deviceId", deviceId)
                 .putString("deviceName", info.optString("deviceName", info.optString("name", "我的电脑")))
                 .putString("hosts", android.text.TextUtils.join(",", addresses)).putString("lastHost", host)
@@ -180,7 +216,7 @@ public final class HubStore {
             for (String address : addresses) edit.putLong("seen-" + address, now).putString("network-" + address, network);
             checkBindingCancelled(cancelled);
             if (!edit.commit()) throw new java.io.IOException("绑定保存失败，请重试。");
-            if(!sameTrust)HubDevicePreview.forget(context,previousDevice);
+            if(!sameTrust)HubDevicePreview.forget(context,deviceId);
             rememberHostPolicy(info);
         }
     }
@@ -190,14 +226,12 @@ public final class HubStore {
     }
     public void clearBinding() {
         synchronized (HubStore.class) {
-            HubDevicePreview.forget(context,get("deviceId",""));
-            new HubLoginSecrets(context).forget();
-            SharedPreferences.Editor edit = preferences.edit();
-            for (String name : preferences.getAll().keySet())
-                if (name.startsWith("cert-") || name.startsWith("seen-") || name.startsWith("network-")) edit.remove(name);
-            edit.putString("invitation", "").putString("deviceId", "").putString("hosts", "").putString("lastHost", "")
-                .remove("hostPolicyOwner").remove("hostPolicyMode").remove("hostPolicySnapshot")
-                .putString("bindingRevision", java.util.UUID.randomUUID().toString()).apply();
+            ensureBindingChangeAllowed();
+            String previousDevice = get("deviceId", "");
+            HubLoginSecrets secrets = new HubLoginSecrets(context);
+            new HubBindings(preferences).removeCurrent();
+            HubDevicePreview.forget(context, previousDevice);
+            secrets.forget();
         }
     }
     public String invitation() throws Exception {

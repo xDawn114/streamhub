@@ -25,6 +25,16 @@ internal sealed class Engine(string profile, bool desired)
     public DateTimeOffset RetryAt { get; set; }
     public DateTimeOffset ProcessStartedAt { get; set; }
     public Stopwatch? ReadinessWatch;
+    public CaptureTiming? CaptureTiming { get; private set; }
+
+    // A reused engine still gets a new window before the command's first status snapshot.
+    public void BeginCapture() => CaptureTiming = new(TimeProvider.System.GetTimestamp());
+
+    public void ObserveServerInfo200()
+    {
+        if (CaptureTiming is { FirstServerInfo200Timestamp: null } timing)
+            CaptureTiming = timing with { FirstServerInfo200Timestamp = TimeProvider.System.GetTimestamp() };
+    }
 }
 
 internal sealed record DesiredState(bool Remote = true, bool Tablet = false, bool Network = false,
@@ -32,6 +42,7 @@ internal sealed record DesiredState(bool Remote = true, bool Tablet = false, boo
     bool LockOnExit = false, bool AutomaticLoginEnabled = false, bool AutomaticLoginSubmit = false,
     long PolicyRevision = 0, bool ConnectionsPaused = false);
 internal sealed record TabletPreparationResult(TabletDisplayMode Mode, Dictionary<string, long> TimingsMs, TabletDisplayMode[] SupportedModes);
+internal sealed record TabletTargetCheck(OwnedProcess Process, int ProcessId, uint SessionId, string LeaseId, string? ClientId, TabletDisplayNegotiation Display, long Sequence);
 
 internal sealed partial class HostRuntime : IAsyncDisposable
 {
@@ -41,6 +52,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
     private readonly BackendApi _backend;
     private readonly Engine _remote = new("remote", true), _tablet = new("tablet", false);
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private TaskCompletionSource? _displayWait;
     private readonly SemaphoreSlim _networkGate = new(1, 1), _desiredGate = new(1, 1);
     private NetworkEngineStatus _networkSnapshot = new(false, false, null, "异地连接尚未启用");
     private readonly LiveSessionState _remoteSession = new();
@@ -82,11 +94,20 @@ internal sealed partial class HostRuntime : IAsyncDisposable
     private DateTimeOffset _tabletStreamLostAt;
     private string? _tabletLeaseId, _tabletClientId;
     private DateTimeOffset _tabletPreparationExpiresAt, _tabletHeartbeatExpiresAt;
-    private TabletDisplayMode? _tabletMode, _tabletRequestedMode;
-    private TabletDisplayMode[] _tabletSupportedModes = [];
+    private TabletDisplayMode? _tabletRequestedMode;
+    private TabletDisplayNegotiation? _tabletDisplay;
+    private Guid _tabletEngineOutput;
     private DateTimeOffset _tabletWarmExpiresAt;
     private static readonly TimeSpan TabletWarmGrace = TimeSpan.FromSeconds(20);
     private readonly Func<TabletDisplayRequest, CancellationToken, Task<TabletDisplayNegotiation>> _configureTabletMode;
+    private readonly Func<CancellationToken, Task> _disableDisplay;
+    private readonly Func<TabletDisplayNegotiation, CancellationToken, Task<bool>> _verifyTabletMode;
+    private readonly DisplayModeProbe.TabletVerifier _tabletVerifier;
+    private bool? _tabletTargetVerified;
+    private long _tabletVerificationSequence;
+    private bool _tabletEncoderProbeFailed;
+    private DateTimeOffset _tabletTargetVerifyAfter;
+    private static readonly TimeSpan TabletTargetVerifyInterval = TimeSpan.FromSeconds(5);
     private readonly Dictionary<(string? ClientId, string LeaseId), DateTimeOffset> _releasedTabletLeases = new();
     private static readonly TimeSpan TabletPreparationGrace = TimeSpan.FromSeconds(180);
     private static readonly TimeSpan TabletHeartbeatGrace = TimeSpan.FromSeconds(25);
@@ -98,16 +119,30 @@ internal sealed partial class HostRuntime : IAsyncDisposable
     private string? _controlApiError;
     private DateTimeOffset _controlApiRetryAt;
     private bool _displayCleanupDone;
+    private (bool Cloned, string? Error) _displayCleanupFailure;
+    private OwnedProcess? _retiringDisplayHelper;
     private DateTimeOffset _displayCleanupRetryAt;
+    private bool TabletCleanupPending => !_tablet.Desired && _tabletLeaseId is null && !_displayCleanupDone;
+    internal string? TabletCloneHint => TabletCleanupPending && _displayCleanupFailure.Cloned ? _displayCleanupFailure.Error : null;
     private string ControlIdentityDirectory => Path.Combine(_data, "control-api");
-    private readonly HttpClient _probe = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMilliseconds(900) };
+    private const int EngineProbeTimeoutMs = 900;
+    private readonly HttpClient _probe = CreateEngineProbe(EngineProbeTimeoutMs);
+    // A cold engine may not be listening yet. Shorten only loopback connect, never its response budget.
+    private readonly HttpClient _startupProbe = CreateEngineProbe(125);
+    private static HttpClient CreateEngineProbe(int connectMs) => new(new SocketsHttpHandler
+    {
+        UseProxy = false, AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromMilliseconds(connectMs)
+    }) { Timeout = TimeSpan.FromMilliseconds(EngineProbeTimeoutMs) };
 
     public HostRuntime(string root, string data, bool interactive)
     {
         (_root, _data, _interactive) = (Path.GetFullPath(root), Path.GetFullPath(data), interactive);
         _remoteBackendRelease = new(Path.Combine(_data, "session-release-receipts.json"));
         _profiles = new(_root, _data);
-        _configureTabletMode = (request, token) => DisplayModeProbe.ConfigureTabletAsync(_root, _interactive, request, token);
+        _configureTabletMode = (request, token) => DisplayModeProbe.ConfigureTabletAsync(_root, _interactive, request, token, FinishDisplayHelper, Log);
+        _disableDisplay = DisableDisplayAsync;
+        _tabletVerifier = new(_root, _interactive);
+        _verifyTabletMode = _tabletVerifier.VerifyAsync;
         _backend = new(_profiles);
         _networkConfiguration = new(_root, _data);
         _transportSettings = new(_data);
@@ -188,14 +223,15 @@ internal sealed partial class HostRuntime : IAsyncDisposable
             }
             try { await Task.WhenAll(supervisor, listener, networkSupervisor, firewallSupervisor); }
             catch (Exception) when (lifetime.IsCancellationRequested) { /* Preserve the first failure. */ }
-            await _gate.WaitAsync(CancellationToken.None);
+            await EnterRuntimeAsync(CancellationToken.None);
             try
             {
                 _assistance?.End("service-stopping");
                 await ReconcileAssistanceAsync(CancellationToken.None);
                 await StopEngineAsync(_assistanceEngine, CancellationToken.None);
                 await StopEngineAsync(_tablet, CancellationToken.None);
-                try { if (!PrivacyDisplayBusy()) await DisableDisplayAsync(CancellationToken.None); }
+                // A failed stop retains the engine until its native handle signals.
+                try { await TryCleanupDisplayAsync(CancellationToken.None); }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
                 { Log("服务退出时停用副屏提示：" + ex.Message); }
                 await StopPrivacyScreenAsync(CancellationToken.None);
@@ -480,7 +516,10 @@ internal sealed partial class HostRuntime : IAsyncDisposable
                 _interactive ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.MachineKeySet,
                 token => DisplayModeProbe.ReadAsync(_root, _interactive, token), _files, RequestClipboardAsync,
                 addresses => { try { var transport = _transportSettings.Load(); return transport.Transport.Addresses(addresses, transport); } catch { return []; } },
-                discoveryDeviceId: _deviceId, maintenance: _maintenance, deviceRegistry: _controlDevices);
+                discoveryDeviceId: _deviceId, maintenance: _maintenance, deviceRegistry: _controlDevices, fileShortcuts: this)
+            {
+                GetTabletCloneHint = () => TabletCloneHint
+            };
             _controlApi = server;
             await server.StartAsync(cancellationToken);
             _controlApiError = null;
@@ -498,8 +537,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
 
     private async Task<RuntimeStatus> SnapshotAsync(CancellationToken cancellationToken)
     {
-        var remote = await GetEngineStatusAsync(_remote, cancellationToken);
-        var tablet = await GetEngineStatusAsync(_tablet, cancellationToken);
+        var (remote, tablet) = await GetEngineStatusesAsync(cancellationToken);
         var privacyActive = _privacyScreen?.Running == true && (!_privacyUsesVirtualOutput ||
             _privacyScreenStop is { IsReady: true, IsStopping: false });
         ReconcilePowerAwake();
@@ -508,7 +546,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
             ReadPrivacyCoverageMessage(), _preventSleepMode, _powerAwake.Active,
             PowerAwakePolicy.Describe(_preventSleepMode, _powerAwake.Active, _powerAwake.Failed), HostPolicy(),
             remote.Streaming ? _remoteController : tablet.Streaming ? _tabletController : null, _connectionsPaused,
-            AssistanceStatus());
+            AssistanceStatus(), _remoteSession.StreamingGeneration(DateTimeOffset.UtcNow));
     }
 
     private string ReadPrivacyCoverageMessage()
@@ -563,10 +601,14 @@ internal sealed partial class HostRuntime : IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _tabletVerifier.Reset();
+        _retiringDisplayHelper?.Dispose();
+        _retiringDisplayHelper = null;
         _powerAwake.Dispose();
         _sessionNotice?.Dispose(); _sessionNotice = null;
         await StopPrivacyScreenAsync(CancellationToken.None);
         _networkClient.Dispose();
+        _startupProbe.Dispose();
         _probe.Dispose();
         _gate.Dispose();
         _networkGate.Dispose();

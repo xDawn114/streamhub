@@ -2,20 +2,31 @@ package com.limelight.streamhub;
 
 /** Five-second frame-loss/RTT windows; results are recommendations, not live encoder changes. */
 public final class HubNetworkLadder {
-    private static final int[] LEVELS = {40000, 25000, 15000, 8000};
-    private final int configuredKbps, ceiling;
+    private static final int[] LEVELS = {40000, 25000, 15000, 8000, 6000, 4000};
+    private final int configuredKbps, ceiling, initialKbps, floor;
     private int level, badWindows, goodWindows;
     private boolean networkDegraded;
     private long start = -1, lost, frames, rttTotal;
     private int rttSamples;
 
     public HubNetworkLadder(int configuredKbps) {
+        this(configuredKbps, configuredKbps);
+    }
+
+    HubNetworkLadder(int configuredKbps, int initialKbps) {
         if (configuredKbps <= 0) throw new IllegalArgumentException("bitrate must be positive");
         this.configuredKbps = configuredKbps;
         int index = 0;
         while (index < LEVELS.length - 1 && LEVELS[index + 1] >= configuredKbps) index++;
         this.ceiling = this.level = index;
+        // Preserve the 8 Mbps floor for high-rate profiles. Tablet profiles already
+        // start at 8 or 6 Mbps and need room to react to a congested link.
+        floor = configuredKbps > 8000 ? 3 : LEVELS.length - 1;
+        this.initialKbps = Math.min(configuredKbps, initialKbps);
+        while (level < floor && LEVELS[level + 1] >= this.initialKbps) level++;
     }
+
+    public int initialKbps() { return initialKbps; }
 
     public synchronized int recommendationKbps() { return Math.min(configuredKbps, LEVELS[level]); }
 
@@ -49,7 +60,7 @@ public final class HubNetworkLadder {
                 boolean sustained = severe || badWindows >= 2;
                 if (sustained) {
                     networkDegraded = true;
-                    if (level < LEVELS.length - 1) level++;
+                    if (level < floor) level++;
                     badWindows = 0;
                 }
             } else {

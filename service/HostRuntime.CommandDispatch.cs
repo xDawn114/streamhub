@@ -19,24 +19,49 @@ internal sealed partial class HostRuntime
 {
     private async Task ListenAsync(CancellationToken cancellationToken)
     {
+        var security = new PipeSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(_ownerSid ?? throw new InvalidOperationException("产品所有者尚未登记，请修复安装。"),
+            PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        await ListenOnPipeAsync(RuntimeProtocol.PipeName, security, cancellationToken);
+    }
+
+    private sealed class PipeSlot
+    {
+        public Task Handler = Task.CompletedTask;
+        public volatile string Category = "reading";
+    }
+
+    internal async Task ListenOnPipeAsync(string pipeName, PipeSecurity security, CancellationToken cancellationToken)
+    {
+        const int capacity = 8;
+        var slots = Enumerable.Range(0, capacity).Select(_ => new PipeSlot()).ToArray();
         while (!cancellationToken.IsCancellationRequested)
         {
-            var security = new PipeSecurity();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
-            security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
-            security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
-            security.AddAccessRule(new PipeAccessRule(_ownerSid ?? throw new InvalidOperationException("产品所有者尚未登记，请修复安装。"),
-                PipeAccessRights.ReadWrite, AccessControlType.Allow));
-            var pipe = NamedPipeServerStreamAcl.Create(RuntimeProtocol.PipeName, PipeDirection.InOut, 8, PipeTransmissionMode.Byte,
+            // A connected instance counts against the Windows limit until its handler disposes it.
+            var slot = Array.Find(slots, item => item.Handler.IsCompleted);
+            if (slot is null)
+            {
+                var started = Stopwatch.GetTimestamp();
+                var freed = await Task.WhenAny(slots.Select(item => item.Handler)).WaitAsync(cancellationToken);
+                var elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                slot = slots.First(item => item.Handler == freed);
+                if (elapsed >= 100)
+                    Log($"[pipe-wait] elapsedMs={elapsed} slots={string.Join(",", slots.Select(item => item.Category))}");
+            }
+            var pipe = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, capacity, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous, 16384, 65536, security);
             try { await pipe.WaitForConnectionAsync(cancellationToken); }
             catch { pipe.Dispose(); throw; }
-            _ = ServeClientAsync(pipe, cancellationToken);
+            slot.Category = "reading";
+            slot.Handler = ServeClientAsync(pipe, slot, cancellationToken);
         }
     }
 
-    private async Task ServeClientAsync(NamedPipeServerStream pipe, CancellationToken cancellationToken)
+    private async Task ServeClientAsync(NamedPipeServerStream pipe, PipeSlot slot, CancellationToken cancellationToken)
     {
         await using (pipe)
         {
@@ -56,6 +81,15 @@ internal sealed partial class HostRuntime
                 await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
                 var requestText = await ReadBoundedLineAsync(reader, ClipboardPolicy.MaximumEnvelopeBytes, timeout.Token);
                 var request = JsonSerializer.Deserialize<RuntimeRequest>(requestText, RuntimeProtocol.JsonOptions);
+                // Never include arbitrary command text, IDs or payloads in the saturation report.
+                slot.Category = !authorized ? "other" : request?.Command switch
+                {
+                    "remote-desktop" when request.ClipboardAction == "status" => "desktop-status",
+                    "status" or "receiver-list" or "remote-heartbeat" or "tablet-heartbeat" or
+                    "remote-prepare" or "remote-release" or "tablet-prepare" or "tablet-release" or
+                    "media-identity" or "host-policy-status" or "files-status" => request.Command,
+                    _ => "other"
+                };
                 RuntimeResponse response;
                 if (authorized && request?.Command == "files-stage")
                 {
@@ -76,6 +110,8 @@ internal sealed partial class HostRuntime
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { response = new(false, "文件未加入队列：" + ex.Message); }
                     finally { selected?.Dispose(); operation?.Dispose(); }
                 }
+                else if (authorized && request?.Command is "file-shortcut-claim" or "file-shortcut-confirm" or "file-shortcut-complete")
+                    response = await HandleShortcutAgentAsync(pipe, request, timeout.Token);
                 else if (authorized && request?.Command == "clipboard-poll")
                     response = new(true, "", PayloadJson: JsonSerializer.Serialize(_clipboard.Take(), ClipboardPolicy.WireJsonOptions));
                 else if (authorized && request?.Command == "clipboard-take")
@@ -90,8 +126,11 @@ internal sealed partial class HostRuntime
                 }
                 else if (authorized && request?.Command is "files-status" or "files-configure" or "files-grant" or "files-remove" or "files-cancel" or "files-clear" or "files-root-add" or "files-root-remove" or "files-permissions")
                     response = await HandleFilesAsync(request, timeout.Token);
-                else if (authorized && request?.Command is "network-start" or "network-takeover" or "network-login")
-                    response = await HandleCancellableNetworkAsync(request, reader, timeout.Token);
+                else if (authorized && request?.Command is "status" or "receiver-list" or "network-start" or "network-takeover" or "network-login")
+                    response = await HandleCancellableRequestAsync(request, reader, timeout.Token, queueOnly: false);
+                else if (authorized && request is { Command: "remote-prepare" or "remote-reconfigure" or "tablet-prepare" or "tablet-heartbeat" }
+                    or { Command: "remote-desktop", ClipboardAction: "status" })
+                    response = await HandleCancellableRequestAsync(request, reader, timeout.Token, queueOnly: true);
                 else response = !authorized ? new RuntimeResponse(false, "此 Windows 账号未获授权管理InPalm。请使用安装者账号，或以管理员身份打开。") :
                     request is null ? new RuntimeResponse(false, "操作请求无效。") : await HandleAsync(request, timeout.Token);
                 var options = request?.Command?.StartsWith("clipboard-", StringComparison.Ordinal) == true
@@ -103,12 +142,13 @@ internal sealed partial class HostRuntime
         }
     }
 
-    private async Task<RuntimeResponse> HandleCancellableNetworkAsync(RuntimeRequest request, StreamReader reader, CancellationToken stopping)
+    private async Task<RuntimeResponse> HandleCancellableRequestAsync(RuntimeRequest request, StreamReader reader, CancellationToken stopping, bool queueOnly)
     {
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         // This pipe carries one request. EOF means the caller is no longer waiting.
         var disconnected = reader.ReadAsync(new char[1].AsMemory(), operation.Token).AsTask();
-        var result = HandleAsync(request, operation.Token);
+        // Once admitted, lease, display and sign-in changes must finish even if the caller leaves.
+        var result = DispatchAsync(request, queueOnly ? stopping : operation.Token, operation.Token);
         try
         {
             if (await Task.WhenAny(result, disconnected) == disconnected) operation.Cancel();
@@ -136,7 +176,11 @@ internal sealed partial class HostRuntime
         }
     }
 
-    private async Task<RuntimeResponse> HandleAsync(RuntimeRequest request, CancellationToken cancellationToken)
+    private Task<RuntimeResponse> HandleAsync(RuntimeRequest request, CancellationToken cancellationToken) =>
+        DispatchAsync(request, cancellationToken, cancellationToken);
+
+    private async Task<RuntimeResponse> DispatchAsync(RuntimeRequest request, CancellationToken cancellationToken,
+        CancellationToken queueToken)
     {
         var networkCommand = request.Command?.ToLowerInvariant();
         if (request.EndBackend is not null && (networkCommand != "remote-release" || request.Profile != "remote"))
@@ -175,20 +219,33 @@ internal sealed partial class HostRuntime
         }
         var mediaIdentity = string.Equals(request.Command, "media-identity", StringComparison.OrdinalIgnoreCase);
         var providerChange = string.Equals(request.Command, "network-provider", StringComparison.OrdinalIgnoreCase);
-        // Bound the complete synchronous preflight below status and heartbeat deadlines.
-        // Absorb a short status/heartbeat probe without queuing behind a long
-        // preparation. The wait still consumes the existing identity budget.
         using var mediaBudget = mediaIdentity || providerChange ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
         if (mediaBudget is not null) mediaBudget.CancelAfter(BackendApi.MediaIdentityTimeout);
         var requestToken = mediaBudget?.Token ?? cancellationToken;
-        if (mediaIdentity || providerChange)
+        if (mediaIdentity)
         {
-            if (!await _gate.WaitAsync(mediaIdentity ? 500 : 0, requestToken))
+            // Background display cleanup releases the gate while its helper runs.
+            // Share the existing one-probe allowance across both waits.
+            using var admission = CancellationTokenSource.CreateLinkedTokenSource(requestToken);
+            admission.CancelAfter(EngineProbeTimeoutMs + 200);
+            try { await EnterRuntimeAsync(admission.Token); }
+            catch (OperationCanceledException) when (admission.IsCancellationRequested && !requestToken.IsCancellationRequested)
+            {
+                return new(false, "电脑正在处理其他操作，请稍后重试。", ErrorStatus: 409);
+            }
+        }
+        else if (providerChange)
+        {
+            if (!await _gate.WaitAsync(0, requestToken))
                 return new(false, "电脑正在处理其他操作，请稍后重试。", ErrorStatus: 409);
         }
-        else await _gate.WaitAsync(cancellationToken);
+        else if (networkCommand is "status" or "receiver-list" or "remote-release") await _gate.WaitAsync(queueToken);
+        else await EnterRuntimeAsync(queueToken);
         try
         {
+            queueToken.ThrowIfCancellationRequested();
+            if (providerChange && _displayWait is not null)
+                return new(false, "电脑正在处理其他操作，请稍后重试。", ErrorStatus: 409);
             var command = request.Command?.ToLowerInvariant();
             var controllerPrincipal = ValidateController(request);
             if (command?.StartsWith("assistance-", StringComparison.Ordinal) == true)
@@ -204,9 +261,14 @@ internal sealed partial class HostRuntime
                 return await HandleHostPolicyAsync(request, cancellationToken);
             if (_connectionsPaused && command is "remote-prepare" or "tablet-prepare" or "start" or "restart" or "pair" or "tablet-request" or "media-identity")
                 throw new InvalidOperationException("电脑已暂停接受连接，请在电脑顶栏恢复后重试。");
-            if ((command is "tablet-prepare" or "tablet-configure" or "configure" ||
-                request.Profile == "tablet" && command is ("start" or "restart")) && PrivacyDisplayBusy())
-                throw new InvalidOperationException("锁屏隐私正在使用虚拟显示输出，请结束远控并等待本机屏幕恢复。");
+            if (command is "tablet-prepare" or "tablet-configure" or "configure" ||
+                request.Profile == "tablet" && command is ("start" or "restart"))
+            {
+                if (_retiringDisplayHelper is not null)
+                    return new(false, "上次副屏显示操作仍在退出，正在等待回收桌面。", ErrorStatus: 409);
+                if (PrivacyDisplayBusy())
+                    throw new InvalidOperationException("锁屏隐私正在使用虚拟显示输出，请结束远控并等待本机屏幕恢复。");
+            }
             if (command is "connections-pause" or "connections-resume")
             {
                 bool pause = command == "connections-pause";
@@ -356,6 +418,12 @@ internal sealed partial class HostRuntime
                 }
                 await ReconcilePrivacyScreenAsync(cancellationToken);
                 message = command == "remote-release" ? "会话已停止，电脑保持待机。" : "会话状态已更新。";
+                if (request.EndBackend == true)
+                {
+                    // The caller consumes only the receipt. FREE was already confirmed under this gate.
+                    ReconcilePowerAwake();
+                    return new(true, message, PayloadJson: payload);
+                }
             }
             else if (command is "clipboard-authorize" or "clipboard-claim")
             {
@@ -383,16 +451,20 @@ internal sealed partial class HostRuntime
                 payload = JsonSerializer.Serialize(new { prepared.Mode.Width, prepared.Mode.Height, prepared.Mode.RefreshRate,
                     prepared.Mode.Orientation, prepared.Mode.Degraded, prepared.SupportedModes }, RuntimeProtocol.JsonOptions);
                 timings = prepared.TimingsMs;
+                _tablet.BeginCapture();
                 message = prepared.Mode.Degraded ? "副屏已准备，已选择设备支持的显示模式。" : "副屏已准备，正在等待设备连接。";
             }
             else if (command == "tablet-heartbeat")
             {
                 ValidateTabletLease(request);
+                if (_tabletEncoderProbeFailed || _tabletTargetVerified == false)
+                    throw new InvalidOperationException("副屏采集目标已不可用，请重新准备连接。");
                 if (TabletLeaseExpired(DateTimeOffset.UtcNow))
                     throw new InvalidOperationException("副屏连接租约已过期，请重新连接。");
                 _tabletHeartbeatExpiresAt = DateTimeOffset.UtcNow + TabletHeartbeatGrace;
                 if (controllerPrincipal is not null) _tabletController = Controller(request, controllerPrincipal);
-                message = "副屏连接已保持。";
+                // The client budgets 1500 ms for a receipt. Two sequential engine probes can consume 1800 ms.
+                return new(true, "副屏连接已保持。");
             }
             else if (command == "tablet-release")
             {
@@ -403,6 +475,9 @@ internal sealed partial class HostRuntime
                     await EndTabletSessionAsync("副屏连接已结束。", cancellationToken, allowWarm: true);
                 }
                 message = _displayCleanupDone ? "副屏已断开，桌面已回收。" : "副屏已断开，正在回收桌面。";
+                // The client only needs a receipt. Probing both engines after detach can exhaust its 8 s budget.
+                ReconcilePowerAwake();
+                return new(true, message);
             }
             else if (command == "media-identity")
             {
@@ -473,6 +548,7 @@ internal sealed partial class HostRuntime
                     {
                         await TryStartEngineAsync(engine, cancellationToken);
                         if (engine.Process?.Running != true) throw new InvalidOperationException(engine.Message);
+                        if (command == "start" && engine == _remote) engine.BeginCapture();
                     }
                     message = command == "stop" ? "所选串流模式已停止。" : "串流模式已启动，正在检查就绪状态。";
                 }
@@ -567,7 +643,7 @@ internal sealed partial class HostRuntime
                 await StopEngineAsync(_tablet, cancellationToken);
                 await _profiles.ConfigureTabletAsync(request.Orientation, request.AutoOrientation, request.DisplayOutput, cancellationToken,
                     request.Width, request.Height, request.RefreshRate);
-                _tabletMode = null;
+                ClearTabletDisplay();
                 if (_tablet.Desired) await TryStartEngineAsync(_tablet, cancellationToken);
                 message = "副屏配置已保存。";
             }
@@ -612,7 +688,21 @@ internal sealed partial class HostRuntime
                             _files?.Snapshot().Items.Any(item => item.State is not ("completed" or "failed" or "cancelled")) == true)
                             return new(false, "请先结束串流和未完成的文件任务，再切换通道。", ErrorStatus: 409);
                         var selected = new TransportSettings(request.Provider ?? "", request.ServerUrl ?? "", request.ManualAddresses ?? "").Validate();
-                        if (_network?.Running == true) await _networkClient.ConfigureAsync(selected, requestToken);
+                        if (_network is { Running: true } ownedNetwork)
+                        {
+                            // A Windows background profile with no user SID cannot accept a user-scoped pause.
+                            // Local transports only need our private network process to be stopped.
+                            if (!selected.Transport.UsesAccount && await _networkClient.HasUnassignedProfileAsync(requestToken))
+                            {
+                                await _networkClient.RequireBackgroundDisconnectAllowedAsync(requestToken);
+                                requestToken.ThrowIfCancellationRequested();
+                                await TerminateOwnedNetworkAsync(ownedNetwork);
+                                await ReleaseNetworkAsync(ownedNetwork);
+                            }
+                            else
+                                await _networkClient.ConfigureAsync(selected, requestToken,
+                                    detail => Log($"network-provider target={selected.Provider} {detail}"));
+                        }
                         _networkDesired = false;
                         await SaveDesiredAsync(requestToken);
                         requestToken.ThrowIfCancellationRequested();
@@ -649,6 +739,8 @@ internal sealed partial class HostRuntime
                 return new(false, "电脑设置未能保存，请重新读取后重试；密码不会返回或写入日志。");
             if (request.Command is "remote-privacy" or "remote-privacy-recover" or "remote-reconfigure" or "remote-desktop") return new(false, ex.Message, ErrorStatus: 409);
             Log($"操作 {request.Command} 失败：{ex.Message}");
+            if (networkCommand == "tablet-release") ReconcilePowerAwake();
+            if (networkCommand is "tablet-heartbeat" or "tablet-release") return new(false, ex.Message);
             return new(false, ex.Message, await SnapshotAsync(cancellationToken));
         }
         finally { _gate.Release(); }

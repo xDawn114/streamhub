@@ -29,6 +29,11 @@ public final class HubLiveControls implements AutoCloseable {
         return !activity.isFinishing() && !activity.isDestroyed();
     }
 
+    private static String privacyStatus(JSONObject result) {
+        return result.optString("message").replace("远控隐私保护", "InPalm 隐私保护")
+                .replace("远控串流出画", "远程桌面显示画面");
+    }
+
     private void privacy(HubStreamPage page, Boolean enabled) {
         if (busy || closed || !alive()) {
             page.message("操作正在进行，请稍后重试。");
@@ -50,10 +55,10 @@ public final class HubLiveControls implements AutoCloseable {
                         store.rememberHostPolicy(info);
                         JSONObject caps = info.optJSONObject("capabilities");
                         if (caps == null || !caps.optBoolean("remotePrivacy"))
-                            throw new java.io.IOException("请更新电脑端后使用隐私屏。");
+                            throw new java.io.IOException("请更新电脑端后使用 InPalm 隐私保护。");
                         boolean managed = caps.optBoolean("hostManagedPolicy");
                         if (managed && Boolean.TRUE.equals(enabled))
-                            throw new java.io.IOException("请在电脑设置中配置隐私屏。");
+                            throw new java.io.IOException("请在电脑设置中配置 InPalm 隐私保护。");
                         JSONObject body =
                                 new JSONObject()
                                         .put("mode", "remote")
@@ -70,7 +75,7 @@ public final class HubLiveControls implements AutoCloseable {
                                     if (enabled != null) {
                                         Toast.makeText(
                                                         activity,
-                                                        result.optString("message"),
+                                                        privacyStatus(result),
                                                         Toast.LENGTH_LONG)
                                                 .show();
                                         showPrivacy(page);
@@ -78,20 +83,20 @@ public final class HubLiveControls implements AutoCloseable {
                                         boolean current =
                                                 result.optBoolean(managed ? "active" : "enabled");
                                         page.clear();
-                                        String status = managed ? result.optString("message") : "";
+                                        String status = managed ? privacyStatus(result) : "";
                                         page.message(status.isEmpty()
                                                 ? current ? "当前已开启" : "当前已关闭"
                                                 : status);
                                         String detail =
                                                 managed
-                                                        ? "隐私屏策略由电脑设置统一管理。本次可临时恢复本机屏幕，下次连接仍遵循电脑策略。"
-                                                        : "开启后电脑本机显示黑屏，平板继续显示并接受远控输入。断开连接后自动恢复。";
-                                        page.message(detail + "\n\n紧急恢复：在电脑物理键盘按 Ctrl+Alt+F12。");
+                                                        ? "InPalm 隐私保护由电脑管理。本次可临时恢复电脑画面，下次连接仍遵循电脑设置。"
+                                                        : "开启后会尝试遮挡电脑桌面，手机或平板可继续操作。";
+                                        page.message(detail + "\n\n无法遮挡 Windows 锁屏。在电脑物理键盘按 Ctrl+Alt+F12 可恢复画面。");
                                         if (!managed || current) {
                                             String action =
                                                     managed
                                                             ? "本次恢复屏幕"
-                                                            : current ? "关闭隐私屏" : "开启隐私屏";
+                                                            : current ? "关闭 InPalm 隐私保护" : "开启 InPalm 隐私保护";
                                             page.action(
                                                     action,
                                                     () ->
@@ -214,7 +219,7 @@ public final class HubLiveControls implements AutoCloseable {
 
     public void showPrivacy(HubStreamPage page) {
         page.clear();
-        page.message("正在读取电脑的隐私屏状态…");
+        page.message("正在读取 InPalm 隐私保护状态…");
         privacy(page, null);
     }
 

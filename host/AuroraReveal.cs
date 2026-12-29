@@ -119,6 +119,7 @@ internal sealed class AuroraReveal
         if (control is CheckBox && control.Template?.FindName("Track", control) is Border track)
             return (track.TransformToAncestor(element).TransformBounds(new Rect(track.RenderSize)), track.CornerRadius);
         var frame = element as Border ?? (control?.Template?.FindName("HoverFrame", control) as Border) ??
+            (control?.Template?.FindName("HeaderFrame", control) as Border) ??
             (control?.Template?.FindName("Frame", control) as Border) ??
             (control?.Template?.FindName("InputFrame", control) as Border) ??
             (control?.Template?.FindName("TabFrame", control) as Border);

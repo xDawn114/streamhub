@@ -24,7 +24,7 @@ internal static class Program
   var app=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
   var checks=new List<string>();var calls=new List<RuntimeRequest>();var now=DateTimeOffset.UtcNow;
   var devices=new ControlDeviceList(false,[
-   new("first-123456","client-one","很长的平板名称 PA2573 平板平板平板",ControlScope.All,false,now,null,"tablet",now),
+   new("first-123456","client-one","很长的平板名称 TAB001 平板平板平板",ControlScope.All,false,now,null,"tablet",now),
    new("second-234567","client-two","手机",ControlScope.Remote,false,now,null,"phone",now),
    new("third-345678","client-three","无权限设备",ControlScope.None,false,now),
    new("old-456789","client-old","已撤销设备",ControlScope.All,true,now)]);
@@ -61,13 +61,14 @@ internal static class Program
     Check(N<TabItem>("FilesPage").Content is Grid,"files use bounded grid, not nested page scrollers");
     var sendButton = N<Button>("SendFileButton");
     var fileState = N<TextBlock>("FileInlineStateText");
-    Check(!sendButton.IsEnabled && fileState.IsVisible && fileState.Text.Contains("文件传输未开启"), "disabled send shows its reason inline");
+    Check(!sendButton.IsEnabled && fileState.IsVisible && fileState.Text.Contains("文件传输未开启") &&
+        !N<TextBlock>("SharedFoldersText").IsVisible, "disabled send shows one reason rather than duplicate folder status");
     Check(sendButton.ToolTip is null || !ToolTipService.GetIsEnabled(sendButton), "sending does not duplicate the inline reason on hover");
     Check(N<StackPanel>("FileTasksEmptyState").IsVisible,"empty tasks occupy the task area");
     files=files with{Settings=files.Settings with{Enabled=true}};RefreshFiles();
     Check(N<Button>("FileInlineAllowButton").IsVisible&&!N<Button>("SendFileButton").IsEnabled,"pending authorization has a local verification action");
     files=files with{Devices=[files.Devices[0] with{Allowed=true}]};RefreshFiles();
-    Check(sendButton.IsEnabled && !fileState.IsVisible && N<StackPanel>("FileTasksEmptyState").IsVisible,
+    Check(sendButton.IsEnabled && !fileState.IsVisible && N<TextBlock>("SharedFoldersText").IsVisible && N<StackPanel>("FileTasksEmptyState").IsVisible,
         "grant immediately enables the toolbar action and clears the inline reason without hiding the empty state");
     files=files with{Devices=[files.Devices[0] with{UsesDevicePermissions=true}]};RefreshFiles();
     Invoke("GrantFiles_Click",new Button{Tag="allow"});Pump();
@@ -152,20 +153,22 @@ internal static class Program
     Check(home.IsKeyboardFocused,"fixture can focus the actual navigation control");
     home.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Tab){RoutedEvent=Keyboard.PreviewKeyDownEvent});
     home.ApplyTemplate();var frame=(Border)home.Template.FindName("Frame",home);Pump();
-    Check(FocusInput.GetKeyboardMode(home)&&((SolidColorBrush)frame.BorderBrush).Color==((SolidColorBrush)w.FindResource("Accent")).Color,"keyboard Tab paints focus ring");
+    var selectedFocus=(Border)home.Template.FindName("SelectedFocus",home);
+    Check(FocusInput.GetKeyboardMode(home)&&selectedFocus.IsVisible&&frame.BorderBrush==w.FindResource("Accent"),"keyboard Tab paints focus ring");
     home.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent});Pump();
-    Check(!FocusInput.GetKeyboardMode(home)&&((SolidColorBrush)frame.BorderBrush).Color==Colors.Transparent&&home.FocusVisualStyle is null,"pointer clears template and decorator focus rings");
+    Check(!FocusInput.GetKeyboardMode(home)&&!selectedFocus.IsVisible&&frame.BorderBrush is SolidColorBrush { Color.A: 0 } &&
+        frame.Background==w.FindResource("NavigationSelected")&&home.FocusVisualStyle is null,"pointer leaves flat selection without either focus ring");
     void FocusRing(Control control,string target){
      control.Focus();Pump();Check(control.IsKeyboardFocused,"keyboard focus reaches "+control.GetType().Name);
      control.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),0,Key.Tab){RoutedEvent=Keyboard.PreviewKeyDownEvent});Pump();
      control.ApplyTemplate();var ink=(Border)control.Template.FindName(target,control);
-     Check(((SolidColorBrush)ink.BorderBrush).Color==((SolidColorBrush)w.FindResource("Accent")).Color,"Tab focus is visible on "+control.GetType().Name);
+     Check(ink.IsVisible && ink.BorderBrush==w.FindResource(control is TabItem ? "Focus" : "Accent"),"Tab focus is visible on "+control.GetType().Name);
      control.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent});Pump();
-     Check(!FocusInput.GetKeyboardMode(control)&&control.FocusVisualStyle is null,"pointer removes keyboard ring and decorator from "+control.GetType().Name);
+     Check(!FocusInput.GetKeyboardMode(control)&&control.FocusVisualStyle is null&&(control is not TabItem||!ink.IsVisible),"pointer removes keyboard ring and decorator from "+control.GetType().Name);
     }
     FocusRing(N<Button>("HeaderMenuButton"),"Frame");FocusRing(N<RadioButton>("SettingsNavigation"),"Frame");
     N<TabControl>("Pages").SelectedItem=N<TabItem>("SettingsPage");Pump();
-    foreach(TabItem tab in N<TabControl>("SettingsCategories").Items)FocusRing(tab,"Frame");
+    foreach(TabItem tab in N<TabControl>("SettingsCategories").Items)FocusRing(tab,"FocusRing");
     N<TabControl>("SettingsCategories").SelectedItem=N<TabItem>("AppearanceSettingsCategory");Pump();FocusRing(N<ComboBox>("ThemeChoice"),"InputFrame");
     // Enter raises the manual close command; Escape and focus return remain intact.
     Invoke("OpenHelp_Click");Pump();N<Button>("HelpCloseButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();Check(N<Button>("HeaderMenuButton").IsKeyboardFocused,"manual close returns keyboard focus to the header");

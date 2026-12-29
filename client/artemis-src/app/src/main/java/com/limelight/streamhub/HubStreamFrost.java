@@ -31,7 +31,7 @@ final class HubStreamFrost {
     static void sample(Context context, View target, Window dialog, HubGlass glass) {
         if (Build.VERSION.SDK_INT < 31) return;
         Activity activity = activity(context);
-        if (activity == null || !eligible(activity, dialog, target)) return;
+        if (activity == null || !eligible(activity, dialog, target, glass)) return;
         var source = sources.get(activity);
         Supplier<SurfaceView> lookup = source == null ? null : source.get();
         SurfaceView video = lookup == null ? null : lookup.get();
@@ -45,7 +45,7 @@ final class HubStreamFrost {
             PixelCopy.request(video, raw, result -> {
                 try {
                     if (result == PixelCopy.SUCCESS && glass.sampleGeneration() == generation &&
-                            eligible(activity, dialog, target) && sources.get(activity) == source && lookup.get() == video) {
+                            eligible(activity, dialog, target, glass) && sources.get(activity) == source && lookup.get() == video) {
                         glass.setSample(soften(raw), target, video);
                         android.util.Log.i("HubStreamFrost", "cached one softened frame " + raw.getWidth() + "x" + raw.getHeight());
                     }
@@ -64,11 +64,11 @@ final class HubStreamFrost {
         return null;
     }
 
-    private static boolean eligible(Activity activity, Window dialog, View target) {
+    private static boolean eligible(Activity activity, Window dialog, View target, HubGlass glass) {
         return !activity.isFinishing() && !activity.isDestroyed() && !activity.isInPictureInPictureMode() &&
                 !secure(activity.getWindow()) && (dialog == null || !secure(dialog)) && target.isShown() &&
                 target.isAttachedToWindow() && target.getWindowVisibility() == View.VISIBLE &&
-                !HubMotion.reduced(activity) && !HubAurora.powerSaver(activity) && HubTheme.optics(activity).enabled;
+                target.hasWindowFocus() && glass.videoFrostAllowed();
     }
 
     private static boolean secure(Window window) {

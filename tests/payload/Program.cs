@@ -36,6 +36,9 @@ foreach (var profile in new[] { remote, tablet })
     File.WriteAllText(Path.Combine(directory, "display_device.state"), "profile-specific-state");
     File.WriteAllText(Path.Combine(directory, "sunshine.conf"), "profile-specific-config");
 }
+var bundles = new[] { "InPalm.exe", "service/InPalm.Service.exe", "InPalm.Uninstall.exe" };
+Directory.CreateDirectory(Path.Combine(stage, "service"));
+foreach (var bundle in bundles) File.WriteAllBytes(Path.Combine(stage, bundle), bytes);
 var manifest = Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories).Select(p => new
 { path = Path.GetRelativePath(stage, p).Replace('\\', '/'), size = new FileInfo(p).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))) }).ToArray();
 File.WriteAllText(Path.Combine(stage, PayloadArchive.ManifestName), JsonSerializer.Serialize(new { version = "fixture", files = manifest }));
@@ -46,18 +49,23 @@ Inspect(dedup); Inspect(legacy); Check(true, "legacy and deduplicated archives b
 Check(new FileInfo(dedup).Length < new FileInfo(legacy).Length - bytes.Length / 2, "compressed archive actually gets smaller");
 if (args.Length == 2)
 {
-    string Envelope(string name, string inner)
+    string Envelope(string name, string inner, string entry = PayloadContainer.EntryName)
     {
         var folder = Path.Combine(root, name); Directory.CreateDirectory(folder);
-        File.Copy(inner, Path.Combine(folder, PayloadContainer.EntryName));
+        File.Copy(inner, Path.Combine(folder, entry));
         var output = Path.Combine(root, name + ".7z");
         var start = new ProcessStartInfo(args[1]) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = folder };
-        foreach (var argument in new[] { "a", "-t7z", "-m0=LZMA2", "-bso0", "-bsp0", output, PayloadContainer.EntryName }) start.ArgumentList.Add(argument);
+        foreach (var argument in new[] { "a", "-t7z", "-m0=LZMA2", "-bso0", "-bsp0", output, entry }) start.ArgumentList.Add(argument);
         using var process = Process.Start(start)!; process.WaitForExit();
         if (process.ExitCode != 0) throw new IOException("Fixture compression failed.");
         return output;
     }
-    var solid = Envelope("solid", dedup);
+    var stored = Path.Combine(root, "stored.zip");
+    PayloadArchive.Create(stage, stored, compression: CompressionLevel.NoCompression);
+    using (var zip = ZipFile.OpenRead(stored))
+        Check(zip.Entries.Take(bundles.Length).Select(e => e.FullName).SequenceEqual(bundles),
+            "solid input keeps host, service and uninstaller adjacent for runtime reuse");
+    var solid = Envelope("solid", stored);
     using (var input = File.OpenRead(solid))
     using (var container = PayloadContainer.Open(input))
     {
@@ -69,6 +77,95 @@ if (args.Length == 2)
     }
     var damaged = Envelope("solid-tamper", Fixture("solid-tamper-inner", z => TextEntry(z, "unexpected.exe", "x")));
     Reject(() => Inspect(damaged), "LZMA2 does not bypass inner manifest validation");
+    var raw = File.ReadAllBytes(stored);
+    int first = raw.AsSpan().IndexOf(bytes);
+    int second = raw.AsSpan(first + bytes.Length).IndexOf(bytes) + first + bytes.Length;
+    int third = raw.AsSpan(second + bytes.Length).IndexOf(bytes) + second + bytes.Length;
+    string Referenced(string name, int from, int length, bool corrupt = false)
+    {
+        var inner = Path.Combine(root, name + ".bin");
+        using (var w = new BinaryWriter(File.Create(inner)))
+        {
+            var digest = SHA256.HashData(raw);
+            if (corrupt) digest[0] ^= 1;
+            w.Write(digest); w.Write(2);
+            w.Write(second); w.Write(first); w.Write(bytes.Length);
+            w.Write(raw, 0, second);
+            w.Write(third); w.Write(from); w.Write(length);
+            w.Write(raw, second + bytes.Length, third - second - bytes.Length);
+            w.Write(raw, third + bytes.Length, raw.Length - third - bytes.Length);
+        }
+        return Envelope(name, inner, PayloadContainer.ReferenceEntry);
+    }
+    Inspect(Referenced("refs", first, bytes.Length));
+    Check(true, "multiple references reconstruct the checked ZIP");
+    Reject(() => Inspect(Referenced("refs-chain", second, bytes.Length)), "reference chains rejected even with identical bytes");
+    Reject(() => Inspect(Referenced("refs-future", third, bytes.Length)), "forward reference rejected");
+    Reject(() => Inspect(Referenced("refs-overflow", first, int.MaxValue)), "overflowing range rejected");
+    Reject(() => Inspect(Referenced("refs-hash", first, bytes.Length, true)), "wrong reconstructed ZIP hash rejected");
+    // Use this test assembly only as a PE header. No loader or unsigned executable is invoked.
+    var header = File.ReadAllBytes(typeof(PayloadContainer).Assembly.Location);
+    int sectionOffset = header.AsSpan().IndexOf(".rsrc\0\0\0"u8);
+    if (sectionOffset < 0) throw new Exception("Test PE missing resource section");
+    ".data"u8.CopyTo(header.AsSpan(sectionOffset));
+    int descriptor = BitConverter.ToInt32(header, sectionOffset + 20);
+    var marker = Convert.FromHexString("8B1202B96A612038727B930214D7A03213F5B9E6EFAE3318EE3B2DCE24B36AAE");
+    int runtime = header.Length + 1;
+    int directory = runtime + bytes.Length;
+    marker.CopyTo(header, descriptor + 8);
+    BitConverter.GetBytes((long)directory).CopyTo(header, descriptor);
+    byte[] Template()
+    {
+        using var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        w.Write(header); w.Write((byte)0); w.Write(bytes);
+        w.Write(6); w.Write(0); w.Write(2); w.Write("test"); w.Write(new byte[40]);
+        w.Write((long)header.Length); w.Write(1L); w.Write(0L); w.Write((byte)1); w.Write("InPalm.Setup.dll");
+        w.Write((long)runtime); w.Write((long)bytes.Length); w.Write(0L); w.Write((byte)1); w.Write("runtime.dll");
+        w.Write(marker); // Ignore duplicate signatures outside the apphost, including overlay bytes.
+        return stream.ToArray();
+    }
+    string Shared(string name, int offset = 0, int? local = null, bool altered = false)
+    {
+        var inner = Path.Combine(root, name + ".bin");
+        using (var w = new BinaryWriter(File.Create(inner)))
+        {
+            var digest = SHA256.HashData(raw);
+            if (altered) digest[0] ^= 1;
+            w.Write(digest); w.Write(3); w.Write(SHA256.HashData(bytes));
+            w.Write(first); w.Write(~offset); w.Write(bytes.Length);
+            w.Write(raw, 0, first);
+            w.Write(second); w.Write(first); w.Write(bytes.Length);
+            w.Write(raw, first + bytes.Length, second - first - bytes.Length);
+            w.Write(third); w.Write(local ?? first); w.Write(bytes.Length);
+            w.Write(raw, second + bytes.Length, third - second - bytes.Length);
+            w.Write(raw, third + bytes.Length, raw.Length - third - bytes.Length);
+        }
+        return Envelope(name, inner, PayloadContainer.SharedEntry);
+    }
+    void InspectShared(string path, Action<byte[]>? mutate = null)
+    {
+        byte[] file = Template();
+        mutate?.Invoke(file);
+        using var installer = new MemoryStream(file, writable: false);
+        using var payload = File.OpenRead(path);
+        using var decoded = PayloadContainer.Open(payload, installer);
+        PayloadArchive.Open(decoded.Archive).VerifyFiles();
+    }
+    var shared = Shared("shared");
+    InspectShared(shared);
+    Check(true, "shared runtime plus two local references and overlay");
+    Reject(() => Inspect(shared), "shared decoder requires the installer");
+    Reject(() => InspectShared(shared, b => b[runtime] ^= 1), "changed runtime rejected");
+    Reject(() => InspectShared(shared, b => b[directory]++), "unexpected bundle version rejected");
+    Reject(() => InspectShared(shared, b => b[descriptor + 8] ^= 1), "missing native signature rejected");
+    Reject(() => InspectShared(shared, b => marker.CopyTo(b, descriptor + 64)), "ambiguous native signature rejected");
+    Reject(() => InspectShared(shared, b => BitConverter.GetBytes(long.MaxValue).CopyTo(b, descriptor)), "invalid header offset rejected");
+    Reject(() => InspectShared(Shared("shared-overrun", 1)), "runtime overrun rejected");
+    Reject(() => InspectShared(Shared("shared-overflow", int.MaxValue)), "runtime offset overflow rejected");
+    Reject(() => InspectShared(Shared("shared-chain", local: second)), "local chaining rejected after shared reference");
+    Reject(() => InspectShared(Shared("shared-hash", altered: true)), "incorrect final digest rejected");
+    Reject(() => Inspect(Referenced("refs-negative", -1, bytes.Length)), "original format rejects shared sources");
     var truncated = Path.Combine(root, "truncated.7z");
     var compressed = File.ReadAllBytes(solid); File.WriteAllBytes(truncated, compressed[..^20]);
     try { Inspect(truncated); throw new Exception("Truncated archive accepted."); }

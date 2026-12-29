@@ -3,11 +3,15 @@ package com.limelight.streamhub;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
+import java.net.SocketException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /** Select the actual destination route; USB mode cannot silently stream over Wi-Fi. */
 public final class HubRoutes {
@@ -32,44 +36,84 @@ public final class HubRoutes {
         }
         return true;
     }
-    /** Only replace stale literal addresses on the same currently attached USB subnet. */
-    public static boolean sameUsbSubnet(String first, String second) {
-        if (!isIpv4(first) || !isIpv4(second)) return false;
-        try {
-            byte[] a = InetAddress.getByName(first).getAddress(), b = InetAddress.getByName(second).getAddress();
-            for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                String name = nic.getName().toLowerCase(Locale.ROOT);
-                if (!(name.contains("rndis") || name.contains("usb") || name.contains("ncm"))) continue;
-                for (InterfaceAddress address : nic.getInterfaceAddresses()) {
-                    byte[] own = address.getAddress().getAddress(); int prefix = address.getNetworkPrefixLength();
-                    if (inSubnet(own, a, prefix) && inSubnet(own, b, prefix)) return true;
+    // A selection or merge sees one interface list. A later operation must see a network change.
+    private List<NetworkInterface> interfaces;
+    private List<InterfaceAddress> usb;
+    private boolean scanned;
+
+    static HubRoutes snapshot() { return new HubRoutes(); }
+
+    List<NetworkInterface> interfaces() {
+        if (!scanned) {
+            scanned = true;
+            try {
+                Enumeration<NetworkInterface> all = NetworkInterface.getNetworkInterfaces();
+                if (all != null) interfaces = Collections.list(all);
+            } catch (SocketException | SecurityException ignored) { }
+        }
+        return interfaces;
+    }
+
+    private List<InterfaceAddress> usbAddresses() {
+        if (usb == null) {
+            usb = new ArrayList<>();
+            if (interfaces() == null) return usb;
+            try {
+                for (NetworkInterface nic : interfaces) {
+                    String name = nic.getName().toLowerCase(Locale.ROOT);
+                    if (name.contains("rndis") || name.contains("usb") || name.contains("ncm"))
+                        usb.addAll(nic.getInterfaceAddresses());
                 }
+            } catch (SecurityException ignored) { usb.clear(); }
+        }
+        return usb;
+    }
+
+    /** Both sides are validated IPv4 literals; only the same attached subnet can replace an address. */
+    boolean replacedUsb(String saved, Set<String> fresh) {
+        if (usbAddresses().isEmpty()) return false;
+        try {
+            byte[] target = InetAddress.getByName(saved).getAddress();
+            for (InterfaceAddress address : usb) {
+                byte[] own = address.getAddress().getAddress();
+                int prefix = address.getNetworkPrefixLength();
+                if (!inSubnet(own, target, prefix)) continue;
+                for (String host : fresh)
+                    if (inSubnet(own, InetAddress.getByName(host).getAddress(), prefix)) return true;
             }
-        } catch (Exception ignored) { }
+        } catch (UnknownHostException | SecurityException ignored) { }
         return false;
     }
-    public static String type(String host) {
-        if (host.startsWith("100.") || host.toLowerCase(Locale.ROOT).startsWith("fd7a:") || host.endsWith(".ts.net")) return "remote";
+
+    static boolean isRemote(String host) {
+        return host.startsWith("100.") || host.toLowerCase(Locale.ROOT).startsWith("fd7a:") || host.endsWith(".ts.net");
+    }
+
+    String classify(String host) {
+        if (isRemote(host)) return "remote";
+        if (usbAddresses().isEmpty()) return "lan";
         try {
             byte[] target = InetAddress.getByName(host).getAddress();
-            for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                String name = nic.getName().toLowerCase(Locale.ROOT);
-                if (!(name.contains("rndis") || name.contains("usb") || name.contains("ncm"))) continue;
-                for (InterfaceAddress address : nic.getInterfaceAddresses()) {
-                    byte[] own = address.getAddress().getAddress(); int prefix = address.getNetworkPrefixLength();
-                    if (inSubnet(own, target, prefix)) return "usb";
-                }
-            }
-        } catch (Exception ignored) { }
+            for (InterfaceAddress address : usb)
+                if (inSubnet(address.getAddress().getAddress(), target, address.getNetworkPrefixLength())) return "usb";
+        } catch (UnknownHostException | SecurityException ignored) { }
         return "lan";
     }
+
+    int priority(String host) {
+        String type = classify(host);
+        return "usb".equals(type) ? 0 : "lan".equals(type) ? 1 : 2;
+    }
+
+    public static String type(String host) { return snapshot().classify(host); }
     public static List<String> candidates(String saved, String selection) {
+        HubRoutes routes = snapshot();
         List<String> hosts = new ArrayList<>();
         for (String part : saved.split("[,;，；\\s]+")) {
             String host = part.trim();
-            if (isUsableIpv4(host) && !hosts.contains(host) && ("auto".equals(selection) || selection.equals(type(host)))) hosts.add(host);
+            if (isUsableIpv4(host) && !hosts.contains(host) && ("auto".equals(selection) || selection.equals(routes.classify(host)))) hosts.add(host);
         }
-        if ("auto".equals(selection)) hosts.sort(Comparator.comparingInt(host -> "usb".equals(type(host)) ? 0 : "lan".equals(type(host)) ? 1 : 2));
+        if ("auto".equals(selection)) hosts.sort(Comparator.comparingInt(routes::priority));
         return hosts;
     }
     public static List<String> usableAddresses(String saved) {

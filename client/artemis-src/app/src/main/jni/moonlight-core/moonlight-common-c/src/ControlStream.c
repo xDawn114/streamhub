@@ -37,10 +37,15 @@ typedef struct _QUEUED_FRAME_INVALIDATION_TUPLE {
     LINKED_BLOCKING_QUEUE_ENTRY entry;
 } QUEUED_FRAME_INVALIDATION_TUPLE, *PQUEUED_FRAME_INVALIDATION_TUPLE;
 
-typedef struct _QUEUED_FRAME_FEC_STATUS {
-    SS_FRAME_FEC_STATUS fecStatus;
+#define INPALM_FRAME_GAP_PTYPE 0x4950
+static bool frameGapFeedback;
+
+typedef struct _QUEUED_FRAME_STATUS {
+    short type;
+    short length;
+    unsigned char payload[sizeof(SS_FRAME_FEC_STATUS)];
     LINKED_BLOCKING_QUEUE_ENTRY entry;
-} QUEUED_FRAME_FEC_STATUS, *PQUEUED_FRAME_FEC_STATUS;
+} QUEUED_FRAME_STATUS, *PQUEUED_FRAME_STATUS;
 
 typedef struct _QUEUED_ASYNC_CALLBACK {
     int typeIndex;
@@ -450,24 +455,48 @@ void connectionReceivedCompleteFrame(uint32_t frameIndex) {
     intervalGoodFrameCount++;
 }
 
-void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
-    // This is a Sunshine protocol extension
-    if (!IS_SUNSHINE()) {
-        return;
-    }
+// The host advertises this extension in DESCRIBE. Reset it on every handshake.
+void configureFrameGapFeedback(const char* sdp) {
+    const char name[] = "a=x-inpalm-video.frameGap:1";
+    const char* line = strstr(sdp, name);
+    frameGapFeedback = IS_SUNSHINE() && StreamConfig.adaptiveBitrate && line &&
+                       (line == sdp || line[-1] == '\n') &&
+                       (line[sizeof(name) - 1] == '\n' || line[sizeof(name) - 1] == '\r');
+}
 
-    // Queue a frame FEC status message. This is best-effort only.
-    PQUEUED_FRAME_FEC_STATUS queuedFecStatus = malloc(sizeof(*queuedFecStatus));
-    if (queuedFecStatus != NULL) {
-        queuedFecStatus->fecStatus = *fecStatus;
-        if (LbqOfferQueueItem(&frameFecStatusQueue, queuedFecStatus, &queuedFecStatus->entry) == LBQ_BOUND_EXCEEDED) {
-            free(queuedFecStatus);
+static bool useAdaptiveFrameFeedback(void) {
+    return frameGapFeedback && encryptedControlStream && (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2);
+}
+
+// Both kinds of best-effort feedback share the same bounded queue.
+static void queueFrameStatus(short type, const void* payload, short length) {
+    PQUEUED_FRAME_STATUS status = malloc(sizeof(*status));
+    if (status != NULL) {
+        LC_ASSERT(length > 0 && (size_t)length <= sizeof(status->payload));
+        status->type = type;
+        status->length = length;
+        memcpy(status->payload, payload, length);
+        if (LbqOfferQueueItem(&frameFecStatusQueue, status, &status->entry) != LBQ_SUCCESS) {
+            free(status);
         }
+    }
+}
+
+void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
+    if (IS_SUNSHINE()) {
+        queueFrameStatus(SS_FRAME_FEC_PTYPE, fecStatus, sizeof(*fecStatus));
     }
 }
 
 void connectionSawFrame(uint32_t frameIndex) {
     LC_ASSERT_VT(!isBefore16(frameIndex, lastSeenFrame));
+
+    // Report only holes between observed frames, never a speculative RFI or the startup prefix.
+    uint32_t advance = frameIndex - lastSeenFrame;
+    if (useAdaptiveFrameFeedback() && lastSeenFrame && advance > 1 && advance <= 1025) {
+        uint32_t gap[] = { BE32(lastSeenFrame + 1), BE32(frameIndex) };
+        queueFrameStatus(INPALM_FRAME_GAP_PTYPE, gap, sizeof(gap));
+    }
 
     uint64_t now = PltGetMillis();
 
@@ -1131,8 +1160,12 @@ static void controlReceiveThreadFunc(void* context) {
                 waitTimeMs = ENET_TIME_DIFFERENCE(peer->nextTimeout, client->serviceTime) + 1;
             }
 
-            // Ensure we don't sleep through a ping
-            if (peer->lastReceiveTime && peer->lastSendTime) {
+            // ENet cannot ping with reliable data in flight. Bound the unlocked wait so
+            // cancellation and timers changed by the sender do not wait for a long RTO.
+            if (!enet_list_empty(&peer->sentReliableCommands)) {
+                waitTimeMs = MIN(waitTimeMs, PERIODIC_PING_INTERVAL_MS);
+            }
+            else if (peer->lastReceiveTime && peer->lastSendTime) {
                 enet_uint32 timeSinceLastRecv = ENET_TIME_DIFFERENCE(client->serviceTime, peer->lastReceiveTime);
                 enet_uint32 timeSinceLastSend = ENET_TIME_DIFFERENCE(client->serviceTime, peer->lastSendTime);
                 enet_uint32 timeSinceLastComm = MIN(timeSinceLastSend, timeSinceLastRecv);
@@ -1378,6 +1411,13 @@ static void controlReceiveThreadFunc(void* context) {
             free(ctlHdr);
         }
         else if (event.type == ENET_EVENT_TYPE_DISCONNECT) {
+            const ENetDisconnectInfo* info = &event.disconnectInfo;
+            if (info->source != ENET_DISCONNECT_UNKNOWN) {
+                const char* source = info->source == ENET_DISCONNECT_ACK_TIMEOUT ? "ack-timeout" :
+                                     info->source == ENET_DISCONNECT_PEER_ACK_REQUIRED ? "peer-ack" : "peer-noack";
+                Limelog("Control disconnect source=%s ackAgeMs=%d waitMs=%u attempts=%u throttle=%u\n",
+                        source, info->ackAgeMs, info->waitMs, info->sendAttempts, info->packetThrottle);
+            }
             Limelog("Control stream received unexpected disconnect event\n");
             ListenerCallbacks.connectionTerminated(-1);
             return;
@@ -1389,7 +1429,8 @@ static void lossStatsThreadFunc(void* context) {
     BYTE_BUFFER byteBuffer;
 
     if (usePeriodicPing) {
-        char periodicPingPayload[8];
+        // The eight-byte wire format has two trailing bytes beyond the length and timestamp.
+        char periodicPingPayload[8] = {0};
 
         BbInitializeWrappedBuffer(&byteBuffer, periodicPingPayload, 0, sizeof(periodicPingPayload), BYTE_ORDER_LITTLE);
         BbPut16(&byteBuffer, 4); // Length of payload
@@ -1398,20 +1439,28 @@ static void lossStatsThreadFunc(void* context) {
         while (!PltIsThreadInterrupted(&lossStatsThread)) {
             // For Sunshine servers, send the more detailed per-frame FEC messages
             if (IS_SUNSHINE()) {
-                PQUEUED_FRAME_FEC_STATUS queuedFrameStatus;
+                PQUEUED_FRAME_STATUS queuedFrameStatus;
 
                 // Sunshine should always use ENet for control messages
                 LC_ASSERT(peer != NULL);
 
-                while (LbqPollQueueElement(&frameFecStatusQueue, (void**)&queuedFrameStatus) == LBQ_SUCCESS) {
-                    // Send as an unreliable packet, since it's not a critical message
-                    if (!sendMessageEnet(SS_FRAME_FEC_PTYPE,
-                                         sizeof(queuedFrameStatus->fecStatus),
-                                         &queuedFrameStatus->fecStatus,
+                // Local RTT throttling must not hide congestion from the rate controller.
+                // Keep feedback unreliable and bound each burst even if the queue refills.
+                uint32_t flags = ENET_PACKET_FLAG_UNSEQUENCED;
+                if (useAdaptiveFrameFeedback()) {
+                    flags |= ENET_PACKET_FLAG_NO_THROTTLE;
+                }
+                for (int i = 0; i < frameFecStatusQueue.sizeBound; i++) {
+                    if (LbqPollQueueElement(&frameFecStatusQueue, (void**)&queuedFrameStatus) != LBQ_SUCCESS) {
+                        break;
+                    }
+                    if (!sendMessageEnet(queuedFrameStatus->type,
+                                         queuedFrameStatus->length,
+                                         queuedFrameStatus->payload,
                                          CTRL_CHANNEL_GENERIC,
-                                         ENET_PACKET_FLAG_UNSEQUENCED,
+                                         flags,
                                          LbqGetItemCount(&frameFecStatusQueue) > 0)) {
-                        Limelog("Loss Stats: Sending frame FEC status message failed: %d\n", (int)LastSocketError());
+                        Limelog("Loss Stats: Sending frame status message failed: %d\n", (int)LastSocketError());
                         ListenerCallbacks.connectionTerminated(LastSocketFail());
                         free(queuedFrameStatus);
                         return;

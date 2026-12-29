@@ -36,8 +36,8 @@ public partial class MainWindow
             if (ControlDeviceBox.SelectedIndex < 0 && ControlDeviceBox.Items.Count > 0) ControlDeviceBox.SelectedIndex = 0;
             AllowLegacyBindingCheck.IsChecked = _controlDeviceList.LegacyAllowed;
             ControlDeviceStateText.Text = _controlDeviceList.LegacyAllowed
-                ? "旧版共享绑定仍可连接，无法按设备区分。请逐台用短码重新绑定，再关闭兼容；手工复制的旧绑定码也属于共享绑定。"
-                : "旧版共享绑定已关闭；仅接受独立设备凭据。文件读写和删除权限仍需分别授权。";
+                ? "旧版共享码无法按设备撤销。请逐台用短码绑定后关闭兼容。"
+                : "旧版共享绑定已关闭。文件读写和删除需单独授权。";
         }
         finally { _renderingControlDevices = false; }
         RenderControlDevice();

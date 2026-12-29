@@ -17,6 +17,8 @@ using StreamHub.Host.Networking;
 
 namespace StreamHub.Host.Runtime;
 
+internal sealed class ManualImageCopyRequired(string message) : Exception(message);
+
 /// <summary>
 /// A capability granted by an invitation from the signed-in owner. TLS is pinned by
 /// the client; the invitation is never logged and contains no upstream credentials.
@@ -26,7 +28,8 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
     Func<CancellationToken, Task<HostDisplayMode>>? readHostMode = null,
     FileTransferVault? files = null, Func<string, string, string, string, ClipboardPayload?, CancellationToken, Task<ClipboardPayload?>>? clipboard = null,
     Func<string[], string[]>? advertisedAddresses = null, string? discoveryDeviceId = null,
-    MaintenanceWindow? maintenance = null, ControlDeviceRegistry? deviceRegistry = null) : IAsyncDisposable
+    MaintenanceWindow? maintenance = null, ControlDeviceRegistry? deviceRegistry = null,
+    IFileShortcuts? fileShortcuts = null) : IAsyncDisposable
 {
     public const int Port = 49199;
     private const int MaximumBodyBytes = 8192;
@@ -41,7 +44,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
     {
         if (context.Items.TryGetValue("control-principal", out var authenticated) && authenticated is ControlPrincipal principal)
             ControlDeviceRegistry.EnsureClient(principal, clientId);
-    });
+    }, fileShortcuts);
     private readonly object _jobGate = new();
     private readonly Dictionary<string, PrepareJob> _jobs = new();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -57,6 +60,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
     private LanDiscovery? _discovery;
     public LanDiscoveryStatus? DiscoveryStatus => _discovery?.Status;
     public bool IsRunning { get; private set; }
+    internal Func<string?>? GetTabletCloneHint { get; init; }
     public string? LastError { get; private set; }
     public string GetAssistanceConnectionInfo()
     {
@@ -98,6 +102,8 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         public string State = "queued", Stage = "queued", Message = "等待电脑准备";
         public DateTimeOffset StageStarted = DateTimeOffset.UtcNow;
         public Dictionary<string, long> StageDurationsMs = new();
+        public int StageVersion;
+        public TaskCompletionSource? StageChanged;
         public object? Result;
         public Task? Work;
     }
@@ -178,6 +184,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
             if (angle is not (0 or 90 or 180 or 270)) throw new InvalidOperationException("请选择正确的副屏方向。");
             var link = request.Profile ?? "auto";
             if (link is not ("auto" or "lan" or "usb")) throw new InvalidOperationException("连接方式无效。");
+            if (GetTabletCloneHint?.Invoke() is { } hint) throw new InvalidOperationException(hint);
             _receivers.Create(request.ClientId!, angle, link, request.AutoOrientation == true);
         }
         else if (command == "tablet-request-cancel")
@@ -366,7 +373,13 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
             {
                 using var operation = maintenance?.Enter();
                 if (_fileApi is null) throw new ApiError(503, "文件功能暂不可用，请在电脑端检查。");
-                await _fileApi.HandleAsync(context, lifetime.Token, _stopping.Token).ConfigureAwait(false); return;
+                if (requestPath is "/v1/files/selection" or "/v1/files/focus" or "/v1/files/paste" or "/v1/files/copy-image" or
+                    "/v1/files/reveal" or "/v1/files/copy-path")
+                {
+                    await HandleFileShortcutAsync(context, principal!, lifetime.Token).ConfigureAwait(false);
+                    return;
+                }
+                await _fileApi.HandleAsync(context, lifetime.Token, _stopping.Token, principal!.Legacy ? null : principal.Id).ConfigureAwait(false); return;
             }
             if (context.Request.Method == "GET" && context.Request.Path == "/v1/info")
             {
@@ -387,7 +400,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
                     policy = status.HostPolicy,
                     remote = new { status.Remote.Running, status.Remote.Healthy, status.Remote.Streaming, status.Remote.BackendBusy, status.Remote.BackendReleasePending },
                     tablet = new { status.Tablet.Running, status.Tablet.Healthy, status.Tablet.Streaming, status.Tablet.BackendBusy,
-                        status.Tablet.DesktopCleanupPending }
+                        status.Tablet.DesktopCleanupPending, status.Tablet.TabletDisplayCloned }
                 }, lifetime.Token).ConfigureAwait(false);
                 return;
             }
@@ -405,6 +418,21 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
             {
                 var job = FindJob(jobId);
                 AuthorizeJob(principal!, job);
+                if (int.TryParse(context.Request.Headers["X-StreamHub-Stage-Version"].ToString(), out int version))
+                {
+                    Task? change = null;
+                    lock (_jobGate)
+                    {
+                        if (job.StageVersion == version && job.State is "queued" or "running")
+                            change = (job.StageChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                    }
+                    if (change is not null)
+                    {
+                        try { await change.WaitAsync(TimeSpan.FromSeconds(1), lifetime.Token).ConfigureAwait(false); }
+                        catch (TimeoutException) { } // Return elapsed time even when the current step is still running.
+                        AuthorizeJob(principal!, job);
+                    }
+                }
                 object snapshot;
                 lock (_jobGate)
                 {
@@ -412,7 +440,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
                     var durations = new Dictionary<string, long>(job.StageDurationsMs)
                     { [job.Stage] = (long)(now - job.StageStarted).TotalMilliseconds };
                     snapshot = new { success = true, jobId = job.Id, state = job.State,
-                        stage = job.Stage, message = job.Message,
+                        stage = job.Stage, stageVersion = job.StageVersion, message = job.Message,
                         elapsedMs = (long)(now - job.Created).TotalMilliseconds,
                         stageElapsedMs = (long)(now - job.StageStarted).TotalMilliseconds,
                         stageDurationsMs = durations, result = job.Result };
@@ -635,6 +663,68 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         catch { await WriteErrorAsync(context, 500, "电脑未能完成操作，请在电脑端检查状态。").ConfigureAwait(false); }
     }
 
+    private record FileSessionRequest(string Mode, string LeaseId, string ClientId);
+    private sealed record FileLocationRequest(string Mode, string LeaseId, string ClientId, string TaskId)
+        : FileSessionRequest(Mode, LeaseId, ClientId);
+    private sealed record FilePasteRequest(string Mode, string LeaseId, string ClientId, string FocusId, string TaskId)
+        : FileSessionRequest(Mode, LeaseId, ClientId);
+
+    private async Task HandleFileShortcutAsync(HttpContext context, ControlPrincipal principal, CancellationToken token)
+    {
+        if (context.Request.Method != "POST") throw new ApiError(405, "请使用 POST 请求文件快捷操作。");
+        if (principal.Legacy) throw new ApiError(403, "请使用单独绑定的设备进行文件快捷操作。");
+        bool selection = context.Request.Path == "/v1/files/selection";
+        bool copyImage = context.Request.Path == "/v1/files/copy-image";
+        bool reveal = context.Request.Path == "/v1/files/reveal";
+        var input = reveal || context.Request.Path == "/v1/files/copy-path"
+            ? await ReadJsonAsync<FileLocationRequest>(context, token).ConfigureAwait(false)
+            : copyImage || context.Request.Path == "/v1/files/paste"
+            ? await ReadJsonAsync<FilePasteRequest>(context, token).ConfigureAwait(false)
+            : await ReadJsonAsync<FileSessionRequest>(context, token).ConfigureAwait(false);
+        if (input.Mode != "remote" || input.ClientId != context.Request.Headers["X-StreamHub-Client"].ToString())
+            throw new ApiError(403, "请在当前设备的远控会话中操作。");
+        ValidateId(input.LeaseId, "远控会话");
+        var scope = ControlScope.Remote | ControlScope.Files | (selection || reveal ? ControlScope.None : ControlScope.Clipboard);
+        _devices.EnsureCurrent(principal, input.ClientId, scope);
+        var session = new FileShortcutSession(principal.Id, input.LeaseId, input.ClientId);
+        var key = context.Request.Headers["X-StreamHub-Key"].ToString();
+        try
+        {
+            files!.Authorize(input.ClientId, key);
+            if (fileShortcuts is null) throw new ApiError(503, "文件快捷操作暂不可用。");
+            object result;
+            if (selection)
+                result = new { success = true, files = await fileShortcuts.SelectionAsync(session, key, token).ConfigureAwait(false) };
+            else if (input is FileLocationRequest location)
+            {
+                if (!Guid.TryParseExact(location.TaskId, "N", out _)) throw new ApiError(400, "上传任务标识无效，请重新选择文件。");
+                await fileShortcuts.LocateAsync(session, key, location.TaskId, !reveal, token).ConfigureAwait(false);
+                result = new { success = true, message = reveal ? "已请求电脑在资源管理器中选中文件。" : "文件路径已复制到电脑剪贴板。" };
+            }
+            else if (input is FilePasteRequest paste)
+            {
+                if (!Guid.TryParseExact(paste.FocusId, "N", out _) || !Guid.TryParseExact(paste.TaskId, "N", out _))
+                    throw new ApiError(400, "编辑框或上传任务标识无效，请重新选择文件。");
+                await fileShortcuts.PasteAsync(session, key, paste.FocusId, paste.TaskId, copyImage, token).ConfigureAwait(false);
+                result = new { success = true, message = copyImage ? "图片已复制到电脑剪贴板，请点回输入框手动粘贴。" :
+                    "已向原编辑框请求粘贴，请核对路径或附件后手动发送。" };
+            }
+            else result = new { success = true, focusId = await fileShortcuts.FocusAsync(session, key, token).ConfigureAwait(false) };
+            _devices.EnsureCurrent(principal, input.ClientId, scope);
+            await WriteAsync(context, 200, result, token).ConfigureAwait(false);
+        }
+        catch (ManualImageCopyRequired error)
+        {
+            await WriteAsync(context, 409, new { success = false, canCopyImage = true, message = error.Message }, token).ConfigureAwait(false);
+        }
+        catch (TransferError error) when (error.PasteUnavailable)
+        {
+            await WriteAsync(context, error.Status, new { success = false, pasteUnavailable = true, message = error.Message }, token).ConfigureAwait(false);
+        }
+        catch (TransferError error) { throw new ApiError(error.Status, error.Message); }
+        catch (IOException) { throw new ApiError(409, "文件已变化或不可读，请在电脑重新选择文件。"); }
+    }
+
     private PrepareRequest Normalize(PrepareRequest request)
     {
         ValidateMode(request.Mode);
@@ -746,6 +836,9 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
             job.StageDurationsMs[job.Stage] = Math.Max(0, (long)(now - job.StageStarted).TotalMilliseconds);
             job.StageStarted = now;
             job.Stage = stage;
+            job.StageVersion++;
+            job.StageChanged?.TrySetResult();
+            job.StageChanged = null;
         }
         job.Message = message;
     }
@@ -770,15 +863,19 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         progress("checking", "正在检查电脑会话");
         // Reserve the lease before checking readiness so the warmup supervisor
         // cannot restart an engine while a receiver is connecting.
+        RuntimeStatus? reservedStatus = null;
         if (request.Mode == "remote")
         {
             ValidateId(request.ClientId, "接收设备");
             if (request.StreamSizeOverride)
                 await PrepareCommandAsync(request, new("remote-reconfigure", "remote", LeaseId: request.LeaseId, ClientId: request.ClientId), cancellationToken).ConfigureAwait(false);
-            await PrepareCommandAsync(request, new("remote-prepare", "remote", LeaseId: request.LeaseId, ClientId: request.ClientId, EncoderProbe: request.EncoderProbe), cancellationToken)
+            var reserved = await PrepareCommandAsync(request, new("remote-prepare", "remote", LeaseId: request.LeaseId, ClientId: request.ClientId, EncoderProbe: request.EncoderProbe), cancellationToken)
                 .ConfigureAwait(false);
+            // This snapshot was taken under the lease gate. A privacy reconnect can return just a receipt.
+            reservedStatus = reserved.Status;
         }
-        var initial = await GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var initial = reservedStatus ?? await GetStatusAsync(cancellationToken).ConfigureAwait(false);
         // A rotation reconnect keeps the same tablet lease. The old video
         // socket may remain BUSY for a short interval while Android replaces
         // its activity; allowing that exact lease through avoids the old
@@ -792,6 +889,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         TabletDisplayMode? tablet = null;
         TabletDisplayMode[] supportedModes = [];
         var hostStagesMs = new Dictionary<string, long>();
+        CaptureTiming? captureTiming = null;
         if (request.Mode == "tablet")
         {
             progress("display", "正在匹配副屏分辨率和方向");
@@ -800,9 +898,10 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
                 LeaseId: request.LeaseId, ClientId: request.ClientId, RequestId: request.RequestId, ControllerCredentialId: request.Principal?.Id,
                 ControllerName: request.Principal?.Name, ControllerChannel: request.Channel, EncoderProbe: request.EncoderProbe), cancellationToken).ConfigureAwait(false);
             if (!response.Success) throw new ApiError(409, response.Message);
+            captureTiming = response.Status?.Tablet.CaptureTiming;
             if (response.TimingsMs is not null)
                 foreach (var (name, duration) in response.TimingsMs)
-                    if (duration >= 0 && duration <= 600000)
+                    if (name is not ("serverinfo-200" or "capture-ready") && duration >= 0 && duration <= 600000)
                         hostStagesMs[name] = duration;
             tablet = JsonSerializer.Deserialize<TabletDisplayMode>(response.PayloadJson ?? "null", RuntimeProtocol.JsonOptions)
                 ?? throw new ApiError(503, "副屏未返回实际显示模式，请重试。");
@@ -813,13 +912,14 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         else if (!initial.Remote.Healthy)
         {
             progress("engine", "正在启动主屏串流");
-            await PrepareCommandAsync(request, new("start", "remote"), cancellationToken).ConfigureAwait(false);
+            var response = await PrepareCommandAsync(request, new("start", "remote"), cancellationToken).ConfigureAwait(false);
+            captureTiming = response.Status?.Remote.CaptureTiming;
         }
         if (RemoteWarmupPolicy.NeedsHealthWait(request.Mode, initial.Remote.Healthy))
         {
             progress("capture", "正在等待画面采集就绪");
-            var readiness = await WaitHealthyAsync(request.Mode, cancellationToken).ConfigureAwait(false);
-            hostStagesMs["serverinfo-200"] = readiness.FirstServerInfo200Ms;
+            var readiness = await WaitHealthyAsync(request.Mode, captureTiming, cancellationToken).ConfigureAwait(false);
+            if (readiness.FirstServerInfo200Ms is long first200Ms) hostStagesMs["serverinfo-200"] = first200Ms;
             hostStagesMs["capture-ready"] = readiness.ElapsedMs;
         }
         progress("negotiate", "正在确认画面参数");
@@ -849,11 +949,11 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         };
     }
 
-    private async Task<CaptureReadinessResult> WaitHealthyAsync(string profile, CancellationToken cancellationToken)
+    private async Task<CaptureReadinessResult> WaitHealthyAsync(string profile, CaptureTiming? timing, CancellationToken cancellationToken)
     {
         try
         {
-            return await _captureReadiness.WaitAsync(profile, runtime.GetStatusAsync, cancellationToken).ConfigureAwait(false);
+            return await _captureReadiness.WaitAsync(profile, runtime.GetStatusAsync, cancellationToken, timing).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -868,10 +968,11 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         return response.Status;
     }
 
-    private async Task CommandAsync(RuntimeRequest request, CancellationToken cancellationToken)
+    private async Task<RuntimeResponse> CommandAsync(RuntimeRequest request, CancellationToken cancellationToken)
     {
         var response = await runtime.SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (!response.Success) throw new ApiError(409, response.Message);
+        return response;
     }
 
     private static void ValidateMode(string mode)
@@ -899,7 +1000,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         _devices.EnsureCurrent(principal, job.Request.ClientId, ScopeFor(job.Request.Mode));
     }
 
-    private Task PrepareCommandAsync(PrepareRequest preparation, RuntimeRequest request, CancellationToken token)
+    private Task<RuntimeResponse> PrepareCommandAsync(PrepareRequest preparation, RuntimeRequest request, CancellationToken token)
     {
         AuthorizePrepare(preparation);
         return CommandAsync(request with { ClientId = preparation.ClientId,

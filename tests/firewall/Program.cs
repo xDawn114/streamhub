@@ -21,19 +21,19 @@ Check(outer.Protocol == 17 && outer.Profiles == 7 && outer.RemoteAddresses == "*
     outer.ApplicationName == Path.Combine(Root, @"components\network\tailscaled.exe"), "outer encrypted transport preserves UDP hole punching");
 Check(strict.All(r => r.RemoteAddresses != "100.64.0.0/10"), "no trusted daemon means no CGNAT permission");
 Check(NetworkAccessPolicy.Build(Root, new(true), []).Where(r => r.Name.Contains("-LAN-")).All(r => r.Profiles == 7), "explicit Public LAN option covers discovery and media consistently");
-var iface = new FirewallInterface("{IFACE-A}", "An alias chosen by the OS", true, false, ["100.89.106.49", "192.168.1.9"]);
-var tunnels = NetworkAccessPolicy.IdentifyTunnels(true, ["100.89.106.49"], [iface]);
-Check(tunnels is [{ InterfaceId: "{IFACE-A}", InterfaceName: "An alias chosen by the OS", LocalAddress: "100.89.106.49" }], "protected LocalAPI self IP joins exact live interface without guessed names");
-Check(NetworkAccessPolicy.IdentifyTunnels(false, ["100.89.106.49"], [iface]).Length == 0, "stopped or untrusted daemon never authenticates a tunnel");
+var iface = new FirewallInterface("{IFACE-A}", "An alias chosen by the OS", true, false, ["100.64.12.21", "192.168.1.9"]);
+var tunnels = NetworkAccessPolicy.IdentifyTunnels(true, ["100.64.12.21"], [iface]);
+Check(tunnels is [{ InterfaceId: "{IFACE-A}", InterfaceName: "An alias chosen by the OS", LocalAddress: "100.64.12.21" }], "protected LocalAPI self IP joins exact live interface without guessed names");
+Check(NetworkAccessPolicy.IdentifyTunnels(false, ["100.64.12.21"], [iface]).Length == 0, "stopped or untrusted daemon never authenticates a tunnel");
 Check(NetworkAccessPolicy.IdentifyTunnels(true, ["192.168.1.9", "100.128.0.1", "100.63.255.255", "::1"], [iface]).Length == 0, "LAN/non-CGNAT/IPv6 self addresses do not widen VPN policy");
-Check(NetworkAccessPolicy.IdentifyTunnels(true, ["100.89.106.49"], [iface with { Up = false }]).Length == 0 &&
-    NetworkAccessPolicy.IdentifyTunnels(true, ["100.89.106.49"], [iface with { Loopback = true }]).Length == 0, "down and loopback interfaces are not VPN evidence");
-Check(NetworkAccessPolicy.IdentifyTunnels(true, ["100.89.106.49"], [iface, iface with { Id = "OTHER", Name = "physical" }]).Length == 0, "ambiguous self IP on two adapters fails closed");
-Check(NetworkAccessPolicy.IdentifyTunnels(true, ["100.89.106.49"], [iface with { Name = "*" }]).Length == 0, "wildcard adapter names cannot create all-interface permission");
+Check(NetworkAccessPolicy.IdentifyTunnels(true, ["100.64.12.21"], [iface with { Up = false }]).Length == 0 &&
+    NetworkAccessPolicy.IdentifyTunnels(true, ["100.64.12.21"], [iface with { Loopback = true }]).Length == 0, "down and loopback interfaces are not VPN evidence");
+Check(NetworkAccessPolicy.IdentifyTunnels(true, ["100.64.12.21"], [iface, iface with { Id = "OTHER", Name = "physical" }]).Length == 0, "ambiguous self IP on two adapters fails closed");
+Check(NetworkAccessPolicy.IdentifyTunnels(true, ["100.64.12.21"], [iface with { Name = "*" }]).Length == 0, "wildcard adapter names cannot create all-interface permission");
 var withVpn = NetworkAccessPolicy.Build(Root, new(), tunnels);
 var vpn = withVpn.Where(r => r.Name.Contains("-VPN-")).ToArray();
 Check(vpn.Length == 6 && vpn.All(r => r.Interfaces!.SequenceEqual([iface.Name]) &&
-    r.LocalAddresses == "100.89.106.49" && r.RemoteAddresses == "100.64.0.0/10"), "every VPN API/control/media rule binds exact interface AND local self address");
+    r.LocalAddresses == "100.64.12.21" && r.RemoteAddresses == "100.64.0.0/10"), "every VPN API/control/media rule binds exact interface AND local self address");
 Check(vpn.All(r => r.LocalPorts != "5353"), "LAN discovery is never exported through a CGNAT rule");
 Check(Throws(() => NetworkAccessPolicy.Build(Root, new(), [new("id", "*", "100.64.1.1")])), "rule builder independently rejects wildcard tunnel identity");
 Check(NetworkAccessConfiguration.Decode(new NetworkAccessConfiguration(true, true, true).Encode()) == new NetworkAccessConfiguration(true, true, true), "strict versioned document round-trips migration flags");
@@ -89,11 +89,11 @@ Check(state.FirewallApplied && !state.AllowPublicLan && !state.MigrationNoticePe
 state = manager.Refresh([], true);
 Check(!state.AllowPublicLan && !state.MigrationNoticePending, "repeated migration hook never re-enables saved Public policy");
 Check(adapter.Rules.Where(r => NetworkAccessPolicy.IsOwned(Root, r)).All(r => !(r.Interfaces?.Length > 0)), "unverifiable/disappeared tunnel removes all old VPN rules");
-var renamed = new FirewallTunnel(iface.Id, "renamed-vpn", "100.89.106.50");
+var renamed = new FirewallTunnel(iface.Id, "renamed-vpn", "100.64.12.22");
 manager.Refresh(tunnels);
 manager.Refresh([renamed]);
 Check(adapter.Rules.Where(r => r.Name.Contains("-VPN-")).All(r => r.Interfaces!.SequenceEqual(["renamed-vpn"]) &&
-    r.LocalAddresses == "100.89.106.50"), "runtime interface rename/IP change revokes old rules and installs exact replacement");
+    r.LocalAddresses == "100.64.12.22"), "runtime interface rename/IP change revokes old rules and installs exact replacement");
 
 adapter = new([]); store = new(); manager = new(Root, store, adapter);
 state = manager.Refresh([], true);
@@ -140,7 +140,7 @@ using (var com = new WindowsProductFirewallAdapter(fw, () => new MockRule()))
     Check(fw.Rules.Items.Count == withVpn.Length, "mock COM adapter installs only completely configured rules");
     var nativeVpn = fw.Rules.Items.Where(r => r.Name.Contains("-VPN-")).ToArray();
     Check(nativeVpn.All(r => r.Interfaces is object[] values && values.SequenceEqual([iface.Name]) &&
-        r.LocalAddresses == "100.89.106.49" && r.Profiles == 7 && !r.EdgeTraversal), "COM mapping preserves interface SAFEARRAY/local-IP/profile/edge boundaries");
+        r.LocalAddresses == "100.64.12.21" && r.Profiles == 7 && !r.EdgeTraversal), "COM mapping preserves interface SAFEARRAY/local-IP/profile/edge boundaries");
     var observed = com.ReadRules();
     Check(observed.Count == withVpn.Length && observed.All(r => withVpn.Any(w => NetworkAccessPolicy.Equivalent(r, w))), "mock COM readback agrees with pure policy");
     com.Remove(withVpn[0].Name);
@@ -230,7 +230,7 @@ adapter = new(withVpn); store = new() { Value = new() };
 checkpoint = StreamHub.Installer.FirewallUpgradeRollback.Capture(Root, adapter, store);
 manager = new(Root, store, adapter); manager.Refresh([]); checkpoint.PolicyApplied(); checkpoint.Restore(adapter, store);
 Check(adapter.Rules.Count == withVpn.Length && adapter.Rules.Where(r => r.Name.Contains("-VPN-")).All(r =>
-    r.Interfaces!.SequenceEqual([iface.Name]) && r.LocalAddresses == "100.89.106.49"),
+    r.Interfaces!.SequenceEqual([iface.Name]) && r.LocalAddresses == "100.64.12.21"),
     "failed upgrade of a scoped installation restores original exact interface/IP constraints");
 
 adapter = new([legacy]); store = new(); checkpoint = StreamHub.Installer.FirewallUpgradeRollback.Capture(Root, adapter, store);

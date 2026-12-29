@@ -2,14 +2,14 @@ package com.limelight.streamhub;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
-import android.view.Gravity;
+import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.View;
-import android.widget.Button;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import com.limelight.binding.input.touch.HighResolutionWheel;
 import com.limelight.nvstream.input.MouseButtonPacket;
+import com.limelight.streamhub.HubOverlayPlacement.Box;
 
 /** Event-driven stream overlay. No sampling, repeating timer, or input while hidden. */
 final class HubFloatingMouse {
@@ -17,13 +17,14 @@ final class HubFloatingMouse {
     private final RtInputToolbar.Callbacks callbacks;
     private final SharedPreferences preferences;
     private final FrameLayout parent;
-    private final HubToolbarPosition position;
+    private final HubMousePosition position;
     private final HighResolutionWheel scroll = new HighResolutionWheel();
-    private final LinearLayout panel, controls;
-    private final Button handle;
-    private boolean enabled, expanded;
-    private int wheelPointer = -1;
-    private float lastY;
+    private final HubMousePanel panel;
+    private boolean enabled, expanded, moving;
+    private View held;
+    private byte heldButton;
+    private int buttonPointer = -1, wheelPointer = -1, dragPointer = -1;
+    private float lastY, dragX, dragY;
 
     HubFloatingMouse(Activity activity, FrameLayout parent, RtInputToolbar toolbar,
             RtInputToolbar.Callbacks callbacks, SharedPreferences preferences) {
@@ -33,61 +34,124 @@ final class HubFloatingMouse {
         this.parent = parent;
         enabled = preferences.getBoolean("floating_mouse_enabled", false);
         expanded = preferences.getBoolean("floating_mouse_expanded", false);
-        position = new HubToolbarPosition(activity, preferences, toolbar::refreshLayout, "floating_mouse");
-        panel = toolbar.column();
-        panel.setClickable(true);
-        panel.setElevation(toolbar.dp(21));
-        panel.setBackground(new HubGlass(activity, 18, true));
-        HubStreamUi.keepColors(panel);
-        handle = toolbar.action("鼠标", this::toggleExpanded, false);
-        handle.setContentDescription("展开或收起悬浮鼠标；拖动可移动");
-        handle.setPadding(0, 0, 0, 0);
-        handle.setOnTouchListener((view, event) -> position.handleDrag(panel, false, event,
-                () -> {}, view::performClick));
-        panel.addView(handle, new LinearLayout.LayoutParams(-1, toolbar.dp(48)));
-        controls = new LinearLayout(activity);
-        LinearLayout buttons = toolbar.column();
-        addButton(buttons, "左键", MouseButtonPacket.BUTTON_LEFT);
-        addButton(buttons, "中键", MouseButtonPacket.BUTTON_MIDDLE);
-        addButton(buttons, "右键", MouseButtonPacket.BUTTON_RIGHT);
-        controls.addView(buttons, new LinearLayout.LayoutParams(0, -1, 1));
-        Button wheel = toolbar.action("↕", () -> callbacks.sendMouseHighResScroll((short) 120), false);
-        wheel.setContentDescription("滚轮；上下滑动滚动远程页面");
-        wheel.setOnTouchListener(this::wheelTouch);
-        controls.addView(wheel, new LinearLayout.LayoutParams(toolbar.dp(48), -1));
-        panel.addView(controls, new LinearLayout.LayoutParams(-1, toolbar.dp(144)));
+        position = new HubMousePosition(toolbar, preferences);
+        panel = new HubMousePanel(activity, toolbar);
         panel.setVisibility(View.GONE);
+        panel.handle.setOnTouchListener((view, event) -> !active(view) || position.touch(view, event));
+        panel.handle.setOnClickListener(view -> {
+            if (!active(view)) return;
+            expanded = !expanded;
+            preferences.edit().putBoolean("floating_mouse_expanded", expanded).apply();
+            toolbar.refreshLayout();
+        });
+        bind(panel.left, MouseButtonPacket.BUTTON_LEFT);
+        bind(panel.middle, MouseButtonPacket.BUTTON_MIDDLE);
+        bind(panel.right, MouseButtonPacket.BUTTON_RIGHT);
+        panel.wheel.setOnTouchListener(this::wheelTouch);
+        panel.wheel.setOnClickListener(view -> scrollStep(view, 120));
+        panel.wheel.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setScrollable(true);
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+            }
+
+            @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
+                if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) return scrollStep(host, -120);
+                if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) return scrollStep(host, 120);
+                return super.performAccessibilityAction(host, action, args);
+            }
+        });
     }
 
-    private void addButton(LinearLayout row, String label, byte button) {
-        Button action = toolbar.action(label, () -> {
-            if (panel.isShown() && !callbacks.viewOnly()) callbacks.sendMouseButton(button);
-        }, false);
-        row.addView(action, new LinearLayout.LayoutParams(-1, 0, 1));
+    private boolean available() {
+        return enabled && callbacks.remoteDesktop() && callbacks.trackpadMode() && !callbacks.viewOnly();
+    }
+
+    private boolean active(View view) {
+        if (!available()) hide();
+        return view.isShown() && view.hasWindowFocus();
+    }
+
+    private boolean scrollStep(View view, int units) {
+        if (!active(view)) return false;
+        callbacks.sendMouseHighResScroll((short) units);
+        return true;
+    }
+
+    private void bind(View key, byte button) {
+        key.setOnClickListener(view -> {
+            if (active(view) && held == null) callbacks.sendMouseButton(button);
+        });
+        key.setOnTouchListener((view, event) -> {
+            if (!active(view)) return true;
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && held == null) {
+                held = view;
+                heldButton = button;
+                buttonPointer = event.getPointerId(0);
+                view.setPressed(true);
+                callbacks.mouseButtonState(button, true);
+            } else if (held == view && ended(event, buttonPointer)) {
+                releaseButton();
+            }
+            return true;
+        });
+    }
+
+    private static boolean ended(MotionEvent event, int pointer) {
+        int action = event.getActionMasked();
+        return action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
+                action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == pointer;
+    }
+
+    // Consume the rest of the split surface gesture even if its button is released first.
+    boolean drag(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            dragPointer = -1;
+            if (held == null || !active(held)) return false;
+            dragPointer = event.getPointerId(0);
+            moving = true;
+            dragX = event.getX();
+            dragY = event.getY();
+        } else if (dragPointer < 0) return false;
+        if (action == MotionEvent.ACTION_MOVE && moving && active(held)) {
+            int index = event.findPointerIndex(dragPointer);
+            if (index >= 0) {
+                float x = event.getX(index), y = event.getY(index);
+                callbacks.moveHeldMouse(x - dragX, y - dragY);
+                dragX = x;
+                dragY = y;
+            }
+        }
+        if (ended(event, dragPointer)) {
+            dragPointer = -1;
+            moving = false;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) releaseButton();
+        return true;
     }
 
     private boolean wheelTouch(View view, MotionEvent event) {
-        if (callbacks.viewOnly()) { wheelPointer = -1; scroll.reset(); return true; }
+        if (!active(view)) return true;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             wheelPointer = event.getPointerId(0);
             lastY = event.getY(0);
             scroll.reset();
-            view.setPressed(true);
-        } else if (action == MotionEvent.ACTION_MOVE) {
+            panel.pressWheel();
+        } else if (action == MotionEvent.ACTION_MOVE && wheelPointer >= 0) {
             int index = event.findPointerIndex(wheelPointer);
             if (index >= 0) {
                 float y = event.getY(index);
-                short units = scroll.advance((lastY - y) * 6f / view.getResources().getDisplayMetrics().density);
-                if (units != 0) callbacks.sendMouseHighResScroll(units);
+                float delta = y - lastY;
                 lastY = y;
+                panel.scrollByFinger(delta);
+                short units = scroll.advance(-delta * 6f / view.getResources().getDisplayMetrics().density);
+                if (units != 0) callbacks.sendMouseHighResScroll(units);
             }
-        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
-                action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == wheelPointer) {
-            wheelPointer = -1;
-            scroll.reset();
-            view.setPressed(false);
-        }
+        } else if (ended(event, wheelPointer)) releaseWheel(action != MotionEvent.ACTION_CANCEL);
         return true;
     }
 
@@ -96,42 +160,55 @@ final class HubFloatingMouse {
     void setEnabled(boolean value) {
         enabled = value;
         preferences.edit().putBoolean("floating_mouse_enabled", value).apply();
+        if (!value) hide();
         toolbar.refreshLayout();
     }
 
-    private void toggleExpanded() {
-        expanded = !expanded;
-        preferences.edit().putBoolean("floating_mouse_expanded", expanded).apply();
-        toolbar.refreshLayout();
-    }
-
-    void layout(HubOverlayPlacement.Box safe, boolean allowed) {
-        if (!allowed || !enabled || callbacks.viewOnly()) { hide(); return; }
+    void layout(Box safe, boolean allowed, Box entry, Box bar, int bottom, boolean floatingIme) {
+        if (!allowed || !available()) { hide(); return; }
+        position.cancelOnResize(safe, panel.handle);
+        Box target = position.locate(safe, bottom, entry, bar, expanded, floatingIme);
+        if (target == null) { hide(); return; }
         if (panel.getParent() == null) parent.addView(panel, new FrameLayout.LayoutParams(0, 0));
-        boolean open = expanded && safe.height >= toolbar.dp(192) && safe.width >= toolbar.dp(144);
-        controls.setVisibility(open ? View.VISIBLE : View.GONE);
-        int width = toolbar.dp(open ? 144 : 56);
-        int height = toolbar.dp(open ? 192 : 48);
-        HubOverlayPlacement.Box box = HubOverlayPlacement.anchor(
-                Math.round(position.anchorX(safe.x + toolbar.dp(8))),
-                Math.round(position.anchorY(safe.y + safe.height - height - toolbar.dp(8))), width, height, safe);
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panel.getLayoutParams();
-        if (lp.width != box.width || lp.height != box.height || lp.leftMargin != box.x || lp.topMargin != box.y) {
-            lp.gravity = Gravity.TOP | Gravity.LEFT;
-            lp.width = box.width;
-            lp.height = box.height;
-            lp.leftMargin = box.x;
-            lp.topMargin = box.y;
-            panel.setLayoutParams(lp);
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
+        boolean resized = params.width != target.width || params.height != target.height;
+        if (resized || params.leftMargin != target.x || params.topMargin != target.y) {
+            releaseButton();
+            releaseWheel(false);
         }
+        if (resized) panel.arrange(target.width, target.height);
+        toolbar.place(panel, target);
         panel.setVisibility(View.VISIBLE);
     }
 
-    void hide() {
+    private void releaseButton() {
+        if (held == null) return;
+        held.setPressed(false);
+        held = null;
+        moving = false;
+        buttonPointer = -1;
+        callbacks.mouseButtonState(heldButton, false);
+    }
+
+    private void releaseWheel(boolean animate) {
         wheelPointer = -1;
         scroll.reset();
+        panel.resetWheel(animate);
+    }
+
+    void release() {
+        releaseButton();
+        releaseWheel(false);
+        position.cancel(panel.handle);
+    }
+
+    void hide() {
+        release();
         panel.setVisibility(View.GONE);
     }
 
-    void dispose() { parent.removeView(panel); }
+    void dispose() {
+        hide();
+        parent.removeView(panel);
+    }
 }

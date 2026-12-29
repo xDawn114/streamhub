@@ -18,6 +18,7 @@ public class StreamConfiguration {
     private int resolutionScaleFactor;
     private int clientRefreshRateX100;
     private int bitrate;
+    private boolean adaptiveBitrate;
     private boolean sops;
     private boolean enableAdaptiveResolution;
     private boolean playLocalAudio;
@@ -71,6 +72,11 @@ public class StreamConfiguration {
             return this;
         }
         
+        public StreamConfiguration.Builder setAdaptiveBitrate(boolean enabled) {
+            config.adaptiveBitrate = enabled;
+            return this;
+        }
+
         public StreamConfiguration.Builder setBitrate(int bitrate) {
             config.bitrate = bitrate;
             return this;
@@ -199,6 +205,10 @@ public class StreamConfiguration {
 
     public int getResolutionScaleFactor() { return resolutionScaleFactor; }
     
+    public boolean isAdaptiveBitrateEnabled() {
+        return adaptiveBitrate;
+    }
+
     public int getBitrate() {
         return bitrate;
     }

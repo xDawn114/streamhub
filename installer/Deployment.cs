@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.ServiceProcess;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using Microsoft.Win32;
 using StreamHub.Host.Networking;
 
@@ -47,6 +48,8 @@ internal sealed partial class Deployment
         var work = Path.Combine(_dataRoot, "installer", transaction);
         var stage = Path.Combine(work, "stage");
         var backup = Path.Combine(work, "backup");
+        // Preparation and the idle check can fail before replacement starts.
+        using var stageCleanup = new StageCleanup(stage);
         Directory.CreateDirectory(stage);
         Log("正在验证和展开安装资源……");
         Extract(payload, stage);
@@ -126,10 +129,17 @@ internal sealed partial class Deployment
         }
         finally
         {
-            if (Directory.Exists(stage)) Directory.Delete(stage, true);
             if (committed && !canRollback && Directory.Exists(work)) Directory.Delete(work, true);
         }
         if (committed) catalog.Prune(Log);
+    }
+
+    private sealed class StageCleanup(string path) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, true);
+        }
     }
 
     public void Uninstall()
@@ -392,14 +402,29 @@ internal sealed partial class Deployment
         { Log("已存在虚拟显示驱动，保留当前驱动和显示配置。"); return; }
         var driverRoot = Path.Combine(_root, "components", "display");
         var shared = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory)!, "VirtualDisplayDriver");
-        if (!Directory.Exists(shared)) CopyTree(Path.Combine(driverRoot, "VDD"), shared);
+        CopyDriverDefaults(Path.Combine(driverRoot, "VDD"), shared);
         Log("正在安装原厂签名副屏驱动；请处理 Windows 出现的驱动确认。");
         if (DriverInstaller.Install(Path.Combine(driverRoot, "VDD", "MttVDD.inf"))) Log("显示驱动已部署；Windows 建议重启电脑后使用副屏。");
     }
 
+    private static void CopyDriverDefaults(string source, string shared)
+    {
+        // This directory is shared with other applications. Only extend a fresh copy of our stock profile.
+        if (Directory.Exists(shared)) return;
+        CopyTree(source, shared);
+        var path = Path.Combine(shared, "vdd_settings.xml");
+        var bytes = File.ReadAllBytes(path);
+        if (Convert.ToHexString(SHA256.HashData(bytes)) != "5AE84FE0CB8CC7AF5D0F36BF0727920AF4F1C17139DD91A8282923FB79D83023") return;
+        var settings = XDocument.Load(new MemoryStream(bytes));
+        settings.Root!.Element("resolutions")!.Add(new XElement("resolution",
+            new XElement("width", 1600), new XElement("height", 720), new XElement("refresh_rate", 30)));
+        settings.Save(path);
+    }
+
     private static void Extract(Stream stream, string destination)
     {
-        using var container = StreamHub.Packaging.PayloadContainer.Open(stream);
+        using var installer = File.OpenRead(Environment.ProcessPath ?? throw new IOException("无法取得安装程序路径。"));
+        using var container = StreamHub.Packaging.PayloadContainer.Open(stream, installer);
         StreamHub.Packaging.PayloadArchive.Open(container.Archive).Extract(destination);
     }
 

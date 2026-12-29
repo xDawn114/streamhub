@@ -9,13 +9,14 @@ final class HubOptics {
     final boolean enabled, reveal, heavy, shimmer;
     final int flow, palette, primary, secondary, highlight, location;
     final float strength, speed, x, y, intensity;
-    static final HubOptics DEFAULT = new HubOptics(true, 1, true, true, 0, 0x357aff, 0x23d6cf,
-            0xc965fa, true, 0.4f, 0.45f, 0, 0.2f, 0.2f);
+    static final int CLEAN = 0, SOFT = 1, DYNAMIC = 2;
+    static final HubOptics DEFAULT = new HubOptics(false, 2, false, true, 0, 0x47749c, 0x658694,
+            0x9ab2c1, false, 0.4f, 0.45f, 0, 0.2f, 0.2f);
     static final String KEY = "auroraOptics";
-    static final String[] PALETTES = {"深空霓虹", "极光冰薄荷", "星云暮紫", "琥珀晨光", "自定义"};
+    static final String[] PALETTES = {"石板蓝", "冷杉绿", "雾紫灰", "暖沙", "自定义"};
     static final String[] LOCATIONS = {"中心柔光", "右上角", "左下角", "右下角", "对角双星", "自定义", "左上柔光"};
-    private static final int[][] COLORS = {{0x357aff, 0x23d6cf, 0xc965fa}, {0x59bbe2, 0x63c8a0, 0x95e8d8},
-            {0x9287eb, 0xc180bd, 0xacb7ff}, {0xf5ab64, 0xe88793, 0xffd19b}};
+    private static final int[][] COLORS = {{0x47749c, 0x658694, 0x9ab2c1}, {0x4d796d, 0x729083, 0xadbdb1},
+            {0x746f83, 0x968997, 0xc2b8c0}, {0xa57853, 0xb88b7d, 0xd7bca1}};
 
     HubOptics(boolean enabled, int flow, boolean reveal, boolean heavy, int palette, int primary, int secondary,
               int highlight, boolean shimmer, float strength, float speed, int location, float x, float y) {
@@ -38,6 +39,24 @@ final class HubOptics {
     float anchorX() { return location == 6 ? x : location == 7 ? .25f : location == 5 ? .24f : location == 3 ? .2f : location == 2 || location == 4 ? .8f : .5f; }
     float anchorY() { return location == 6 ? y : location == 7 ? .25f : location == 5 ? .26f : location == 2 ? .2f : location == 3 || location == 4 ? .8f : .5f; }
     int swatch(int index) { return palette == 4 ? (index == 0 ? primary : index == 1 ? secondary : highlight) : COLORS[palette][index]; }
+
+    // Derive the preset from the original fields so existing installations need no migration.
+    int material() {
+        if (!enabled) return CLEAN;
+        return flow == 2 && !reveal && !shimmer ? SOFT : DYNAMIC;
+    }
+
+    HubOptics withMaterial(int next) {
+        if (next == material()) return this;
+        boolean soft = next == SOFT;
+        int nextFlow = soft ? 2 : next == DYNAMIC && flow == 2 ? 1 : flow;
+        return new HubOptics(next != CLEAN, nextFlow, !soft && reveal, heavy, palette,
+                primary, secondary, highlight, !soft && shimmer, strength, speed, location, x, y, intensity);
+    }
+
+    float fieldIntensity() {
+        return material() == SOFT ? intensity * .22f : intensity;
+    }
 
     HubOptics selectPalette(int next) {
         return new HubOptics(enabled, flow, reveal, heavy, next, next == 4 ? swatch(0) : primary,

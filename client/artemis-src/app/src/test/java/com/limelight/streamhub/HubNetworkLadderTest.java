@@ -11,6 +11,16 @@ public class HubNetworkLadderTest {
     @Test public void startsAtConfiguredRate() { assertEquals(40000, new HubNetworkLadder(40000).recommendationKbps()); }
     @Test public void customRateIsNotRoundedUp() { assertEquals(24000, new HubNetworkLadder(24000).recommendationKbps()); }
     @Test public void lowRateIsNotRaisedToFloor() { assertEquals(6000, new HubNetworkLadder(6000).recommendationKbps()); }
+    @Test public void tabletProfilesCanBackOffWithoutExceedingTheOriginalCeiling() {
+        HubNetworkLadder lan = new HubNetworkLadder(8000);
+        assertEquals(6000, window(lan, 0, 10, 100, 40));
+        assertEquals(4000, window(lan, 5000, 10, 100, 40));
+        assertEquals(4000, window(lan, 10000, 10, 100, 40));
+        HubNetworkLadder tunnel = new HubNetworkLadder(6000, 4000);
+        assertEquals(4000, tunnel.recommendationKbps());
+        for (int i = 0; i < 12; i++) window(tunnel, i * 5000L, 0, 100, 40);
+        assertEquals(6000, tunnel.recommendationKbps());
+    }
     @Test(expected = IllegalArgumentException.class) public void rejectsZeroRate() { new HubNetworkLadder(0); }
     @Test(expected = IllegalArgumentException.class) public void rejectsNegativeSamples() { new HubNetworkLadder(40000).sample(1, -1, 10, 20); }
     @Test(expected = IllegalArgumentException.class) public void rejectsImpossibleLoss() { new HubNetworkLadder(40000).sample(1, 11, 10, 20); }

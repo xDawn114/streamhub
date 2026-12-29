@@ -60,12 +60,40 @@ foreach (var malformed in new[] { "{", "{}", "[]", "null", "{\"Provider\":\"unkn
 }
 store.Save(lan); Check(store.Load() == lan, "explicit save repairs invalid configuration");
 
+foreach (var (target, step, method, path, body, response, reason) in new[]
+{
+    (self, 1, "GET", "prefs", "none", "bad request\n", "bad-request"),
+    (self, 2, "GET", "status", "none", "{\"error\":\"access denied\",\"url\":\"private\"}", "access-denied"),
+    (self, 3, "PATCH", "prefs", "pause+server", "{\"Error\":\"invalid prefs\"}", "invalid-prefs"),
+    (self, 4, "POST", "start", "empty-object", "invalid JSON", "invalid-json"),
+    (lan, 1, "PATCH", "prefs", "pause", "", "empty"),
+    (lan, 1, "PATCH", "prefs", "pause", "{\"Error\":\"the target profile does not belong to the user\"}", "profile-owner"),
+    (lan, 1, "PATCH", "prefs", "pause", "the target profile does not belong to the user: private", "other"),
+    (lan, 1, "PATCH", "prefs", "pause", "disconnect not allowed: always-on mode is enabled", "always-on"),
+    (lan, 1, "PATCH", "prefs", "pause", "disconnect not allowed: reason required", "reason-required"),
+    (manual, 1, "PATCH", "prefs", "pause", "{\"error\":\"bad request: private\"}", "other"),
+    (lan, 1, "PATCH", "prefs", "pause", "{\"private\":", "malformed-json"),
+    (official, 2, "PATCH", "prefs", "pause", new string('x',4097), "oversize"),
+    (lan, 1, "PATCH", "prefs", "pause", "bad request\r\nprivate", "other")
+})
+{
+    var rejected = new FakeApi { RejectAt = step, Rejection = response };
+    using var test = new EmbeddedNetworkClient(new HttpClient(rejected) { BaseAddress = new("http://memory/localapi/v0/") });
+    var logs = new List<string>();
+    try { await test.ConfigureAsync(target, default, logs.Add); throw new Exception("Expected HTTP 400"); }
+    catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.BadRequest)
+    {
+        Check(!ex.Message.Contains("private") && rejected.Calls.Count == step, "rejection stops at first failure without exposing response");
+        Check(logs.Single() == $"{method} /localapi/v0/{path} body={body} status=400 reason={reason}",
+            $"sanitized {method} {path} {body} {reason}");
+    }
+}
 var api = new FakeApi { LoggedIn = true };
 using var client = new EmbeddedNetworkClient(new HttpClient(api) { BaseAddress = new("http://memory/localapi/v0/") });
 await RejectAsync(() => client.ConfigureAsync(self, default), "switching control server while logged in is refused");
 Check(api.Mutations.Count == 0, "refused switch performs no mutation or logout");
 api.ControlUrl = "https://login.tailscale.com";
-await client.ConfigureAsync(official, default);
+await client.ConfigureAsync(official, default, _ => throw new Exception("success logged as failure"));
 Check(api.ControlUrl == "https://login.tailscale.com" && api.Mutations.Count == 1, "explicit pause on official alias preserves account without rebuilding client");
 api.Mutations.Clear();
 api.LoggedIn = false;
@@ -119,10 +147,12 @@ Check(api.Mutations.Count == 0, "ambiguous recovery performs no mutation");
 api.CurrentId = "saved-other"; api.ControlUrl = self.ControlUrl;
 await RejectAsync(() => client.ResumeAsync(official, "fixture-owner", default), "resume does not overwrite a saved account from a different server");
 Check(api.Mutations.Count == 0, "server mismatch preserves all saved identity state");
-Console.WriteLine($"{checks} provider checks passed; memory HTTP and stage42 fixture directory only.");
+Console.WriteLine($"{checks} provider checks passed; memory HTTP and isolated fixture directory only.");
 
 sealed class FakeApi : HttpMessageHandler
 {
+    public int RejectAt;
+    public string Rejection = "";
     public string ControlUrl = "", AuthUrl = "";
     public bool LoggedIn;
     public string CurrentId = "current", Profiles = "[]";
@@ -133,6 +163,7 @@ sealed class FakeApi : HttpMessageHandler
         var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(token);
         var entry = (request.Method.Method, request.RequestUri!.AbsolutePath.Split("/localapi/v0/")[1], body);
         Calls.Add(entry);
+        if (RejectAt == Calls.Count) return new(HttpStatusCode.BadRequest) { Content = new StringContent(Rejection) };
         string payload;
         if (request.Method == HttpMethod.Get && entry.Item2 == "prefs") payload = JsonSerializer.Serialize(new { ControlURL = ControlUrl });
         else if (request.Method == HttpMethod.Get && entry.Item2 == "profiles/current") payload = JsonSerializer.Serialize(new { ID = CurrentId });

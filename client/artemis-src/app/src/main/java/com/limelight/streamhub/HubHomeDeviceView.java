@@ -29,11 +29,11 @@ final class HubHomeDeviceView {
             Runnable openDetails) {
         this.activity = activity;
         computer = HubUiKit.column(activity);
-        computer.setPadding(dp(20), dp(20), dp(20), dp(20));
-        computer.setBackground(new HubGlass(activity, 20));
-        computer.setElevation(0);
+        computer.setPadding(dp(16), dp(16), dp(16), dp(16));
+        computer.setBackground(new HubGlass(activity, HubTheme.CARD_RADIUS));
+        HubUiKit.lift(computer, 5);
         HubMotion.tapFeedback(computer);
-        HubEdge.attach(computer, 20);
+        HubEdge.attach(computer, HubTheme.CARD_RADIUS);
         LinearLayout.LayoutParams computerSize = new LinearLayout.LayoutParams(-1, -2);
         computerSize.topMargin = dp(16);
         home.addView(computer, computerSize);
@@ -43,23 +43,23 @@ final class HubHomeDeviceView {
         preview = icon;
         icon.setImageResource(R.drawable.ic_hub_computer);
         icon.setImageTintList(android.content.res.ColorStateList.valueOf(accentColor));
-        icon.setPadding(dp(12), dp(12), dp(12), dp(12));
-        GradientDrawable iconBg = new GradientDrawable();
-        iconBg.setColor(selectedColor);
-        iconBg.setCornerRadius(dp(8));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setPadding(dp(16), dp(16), dp(16), dp(16));
+        GradientDrawable iconBg = HubUiKit.rounded(activity, selectedColor, HubTheme.TAG_RADIUS);
         icon.setBackground(iconBg);
+        icon.setClipToOutline(true);
         icon.setContentDescription("电脑");
         identity.addView(
                 icon,
                 new LinearLayout.LayoutParams(
-                        dp(HubWindowLayout.of(activity).compact() ? 72 : 112), dp(70)));
+                        dp(HubWindowLayout.of(activity).compact() ? 72 : 112), dp(72)));
         identity.setClickable(true);
         identity.setFocusable(true);
-        identity.setContentDescription("打开已绑定电脑详情");
+        identity.setContentDescription("设备与权限");
         identity.setOnClickListener(v -> openDetails.run());
         LinearLayout identityText = HubUiKit.column(activity);
         LinearLayout.LayoutParams nameSize = new LinearLayout.LayoutParams(0, -2, 1);
-        nameSize.leftMargin = dp(14);
+        nameSize.leftMargin = dp(16);
         identity.addView(identityText, nameSize);
         computerName = label(name, 20, textColor);
         computerName.setTypeface(null, Typeface.BOLD);
@@ -73,9 +73,13 @@ final class HubHomeDeviceView {
         stateRow.addView(stateDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
         state = label("已绑定 · 待检查", 14, mutedColor);
         LinearLayout.LayoutParams stateSize = new LinearLayout.LayoutParams(-2, -2);
-        stateSize.leftMargin = dp(7);
+        stateSize.leftMargin = dp(8);
         stateRow.addView(state, stateSize);
         identityText.addView(stateRow);
+        TextView arrow = label("›", 24, mutedColor);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        arrow.setPadding(dp(8), 0, 0, 0);
+        identity.addView(arrow);
         computer.addView(identity);
     }
 

@@ -19,6 +19,7 @@ public partial class App : System.Windows.Application
     private EventWaitHandle? _assistanceActivationEvent;
     private RegisteredWaitHandle? _assistanceActivationWait;
     private bool _ownsInstanceMutex;
+    private bool _changingService;
 
     internal bool IsExiting { get; private set; }
     public ControlApiClient? ControlApi { get; private set; }
@@ -31,6 +32,13 @@ public partial class App : System.Windows.Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args is ["--file-shortcut", var jobId])
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+            try { Shutdown(await FileShortcutAgent.ExecuteAsync(new RuntimeClient(), jobId, timeout.Token)); }
+            catch (OperationCanceledException) { Shutdown(1); }
+            return;
+        }
         if (e.Args is ["--session-notice"])
         {
             try { new SessionNoticeWindow().Show(); }
@@ -75,6 +83,11 @@ public partial class App : System.Windows.Application
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
             { System.Windows.MessageBox.Show("上次临时协助的本机文件尚未清理。新协助开始前会再次检查。", "InPalm"); }
             ControlApi = new ControlApiClient(new RuntimeClient());
+            bool background = e.Args.Contains("--background", StringComparer.OrdinalIgnoreCase);
+            if (!background && TrayService.IsStopped() &&
+                System.Windows.MessageBox.Show("后台服务已停止。现在启动 InPalm 后台以接受连接？", "InPalm",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                await ChangeServiceAsync(start: true);
             try { await ControlApi.StartAsync(); }
             catch (InvalidOperationException) { /* The desktop remains usable; the binding panel displays LastError. */ }
             _window = new MainWindow();
@@ -84,18 +97,22 @@ public partial class App : System.Windows.Application
                 Icon = LoadProductIcon(),
                 Visible = true
             };
-            var menu = new Forms.ContextMenuStrip();
+            var menu = new TrayMenu();
             menu.Items.Add("打开InPalm", null, (_, _) => ShowWindow());
             menu.Items.Add("刷新状态", null, (_, _) => _window.RefreshStatusFromTray());
+            var start = menu.Items.Add("启动后台服务…", null, async (_, _) => await ChangeServiceAsync(start: true));
             var connection = menu.Items.Add("当前没有远程连接");
             connection.Enabled = false;
             var disconnect = menu.Items.Add("断开当前连接", null, (_, _) => _window.DisconnectSessionFromTray());
             disconnect.Enabled = false;
-            menu.Opening += async (_, _) =>
+            menu.Opening += async (_, args) =>
             {
+                if (_changingService || IsExiting) { args.Cancel = true; return; }
+                start.Visible = TrayService.IsStopped();
                 connection.Text = "正在读取连接状态…";
                 disconnect.Enabled = false;
                 var response = await new RuntimeClient().GetStatusAsync();
+                if (IsExiting || menu.IsDisposed || _changingService) return;
                 var status = response.Status;
                 bool connected = response.Success && status is not null && (status.Remote.Streaming || status.Tablet.Streaming || status.Assistance?.State == "active");
                 connection.Text = connected ? "正在连接：" + (status!.Assistance?.State == "active" ? status.Assistance.Name : status.Controller?.Name ?? "设备身份待核对") :
@@ -106,7 +123,9 @@ public partial class App : System.Windows.Application
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("立即恢复本机屏幕", null, (_, _) => _window.RecoverPrivacyScreenFromTray());
             menu.Items.Add("停止所有远程服务…", null, (_, _) => _window.StopServicesFromTray());
+            menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("退出界面（服务继续运行）", null, (_, _) => ShutdownFromTray());
+            menu.Items.Add("完全退出…", null, async (_, _) => await ChangeServiceAsync(start: false));
             _tray.ContextMenuStrip = menu;
             _tray.DoubleClick += (_, _) => ShowWindow();
             _activationWait = ThreadPool.RegisterWaitForSingleObject(_activationEvent, (_, _) =>
@@ -122,7 +141,7 @@ public partial class App : System.Windows.Application
 
             // Only an explicit background launch should start without a visible window.
             if (e.Args.Contains("--assistance", StringComparer.OrdinalIgnoreCase)) _window.OpenAssistance();
-            if (!e.Args.Contains("--background", StringComparer.OrdinalIgnoreCase)) ShowWindow();
+            if (!background) ShowWindow();
         }
         catch (Exception ex)
         {
@@ -169,6 +188,38 @@ public partial class App : System.Windows.Application
         Shutdown();
     }
 
+    private async Task ChangeServiceAsync(bool start)
+    {
+        if (_changingService || IsExiting) return;
+        if (_window?.ServiceChangeBlocked == true)
+        {
+            System.Windows.MessageBox.Show("正在处理其他操作，请稍后重试。", "InPalm");
+            return;
+        }
+        if (!start && System.Windows.MessageBox.Show(
+            "将中断当前连接和传输，停止 InPalm 后台、串流和内置组网。\n绑定和设置保留，重启 Windows 后服务仍会自启。是否完全退出？",
+            "完全退出 InPalm", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        _changingService = true;
+        if (_window is not null) _window.IsEnabled = false;
+        try
+        {
+            string? error = await Task.Run(() => TrayService.Change(start));
+            if (error is not null)
+                System.Windows.MessageBox.Show(error, start ? "后台启动未完成" : "未完全退出",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            else if (!start) ShutdownFromTray();
+        }
+        finally
+        {
+            _changingService = false;
+            if (!IsExiting && _window is not null)
+            {
+                _window.IsEnabled = true;
+                _window.RefreshStatusFromTray();
+            }
+        }
+    }
+
     private static Drawing.Icon LoadProductIcon()
     {
         try { return Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? Drawing.SystemIcons.Application; }
@@ -181,7 +232,7 @@ public partial class App : System.Windows.Application
         _window?.DisposeWindow();
         _activationWait?.Unregister(null);
         _assistanceActivationWait?.Unregister(null);
-        if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); }
+        if (_tray is not null) { _tray.Visible = false; _tray.ContextMenuStrip?.Dispose(); _tray.Dispose(); }
         _activationEvent?.Dispose();
         _assistanceActivationEvent?.Dispose();
         if (_ownsInstanceMutex) _instanceMutex?.ReleaseMutex();

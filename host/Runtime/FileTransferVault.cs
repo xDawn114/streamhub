@@ -10,12 +10,22 @@ public sealed record TransferDevice(string ClientId, string Name, string KeyHash
     bool UploadAllowed = true, bool DeleteAllowed = false, bool UsesDevicePermissions = false);
 public sealed record TransferItem(string Id, string ClientId, string Direction, string Name, long Size,
     string Sha256, long Offset = 0, string State = "receiving", string? PublishedPath = null, string? DestinationTemp = null,
-    bool SharedSource = false, string? BrowseRootId = null);
+    bool SharedSource = false, string? BrowseRootId = null)
+{
+    // A persisted or resumed task must never regain a previous desktop's paste authorization.
+    [System.Text.Json.Serialization.JsonIgnore] internal string? PasteFocus { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal UploadGrant? Shortcut { get; init; }
+}
 public sealed record BrowseRoot(string Id, string Name, string Path, string OwnerSid);
 public sealed record TransferSettings(bool Enabled = false, string ReceiveDirectory = "", bool BrowseEnabled = false,
     BrowseRoot[]? BrowseRoots = null);
 public sealed record TransferSnapshot(TransferSettings Settings, TransferDevice[] Devices, TransferItem[] Items);
-public sealed class TransferError(int status, string message, Exception? inner = null) : IOException(message, inner) { public int Status { get; } = status; }
+public sealed class TransferError(int status, string message, Exception? inner = null) : IOException(message, inner)
+{
+    public int Status { get; } = status;
+    public bool Reselect { get; init; }
+    public bool PasteUnavailable { get; init; }
+}
 
 /// <summary>Private spool, central device permissions, durable acknowledged offsets. No remote paths.</summary>
 public sealed partial class FileTransferVault
@@ -175,16 +185,24 @@ public sealed partial class FileTransferVault
         Directory.CreateDirectory(_root);
         if (new DriveInfo(Path.GetPathRoot(_root)!).AvailableFreeSpace < size + ReserveBytes) throw new TransferError(507, "电脑暂存磁盘空间不足。");
     }
-    public TransferItem CreateUpload(string clientId, string key, string name, long size, string sha256)
+    public TransferItem CreateUpload(string clientId, string key, string name, long size, string sha256) =>
+        CreateUpload(clientId, key, name, size, sha256, null, null);
+
+    internal TransferItem CreateUpload(string clientId, string key, string name, long size, string sha256, string? focusId, ShortcutOwner? owner)
     {
         if (!ValidName(name) || sha256 is not { Length: 64 } || !sha256.All(Uri.IsHexDigit)) throw new TransferError(400, "文件名或校验值无效。");
         lock (_gate)
         {
-            AuthorizeLocked(clientId, KeyHash(key));
-            if (!_devices[clientId].UploadAllowed) throw new TransferError(403,"此设备仅允许浏览和下载，上传权限尚未开启。");
+            AuthorizeUpload(clientId, key);
+            if (focusId is not null)
+                CheckFocus(clientId, focusId, owner ?? throw new TransferError(403, "请在已授权的远控会话中上传。"));
             CheckSpace(size);
             if (new DriveInfo(Path.GetPathRoot(_settings.ReceiveDirectory)!).AvailableFreeSpace < size + ReserveBytes) throw new TransferError(507, "电脑接收磁盘空间不足。");
-            var item = new TransferItem(Guid.NewGuid().ToString("N"), clientId, "upload", name, size, sha256.ToUpperInvariant());
+            var item = new TransferItem(Guid.NewGuid().ToString("N"), clientId, "upload", name, size, sha256.ToUpperInvariant())
+            {
+                PasteFocus = focusId,
+                Shortcut = owner is null ? null : new(owner, _devices[clientId], _settings)
+            };
             using (File.Create(DataPath(item.Id))) { }
             SaveItem(item); _items[item.Id] = item; return item;
         }
@@ -193,9 +211,18 @@ public sealed partial class FileTransferVault
     private async Task PaceAsync(long bytes, Stopwatch started, CancellationToken token)
     {
         if (!_throttle) return;
-        var rate = _videoActive() ? StreamingBytesPerSecond : IdleBytesPerSecond;
-        var remaining = TimeSpan.FromSeconds((double)bytes / rate) - started.Elapsed;
-        if (remaining > TimeSpan.Zero) await Task.Delay(remaining, token).ConfigureAwait(false);
+        if (!_videoActive())
+        {
+            var idle = TimeSpan.FromSeconds((double)bytes / IdleBytesPerSecond) - started.Elapsed;
+            if (idle <= TimeSpan.Zero) return;
+            await Task.Delay(idle, token).ConfigureAwait(false);
+            if (!_videoActive()) return;
+        }
+        // Playback can begin during the idle delay. Only charge the rest of this chunk's budget.
+        var budget = TimeSpan.FromSeconds((double)bytes / StreamingBytesPerSecond);
+        TimeSpan left;
+        while ((left = budget - started.Elapsed) > TimeSpan.Zero)
+            await Task.Delay((int)Math.Ceiling(left.TotalMilliseconds), token).ConfigureAwait(false);
     }
     public async Task<TransferItem> AppendAsync(string id, string clientId, string key, long offset, byte[] bytes, CancellationToken token)
     {

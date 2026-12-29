@@ -6,6 +6,7 @@ import org.json.JSONObject;
 
 /** LocalAPI protocol, independently testable without starting a VPN or the native backend. */
 public final class HubNetworkProviderSession {
+    public static final String REGION_MISMATCH = "内置连接的服务区与设置不一致，请重新应用通道设置。";
     public interface Api { JSONObject call(String method, String endpoint, String body) throws Exception; }
     private final Api api;
     public HubNetworkProviderSession(Api api) { this.api = api; }
@@ -15,11 +16,20 @@ public final class HubNetworkProviderSession {
     }
     public void requireCurrent(HubTransports.Settings settings) throws Exception {
         if (!settings.transport().usesAccount()) throw new IllegalStateException("当前通道无需连接账号。请先选择 Tailscale 或自建服务区。");
-        if (!HubTransports.controlServer(settings.controlUrl()).equals(currentServer())) throw new IllegalStateException("内置连接的服务区与设置不一致，请重新应用通道设置。");
+        if (!HubTransports.controlServer(settings.controlUrl()).equals(currentServer())) throw new IllegalStateException(REGION_MISMATCH);
     }
     public JSONObject status(HubTransports.Settings settings) throws Exception {
-        requireCurrent(settings);
-        return api.call("GET", "status", null);
+        if (!settings.transport().usesAccount()) throw new IllegalStateException("当前通道无需连接账号。请先选择 Tailscale 或自建服务区。");
+        JSONObject prefs = api.call("GET", "prefs", null);
+        if (!HubTransports.controlServer(settings.controlUrl()).equals(HubTransports.controlServer(prefs.optString("ControlURL"))))
+            throw new IllegalStateException(REGION_MISMATCH);
+        JSONObject status = api.call("GET", "status", null);
+        JSONObject persist = prefs.optJSONObject("Config");
+        JSONObject account = persist == null ? null : persist.optJSONObject("UserProfile");
+        // Pausing removes live addresses, not the backend's saved account.
+        if (!prefs.optBoolean("LoggedOut") && account != null)
+            status.put("SavedAccount", new JSONObject().put("LoginName", account.optString("LoginName")));
+        return status;
     }
     public void configure(HubTransports.Settings settings) throws Exception {
         JSONObject patch = new JSONObject().put("WantRunning", false).put("WantRunningSet", true);

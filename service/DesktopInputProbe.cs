@@ -85,6 +85,15 @@ internal static class DesktopInputProbe
 
     internal static string ExceptionCode(Exception ex) => $"{ex.GetType().Name}:0x{ex.HResult:X8}";
 
+    internal static string SubmitDiagnostic(LoginInputResult login, bool autoSubmit, bool focusLost)
+    {
+        if (!login.Filled) return "";
+        // Neither a focus change after the last digit nor sending Enter confirms Windows sign-in.
+        string enter = !autoSubmit ? "not-requested" : login.Submitted ? "sent" :
+            focusLost ? "skipped-focus-lost" : "send-failed";
+        return $" submitMode={(autoSubmit ? "auto" : "manual")} enter={enter} loginResult=unknown";
+    }
+
     private sealed class InputDiagnostic(string action)
     {
         private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -183,7 +192,7 @@ internal static class DesktopInputProbe
             catch (Exception ex) { UiaErr = ExceptionCode(ex); }
         }
 
-        public string Format(string? error = null) =>
+        public string Format(string? detail = null) =>
             $"action={action} session={Value(Session)} sameUser={Value(SameUser)} locked={Value(Locked)} " +
             $"openDeskOk={Value(OpenDeskOk)} openDeskErr={Value(OpenDeskErr)} setDeskOk={Value(SetDeskOk)} setDeskErr={Value(SetDeskErr)} deskName={DeskName ?? "-"} " +
             $"fgHwnd={Value(FgHwnd)} fgPid={Value(FgPid)} fgExe={FgExe ?? "-"} mmErr={MmErr ?? "-"} uiaOk={Value(UiaOk)} uiaErr={UiaErr ?? "-"} " +
@@ -194,7 +203,7 @@ internal static class DesktopInputProbe
                 $" helperSystem={Value(_helperSystem)} helperSession={Value(_helperSession)} threadDesk={_threadDesktop ?? "-"}" +
                 $" winsta={_windowStation ?? "-"} inputDesk={_inputDesktop ?? "-"} inputContextEx={_inputContextError ?? "-"}{_tokens?.Format()}") +
             // Keep volatile timings last so they do not defeat host-side deduplication.
-            $"{error} elapsedMs={_clock.ElapsedMilliseconds} focusMs={Value(FocusMs)}";
+            $"{detail} elapsedMs={_clock.ElapsedMilliseconds} focusMs={Value(FocusMs)}";
 
         private static string Value<T>(T? value) where T : struct => value switch
         {
@@ -258,7 +267,8 @@ internal static class DesktopInputProbe
 
     private static Answer Inspect(string ownerSid, Operation operation, InputDiagnostic diagnostic)
     {
-        Answer Finish(DesktopInputState state, LoginInputResult login) => new(state, login, diagnostic.Format());
+        Answer Finish(DesktopInputState state, LoginInputResult login) =>
+            new(state, login, diagnostic.Format(SubmitDiagnostic(login, operation.Submit, diagnostic.KeyFocusLost)));
         SetThreadDpiAwarenessContext(new IntPtr(-4)); // Physical pixels, matching the captured primary output.
         var session = SessionLauncher.ActiveSession;
         diagnostic.Session = session;

@@ -9,6 +9,7 @@
 #include <android/log.h>
 
 #include <cpu-features.h>
+#include "frame_gap.h"
 
 static OpusMSDecoder* Decoder;
 static OPUS_MULTISTREAM_CONFIGURATION OpusConfig;
@@ -40,6 +41,11 @@ static jmethodID BridgeClSetMotionEventStateMethod;
 static jmethodID BridgeClSetControllerLEDMethod;
 static jbyteArray DecodedFrameBuffer;
 static jshortArray DecodedAudioBuffer;
+static FrameWindow frameWindow;
+
+static void reportVideoGap(const FrameGap* gap) {
+    __android_log_print(ANDROID_LOG_INFO, "moonlight-common-c", FRAME_GAP_FORMAT, FRAME_GAP_VALUES(gap));
+}
 
 void DetachThread(void* context) {
     (*JVM)->DetachCurrentThread(JVM);
@@ -119,6 +125,7 @@ int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* 
 
     // Use a 32K frame buffer that will increase if needed
     DecodedFrameBuffer = (*env)->NewGlobalRef(env, (*env)->NewByteArray(env, 32768));
+    frameWindow = (FrameWindow){0};
 
     return 0;
 }
@@ -138,12 +145,15 @@ void BridgeDrStop(void) {
 void BridgeDrCleanup(void) {
     JNIEnv* env = GetThreadEnv();
 
+    // Video workers have joined, including for direct submit.
+    flushFrames(&frameWindow, LiGetMillis(), reportVideoGap);
     (*env)->DeleteGlobalRef(env, DecodedFrameBuffer);
 
     (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeDrCleanupMethod);
 }
 
 int BridgeDrSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
+    uint64_t started = LiGetMillis();
     JNIEnv* env = GetThreadEnv();
     int ret;
 
@@ -195,9 +205,14 @@ int BridgeDrSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
         (*JVM)->DetachCurrentThread(JVM);
         return DR_OK;
     }
-    else {
-        return ret;
+    if (ret == DR_OK) {
+        observeFrame(&frameWindow, (FramePoint){
+            decodeUnit->frameNumber, decodeUnit->syntheticPresentationTime ? 0 : decodeUnit->presentationTimeMs,
+            decodeUnit->frameHostProcessingLatency, decodeUnit->receiveTimeMs, decodeUnit->enqueueTimeMs,
+            started, LiGetMillis()
+        }, reportVideoGap);
     }
+    return ret;
 }
 
 int BridgeArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* context, int flags) {
@@ -461,7 +476,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
                                                            jint clientRefreshRateX100,
                                                            jbyteArray riAesKey, jbyteArray riAesIv,
                                                            jint videoCapabilities,
-                                                           jint colorSpace, jint colorRange) {
+                                                           jint colorSpace, jint colorRange, jboolean adaptiveBitrate) {
     SERVER_INFORMATION serverInfo = {
             .address = (*env)->GetStringUTFChars(env, address, 0),
             .serverInfoAppVersion = (*env)->GetStringUTFChars(env, appVersion, 0),
@@ -481,7 +496,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
             .clientRefreshRateX100 = clientRefreshRateX100,
             .encryptionFlags = ENCFLG_AUDIO,
             .colorSpace = colorSpace,
-            .colorRange = colorRange
+            .colorRange = colorRange,
+            .adaptiveBitrate = adaptiveBitrate == JNI_TRUE
     };
 
     jbyte* riAesKeyBuf = (*env)->GetByteArrayElements(env, riAesKey, NULL);

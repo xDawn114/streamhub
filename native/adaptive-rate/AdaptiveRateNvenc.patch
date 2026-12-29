@@ -1,0 +1,154 @@
+diff --git a/src/nvenc/nvenc_base.cpp b/src/nvenc/nvenc_base.cpp
+index d20ca83..50f8e6c 100644
+--- a/src/nvenc/nvenc_base.cpp
++++ b/src/nvenc/nvenc_base.cpp
+@@ -274,9 +274,14 @@ namespace NVENC_NAMESPACE {
+     }
+ 
+     enc_config.rcParams.enableAQ = config.adaptive_quantization;
+-    enc_config.rcParams.averageBitRate = client_config.bitrate * 1000;
++    // The client budget already excludes audio, overhead and FEC.
++    auto &rc = enc_config.rcParams;
++    const bool hevc = client_config.videoFormat == 1;
++    const int kbps = hevc && config::video.max_bitrate > 0 ? std::min(client_config.bitrate, config::video.max_bitrate) : client_config.bitrate;
++    rc.averageBitRate = kbps * 1000U;
++    if (hevc && rc.maxBitRate) rc.averageBitRate = std::min(rc.averageBitRate, rc.maxBitRate);
+     if (get_encoder_cap(encode_guid, NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
+-      enc_config.rcParams.vbvBufferSize = client_config.bitrate * 1000 / client_config.framerate;
++      rc.vbvBufferSize = rc.averageBitRate / client_config.framerate;
+       if (config.vbv_percentage_increase > 0) {
+         enc_config.rcParams.vbvBufferSize += enc_config.rcParams.vbvBufferSize * config.vbv_percentage_increase / 100;
+       }
+@@ -667,9 +672,18 @@ namespace NVENC_NAMESPACE {
+       return false;
+     }
+ 
++    if (client_config.videoFormat == 1 && enc_config.rcParams.rateControlMode == NV_ENC_PARAMS_RC_CBR &&
++        enc_config.rcParams.averageBitRate > 1000000 && nvenc->nvEncReconfigureEncoder &&
++        get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE)) {
++      rate_init = init_params;
++      rate_init.encodeConfig = nullptr;  // enc_config is local to create_encoder().
++      rate_config = enc_config;
++      active_bps = rate_config.rcParams.averageBitRate;
++    }
++
+     auto frame_size_format = stat_trackers::two_digits_after_decimal();
+     BOOST_LOG(debug) << "NvEnc: requested encoded frame size "
+-                     << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
++                     << frame_size_format % (enc_config.rcParams.averageBitRate / 8000. / client_config.framerate) << " kB";
+     log_created_encoder(init_params, enc_config, config, client_config, buffer_format);
+ 
+     encoder_state = {};
+@@ -677,7 +691,33 @@ namespace NVENC_NAMESPACE {
+     return true;
+   }
+ 
++  // The previous bitstream is unlocked and its input unmapped before the next submission.
++  void nvenc_base::apply_rate_percent(int percent) {
++    if (!supports_adaptive_rate() || percent <= 0 || percent > 100) return;
++    const auto &initial = rate_config.rcParams;
++    const auto target = std::max<std::uint32_t>(1000000, std::uint64_t(initial.averageBitRate) * percent / 100);
++    if (target == active_bps) return;
++
++    auto next = rate_config;
++    next.rcParams.averageBitRate = target;
++    if (initial.vbvBufferSize && !initial.vbvInitialDelay) {
++      next.rcParams.vbvBufferSize = std::uint64_t(initial.vbvBufferSize) * target / initial.averageBitRate;
++    }
++    NV_ENC_RECONFIGURE_PARAMS request = {.version = NV_ENC_RECONFIGURE_PARAMS_VER};
++    request.reInitEncodeParams = rate_init;
++    request.reInitEncodeParams.encodeConfig = &next;
++    if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &request))) {
++      BOOST_LOG(warning) << "[AdaptiveRate] HEVC reconfigure failed at " << active_bps
++                         << " bps, holding rate: " << last_nvenc_error_string;
++      active_bps = 0;  // Disable retries for this encoder without disrupting the stream.
++      return;
++    }
++    active_bps = target;
++    BOOST_LOG(info) << "[AdaptiveRate] HEVC target_bps=" << active_bps;
++  }
++
+   void nvenc_base::destroy_encoder() {
++    active_bps = 0;
+     if (output_bitstream) {
+       if (nvenc_failed(nvenc->nvEncDestroyBitstreamBuffer(encoder, output_bitstream))) {
+         BOOST_LOG(error) << "NvEnc: NvEncDestroyBitstreamBuffer() failed: " << last_nvenc_error_string;
+diff --git a/src/nvenc/nvenc_base.h b/src/nvenc/nvenc_base.h
+index 8f9c8b0..14a3ac3 100644
+--- a/src/nvenc/nvenc_base.h
++++ b/src/nvenc/nvenc_base.h
+@@ -75,6 +75,11 @@ namespace NVENC_NAMESPACE {
+      */
+     bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) override;
+ 
++    bool supports_adaptive_rate() const override {
++      return active_bps != 0;
++    }
++    void apply_rate_percent(int percent) override;
++
+   protected:
+     /**
+      * @brief Required. Used for loading NvEnc library and setting `nvenc` variable with `NvEncodeAPICreateInstance()`.
+@@ -328,6 +333,11 @@ namespace NVENC_NAMESPACE {
+       NV_ENC_BUFFER_FORMAT buffer_format
+     ) const;
+ 
++    // Keep the negotiated ceiling and all quality settings independent of later steps.
++    NV_ENC_INITIALIZE_PARAMS rate_init {};
++    NV_ENC_CONFIG rate_config {};
++    std::uint32_t active_bps = 0;
++
+     NV_ENC_OUTPUT_PTR output_bitstream = nullptr;
+ 
+     struct {
+diff --git a/src/nvenc/nvenc_encoder.h b/src/nvenc/nvenc_encoder.h
+index 4c75058..05e51ab 100644
+--- a/src/nvenc/nvenc_encoder.h
++++ b/src/nvenc/nvenc_encoder.h
+@@ -70,6 +70,9 @@ namespace nvenc {
+      * @return `true` on success, `false` on error.
+      */
+     virtual bool invalidate_ref_frames(std::uint64_t first_frame, std::uint64_t last_frame) = 0;
++
++    virtual bool supports_adaptive_rate() const = 0;
++    virtual void apply_rate_percent(int percent) = 0;
+   };
+ 
+ }  // namespace nvenc
+diff --git a/src/video.cpp b/src/video.cpp
+index dea4d14..cf53a80 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -631,6 +631,10 @@ namespace video {
+       return result;
+     }
+ 
++    nvenc::nvenc_encoder *rate_encoder() const {
++      return device && device->nvenc && device->nvenc->supports_adaptive_rate() ? device->nvenc : nullptr;
++    }
++
+   private:
+     std::unique_ptr<platf::nvenc_encode_device_t> device;
+     bool force_idr = false;
+@@ -2577,7 +2581,9 @@ namespace video {
+ 
+     auto *av = dynamic_cast<avcodec_encode_session_t *>(session.get());
+     streamhub::AdaptiveRateX264 budget {av ? av->avcodec_ctx.get() : nullptr, config.framerate};
+-    auto *rate = budget.supported() ? stream::start_adaptive_rate(channel_data) : nullptr;
++    auto *hardware = dynamic_cast<nvenc_encode_session_t *>(session.get());
++    auto *nv_rate = hardware ? hardware->rate_encoder() : nullptr;
++    auto *rate = (nv_rate || budget.supported()) ? stream::start_adaptive_rate(channel_data) : nullptr;
+ 
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encoder_ready);
+ 
+@@ -2678,7 +2684,9 @@ namespace video {
+         first_frame = false;
+       }
+ 
+-      if (rate && budget.apply(*rate)) {
++      if (rate && nv_rate) {
++        nv_rate->apply_rate_percent(rate->percent());
++      } else if (rate && budget.apply(*rate)) {
+         BOOST_LOG(info) << "[AdaptiveRate] frame=" << frame_nr << " target_kbps=" << av->avcodec_ctx->bit_rate / 1000;
+       }
+       stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encode_submit, frame_nr);

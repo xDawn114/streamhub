@@ -5,7 +5,7 @@
  <SolidColorBrush x:Key="GlassSidebar" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
  <SolidColorBrush x:Key="ModalScrim" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
  <SolidColorBrush x:Key="GlassEdge" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
- <SolidColorBrush x:Key="Muted" Color="{DynamicResource {x:Static SystemColors.GrayTextColorKey}}" />
+ <SolidColorBrush x:Key="Muted" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
  <SolidColorBrush x:Key="ScrollThumb" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
  <SolidColorBrush x:Key="Accent" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
  <SolidColorBrush x:Key="AccentHover" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
@@ -29,7 +29,8 @@
  <SolidColorBrush x:Key="OnAccent" Color="{DynamicResource {x:Static SystemColors.HighlightTextColorKey}}" />
  <SolidColorBrush x:Key="SidebarSurface" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
  <SolidColorBrush x:Key="NavigationHover" Color="{DynamicResource {x:Static SystemColors.ControlColorKey}}" />
- <SolidColorBrush x:Key="NavigationSelected" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+ <SolidColorBrush x:Key="NavigationSelected" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
+ <SolidColorBrush x:Key="NavigationText" Color="{DynamicResource {x:Static SystemColors.HighlightTextColorKey}}" />
  <SolidColorBrush x:Key="SwitchOff" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
  <SolidColorBrush x:Key="ControlBorder" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
  <SolidColorBrush x:Key="ControlHover" Color="{DynamicResource {x:Static SystemColors.ControlColorKey}}" />

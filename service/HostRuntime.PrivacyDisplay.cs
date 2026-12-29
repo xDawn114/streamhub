@@ -11,7 +11,7 @@ internal sealed partial class HostRuntime
 
     private async Task PreparePrivacyDisplayAsync(CancellationToken token)
     {
-        if (PrivacyDisplayBusy() || _privacyScreen is not null || _tablet.Desired || _tabletLeaseId is not null)
+        if (PrivacyDisplayBusy() || _retiringDisplayHelper is not null || _privacyScreen is not null || _tablet.Desired || _tabletLeaseId is not null)
             throw new InvalidOperationException("请先结束副屏或等待上一次隐私屏恢复，再连接远控。");
         if (_tablet.Process?.Running == true)
         {
@@ -84,7 +84,7 @@ internal sealed partial class HostRuntime
         lifetime.RequestStop();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(3));
-        try { await helper.Process.WaitForExitAsync(timeout.Token); }
+        try { await helper.WaitForExitAsync(timeout.Token); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return; }
 
         var exitCode = helper.TryGetExitCode(out var code) ? code : PrivacyDisplayRecovery.StartupFailed;

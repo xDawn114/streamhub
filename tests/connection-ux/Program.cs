@@ -52,6 +52,28 @@ internal static class Program
         T N<T>(string name) where T : class => (T)window.FindName(name);
         void Invoke(string name) => typeof(MainWindow).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [window, new RoutedEventArgs()]);
         void Check(bool value, string name) { if (!value) throw new Exception(name); checks.Add(name); }
+        var tray = typeof(MainWindow).Assembly.GetType("StreamHub.Host.TrayService", true)!;
+        T Tray<T>(string method, params object?[] args) =>
+            (T)tray.GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, args)!;
+        string registration = $"\"{Path.Combine(root, "service", "InPalm.Service.exe")}\" --root \"{root}\" --data \"fixture\"";
+        Check(Tray<bool>("OwnsRegistration", registration, root + @"\"), "exact installed service can be controlled");
+        Check(!Tray<bool>("OwnsRegistration", registration, root + "-other") &&
+            !Tray<bool>("OwnsRegistration", registration.Replace("InPalm.Service.exe", "tailscaled.exe"), root) &&
+            !Tray<bool>("OwnsRegistration", registration.Replace("InPalm.Service.exe", "sunshine.exe"), root) &&
+            !Tray<bool>("OwnsRegistration", null, root), "other installations, independent services and missing registrations rejected");
+        foreach (bool start in new[] { true, false })
+        {
+            var command = Tray<System.Diagnostics.ProcessStartInfo>("Command", start);
+            Check(command.UseShellExecute && command.Verb == "runas" &&
+                command.FileName == Path.Combine(Environment.SystemDirectory, "sc.exe") &&
+                command.ArgumentList.SequenceEqual(new[] { start ? "start" : "stop", "StreamHubHost" }),
+                "only the installed host uses normal Windows elevation: " + start);
+        }
+        var workers = new RuntimeStatus("fixture", "fixture", engine with { ProcessId = 1 },
+            engine with { Profile = "tablet", ProcessId = 2 }, new(true, true, 3, ""), "", root, DateTimeOffset.UnixEpoch);
+        Check(Tray<string>("Remaining", workers, (Func<int,bool>)(pid => pid != 2)) == "远程桌面、内置组网" &&
+            Tray<string>("Remaining", workers, (Func<int,bool>)(pid => pid == 2)) == "副屏" &&
+            Tray<string>("Remaining", workers, (Func<int,bool>)(_ => false)) == "", "full exit checks each engine and embedded network independently");
         int Pauses() => calls.Count(c => c.Command == "connections-pause");
         window.Loaded += (_, _) => window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
         {
@@ -109,13 +131,17 @@ internal static class Program
                     Check(help.IsVisible && N<StackPanel>("HelpContent").Children.OfType<TextBlock>().All(t => t.FontFamily.Source == window.FontFamily.Source) && app.Windows.Count == 1, $"theme {theme}: manual shares main window and font");
                     Check(N<ScrollViewer>("HelpScroller").ScrollableWidth < 1 && N<ScrollViewer>("HelpScroller").ViewportHeight > 0, $"theme {theme}: manual fits minimum window and scrolls vertically");
                     var helpText=string.Join("\n",N<StackPanel>("HelpContent").Children.OfType<TextBlock>().Select(t=>t.Text));
+                    Check(new[]{"Ctrl+Alt+F12","Alt+Tab","Win+Tab","Win+D","Ctrl+C / V / X","Ctrl+Z","Esc"}.All(helpText.Contains),
+                        $"theme {theme}: all seven keyboard shortcuts are available in the manual");
                     Check(helpText.Contains("重启后仍保持")&&helpText.Contains("当前主屏和副屏")&&helpText.Contains("暂停后可在同一入口恢复"), $"theme {theme}: manual states disconnect, persistent pause and recovery consequences");
+                    Check(helpText.Contains("退出界面") && helpText.Contains("完全退出") && helpText.Contains("启动后台服务")
+                        && helpText.Contains("手动方式"), $"theme {theme}: recovery for a stopped service and old pairing UI");
                     Save((FrameworkElement)window.Content, Path.Combine(root, $"manual-{theme}.png"));
                     var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
                     N<Button>("HelpCloseButton").RaiseEvent(escape); Pump();
                     Check(help.Visibility == Visibility.Collapsed && escape.Handled, $"theme {theme}: Escape closes manual");
                 }
-                Check(N<StackPanel>("HelpContent").Children.Count == 14, "reopening manual does not duplicate content");
+                Check(N<StackPanel>("HelpContent").Children.Count == 18, "reopening manual does not duplicate content");
                 File.WriteAllText(Path.Combine(root, "result.json"), JsonSerializer.Serialize(new { passed = true, count = checks.Count, checks, installedServiceCalls = 0, globalKeyboardOrMouseInput = false }, new JsonSerializerOptions { WriteIndented = true }));
                 Console.WriteLine($"PASS {checks.Count} connection UX checks.");
             }

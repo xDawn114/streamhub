@@ -33,9 +33,9 @@ public final class HubLoginSettings {
             note.setTextColor(muted);
             note.setTextSize(14);
             note.setText(
-                    "隐私屏、退出自动锁屏和 Windows 密码已移至电脑端“设置”统一配置。连接后自动遵循电脑策略，分辨率、画质和输入设置仍保留在本机。"
+                    "InPalm 隐私保护、退出自动锁屏和 Windows 密码已移至电脑端「设置」。分辨率、画质和输入设置仍保留在本机。"
                             + ("unknown".equals(policyMode) ? "\n连接时会核验电脑版本；旧版电脑仍保留原有兼容入口。" : "")
-                            + "\n平板以前保存的密码不会自动上传到电脑。");
+                            + "\n本机以前保存的密码不会自动上传到电脑。");
             content.addView(note, new LinearLayout.LayoutParams(-1, -2));
             if (secrets.saved()) {
                 Button clear = new Button(themed);
@@ -83,7 +83,7 @@ public final class HubLoginSettings {
         android.content.SharedPreferences controls =
                 activity.getSharedPreferences("streamhub_controls", Context.MODE_PRIVATE);
         Switch lock = new HubSwitch(themed);
-        lock.setText("退出远控后自动锁定电脑");
+        lock.setText("退出远程桌面后自动锁定电脑");
         lock.setTextColor(text);
         lock.setTextSize(16);
         lock.setMinHeight(dp(activity, 56));

@@ -121,7 +121,7 @@ final class HubToolbarNavigation {
         for (int i = 0; i < sections.length; i++) {
             if (i == index || i == previous || !tabInitialized) {
                 tabs[i].setSelected(i == index);
-                tabs[i].setTextColor(i == index ? HubStreamUi.ACCENT : HubStreamUi.MUTED);
+                tabs[i].setTextColor(i == index ? android.graphics.Color.WHITE : HubStreamUi.MUTED);
                 tabs[i].setBackground(tabBackground.get());
             }
         }

@@ -1,7 +1,9 @@
 package com.limelight.streamhub;
 
 import android.content.Context;
+import android.media.MediaFormat;
 import android.os.SystemClock;
+import com.limelight.nvstream.StreamConfiguration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Locale;
@@ -12,6 +14,39 @@ import org.json.JSONObject;
 public final class HubSessionDiagnostics {
     private static long lastSample;
     private HubSessionDiagnostics() { }
+
+    // StreamConfiguration encodes whole frame rates in Hz and fractional rates in milli-Hz.
+    private static int milliFps(int rate) { return rate < 1000 ? rate * 1000 : rate; }
+
+    public static void streamConfig(String mode, String route, StreamConfiguration config, boolean custom) {
+        if (!("remote".equals(mode) || "tablet".equals(mode)) || safeRoute(route).isEmpty()) return;
+        android.util.Log.i("HubConnection", "stream-config mode=" + mode + " route=" + route
+                + " width=" + config.getWidth() + " height=" + config.getHeight()
+                + " launchMilliFps=" + milliFps(config.getLaunchRefreshRate())
+                + " targetMilliFps=" + milliFps(config.getRefreshRate()) + " kbps=" + config.getBitrate()
+                + " scale=" + config.getResolutionScaleFactor() + " custom=" + custom
+                + " adaptiveBitrate=" + config.isAdaptiveBitrateEnabled());
+    }
+
+    public static void decoderSize(MediaFormat format) {
+        if (!format.containsKey(MediaFormat.KEY_WIDTH) || !format.containsKey(MediaFormat.KEY_HEIGHT)) return;
+        int width = format.getInteger(MediaFormat.KEY_WIDTH), height = format.getInteger(MediaFormat.KEY_HEIGHT);
+        int visibleWidth = width, visibleHeight = height;
+        if (format.containsKey("crop-left") || format.containsKey("crop-top") ||
+                format.containsKey("crop-right") || format.containsKey("crop-bottom")) {
+            if (!format.containsKey("crop-left") || !format.containsKey("crop-top") ||
+                    !format.containsKey("crop-right") || !format.containsKey("crop-bottom")) return;
+            int left = format.getInteger("crop-left"), top = format.getInteger("crop-top");
+            int right = format.getInteger("crop-right"), bottom = format.getInteger("crop-bottom");
+            if (left < 0 || top < 0 || right >= width || bottom >= height || right < left || bottom < top) return;
+            visibleWidth = right - left + 1;
+            visibleHeight = bottom - top + 1;
+        }
+        if (visibleWidth <= 0 || visibleHeight <= 0) return;
+        android.util.Log.i("HubConnection", "decoder-size width=" + width + " height=" + height
+                + " visibleWidth=" + visibleWidth + " visibleHeight=" + visibleHeight);
+    }
+
     public static synchronized void begin(Context context, String mode) {
         begin(context, mode, "");
     }
@@ -27,11 +62,16 @@ public final class HubSessionDiagnostics {
             new HubStore(context).put("sessionDiagnostics", value.toString()); lastSample = 0;
         } catch (Exception ignored) { }
     }
-    public static synchronized void route(Context context, String route) {
+    static synchronized void route(Context context, String route, long lanWaitMs) {
         try {
             HubStore store = new HubStore(context); JSONObject value = new JSONObject(store.get("sessionDiagnostics", "{}"));
             if (value.length() == 0) return;
-            value.put("route", safeRoute(route)); store.put("sessionDiagnostics", value.toString());
+            value.put("route", safeRoute(route));
+            if ("remote".equals(route) && lanWaitMs >= 0 && lanWaitMs <= 60000) {
+                value.put("lanWaitMs", lanWaitMs);
+                android.util.Log.i("HubConnection", "event=route-fallback route=remote lanWaitMs=" + lanWaitMs);
+            }
+            store.put("sessionDiagnostics", value.toString());
         } catch (Exception ignored) { }
     }
     public static synchronized void phase(Context context, String phase, long elapsed) {
@@ -88,6 +128,22 @@ public final class HubSessionDiagnostics {
             return true;
         } catch (Exception ignored) { return false; }
     }
+    // Only the successful prepare result has final timings. Poll snapshots may repeat.
+    static void hostReadyStages(Context context, JSONObject input) throws org.json.JSONException {
+        if (input == null) return;
+        JSONObject safe = new JSONObject();
+        for (String key : new String[]{"stop-engine", "virtual-screen", "virtual-output", "engine-start",
+                "serverinfo-200", "capture-ready"}) {
+            Object raw = input.opt(key);
+            if (!(raw instanceof Integer || raw instanceof Long)) continue;
+            long ms = ((Number) raw).longValue();
+            if (ms < 0 || ms > 600000) continue;
+            safe.put(key, ms);
+            android.util.Log.i("HubConnection", "host-timing stage=" + key + " elapsedMs=" + ms);
+        }
+        if (safe.length() > 0) hostStages(context, safe);
+    }
+
     /** Store the host's bounded preparation breakdown without copying addresses or tokens. */
     public static synchronized void hostStages(Context context, JSONObject input) {
         if (input == null) return;
@@ -126,14 +182,17 @@ public final class HubSessionDiagnostics {
             if (events.length() < 16 || events.has(key)) { events.put(key, elapsed); store.put("sessionDiagnostics", value.toString()); }
         } catch (Exception ignored) { }
     }
-    public static synchronized void performance(Context context, float requestedFps, float displayHz,
+    static synchronized void performance(Context context, String id, float requestedFps, float displayHz,
             float requestedDisplayHz, int panelModeId, int requestedPanelModeId, int hostPreparedFps, float receivedFps,
             float renderedFps, float decodeMs, int rttMs, int lost, int frames) {
         if (!Float.isFinite(requestedFps) || !Float.isFinite(displayHz) || !Float.isFinite(requestedDisplayHz)
                 || !Float.isFinite(receivedFps) || !Float.isFinite(renderedFps) || !Float.isFinite(decodeMs)) return;
-        long now = SystemClock.elapsedRealtime(); if (lastSample != 0 && now - lastSample < 5000) return; lastSample = now;
+        long now = SystemClock.elapsedRealtime();
+        if (lastSample != 0 && now - lastSample < 5000) return;
         try {
             HubStore store = new HubStore(context); JSONObject value = new JSONObject(store.get("sessionDiagnostics", "{}"));
+            // A queued decoder callback must not consume the replacement's first sampling window.
+            if (id.isEmpty() || !id.equals(value.optString("traceId")) || value.has("termination")) return;
             JSONArray old = value.optJSONArray("samples"), samples = new JSONArray();
             if (old != null) for (int i = Math.max(0, old.length() - 59); i < old.length(); i++) samples.put(old.get(i));
             JSONObject sample = new JSONObject().put("at", System.currentTimeMillis()).put("requestedFps", requestedFps)
@@ -142,6 +201,7 @@ public final class HubSessionDiagnostics {
                     .put("hostPreparedFps", hostPreparedFps).put("receivedFps", receivedFps)
                     .put("renderedFps", renderedFps).put("decodeMs", decodeMs).put("rttMs", rttMs).put("lostFrames", lost).put("totalFrames", frames);
             samples.put(sample); value.put("samples", samples); store.put("sessionDiagnostics", value.toString());
+            lastSample = now;
             android.util.Log.i("HubPerformance", sample.toString());
         } catch (Exception ignored) { }
     }
@@ -194,6 +254,9 @@ public final class HubSessionDiagnostics {
             addSummaryDuration(rows, "首帧总耗时", firstFrame);
             long addressProbe = phases == null ? -1 : phases.optLong("address-probe-complete", -1);
             addInterval(rows, "地址探测", 0, addressProbe, 0);
+            long lanWait = value.optLong("lanWaitMs", -1);
+            if ("remote".equals(value.optString("route")) && lanWait >= 0 && lanWait <= addressProbe)
+                addDuration(rows, "转异地前等待局域网", lanWait, 1);
             long prepareStarted = phases == null ? -1 : phases.optLong("prepare-job-created", -1);
             long hostReady = phases == null ? -1 : phases.optLong("host-ready", -1);
             addInterval(rows, "电脑准备", prepareStarted, hostReady, 0);
@@ -238,7 +301,14 @@ public final class HubSessionDiagnostics {
                 addEvent(rows, "首次解码输出", events.optLong("first-decoder-output", -1));
                 if (events.has("decoder-config-failed")) addEvent(rows, "解码器配置失败", events.optLong("decoder-config-failed", -1));
             }
-            addEvent(rows, "首帧出画", phases == null ? -1 : phases.optLong("first-frame", -1));
+            addEvent(rows, "首帧渲染", firstFrame);
+            if (firstFrame >= 0 && events != null && "tablet".equals(value.optString("mode"))) {
+                addEvent(rows, "副屏采样全暗", events.optLong("tablet-blank", -1));
+                addEvent(rows, "副屏首次检出非黑画面", events.optLong("tablet-content", -1));
+                addEvent(rows, events.has("tablet-blank") ? "未检出非黑画面，可拖入窗口确认" : "副屏画面采样超时",
+                        events.optLong("tablet-timeout", -1));
+                addEvent(rows, "副屏画面无法采样", events.optLong("tablet-unavailable", -1));
+            }
             JSONObject coverage = startupCoverage(value);
             if (coverage.optBoolean("available"))
                 addDuration(rows, "尚未归因的等待", coverage.getLong("unattributedMs"), 0);
@@ -313,7 +383,7 @@ public final class HubSessionDiagnostics {
             JSONObject phases = value.optJSONObject("phases");
             JSONArray samples = value.optJSONArray("samples");
             PerformanceSummary performance = PerformanceSummary.from(samples);
-            String mode = "tablet".equals(value.optString("mode")) ? "副屏" : "远程控制";
+            String mode = "tablet".equals(value.optString("mode")) ? "副屏" : "远程桌面";
             String route = routeLabel(value.optString("route"));
             StringBuilder out = new StringBuilder();
             if (!detailed) {
@@ -370,9 +440,7 @@ public final class HubSessionDiagnostics {
         else addDuration(rows, "启动引擎", stages.optLong("engine", -1), 1);
         if (stages.has("capture-ready")) addDuration(rows, "捕获就绪", stages.optLong("capture-ready", -1), 1);
         else addDuration(rows, "等待捕获", stages.optLong("capture", -1), 1);
-        // The service currently reports serverinfo-200 from the same readiness
-        // wait as capture-ready. Keep it as a checkpoint so the dialog cannot
-        // make the overlapping values look like additive durations.
+        // The first HTTP response falls inside the capture wait, not after it.
         addCheckpoint(rows, "电脑串流服务首次响应", stages.optLong("serverinfo-200", -1), 1);
         addDuration(rows, "协商通道", stages.optLong("negotiate", -1), 1);
     }
@@ -439,7 +507,7 @@ public final class HubSessionDiagnostics {
         rows.put(new JSONObject().put("label", label).put("value", value));
     }
 
-    private static String duration(long millis) {
+    static String duration(long millis) {
         if (millis < 0) return "暂无";
         if (millis < 1000) return millis + " ms";
         return String.format(Locale.ROOT, "%.1f 秒", millis / 1000d);

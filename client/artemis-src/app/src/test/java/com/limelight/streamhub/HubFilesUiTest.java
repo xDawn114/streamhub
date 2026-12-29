@@ -133,7 +133,7 @@ public class HubFilesUiTest {
     }
 
     @Test public void fileToolbarAndSelectionFitPhoneAndTabletInBothThemes() throws Exception {
-        for(int[] size:new int[][]{{320,640},{1280,800}})for(int theme:new int[]{HubTheme.LIGHT,HubTheme.DARK})for(float scale:new float[]{1f,1.5f}){
+        for(int[] size:new int[][]{{320,640},{800,1200},{1280,800}})for(int theme:new int[]{HubTheme.LIGHT,HubTheme.DARK})for(float scale:new float[]{1f,1.5f}){
             RuntimeEnvironment.setQualifiers("w"+size[0]+"dp-h"+size[1]+"dp-"+(size[0]>size[1]?"land":"port")+"-mdpi");
             RuntimeEnvironment.setFontScale(scale);
             HubTheme.setMode(RuntimeEnvironment.getApplication(),theme);
@@ -144,11 +144,19 @@ public class HubFilesUiTest {
                 View root=((ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);
                 for(int i=0;i<3;i++){root.measure(View.MeasureSpec.makeMeasureSpec(size[0],View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(size[1],View.MeasureSpec.EXACTLY));root.layout(0,0,size[0],size[1]);}
                 View send=(View)field(activity,"sendButton"),sort=(View)field(activity,"sortButton"),destination=(View)field(activity,"destinationButton"),refresh=(View)field(activity,"refreshButton");
+                for (View action : new View[]{send, sort, destination, refresh}) {
+                    assertEquals(0f, action.getElevation(), 0f);
+                    assertEquals(0f, action.getTranslationZ(), 0f);
+                    assertNull(action.getStateListAnimator());
+                }
                 android.graphics.Rect a=new android.graphics.Rect(),b=new android.graphics.Rect(),c=new android.graphics.Rect();
                 assertTrue(send.getGlobalVisibleRect(a));assertTrue(a.right<=size[0]);
                 android.graphics.Rect refreshBounds=new android.graphics.Rect();assertTrue(refresh.getGlobalVisibleRect(refreshBounds));
                 if ((Boolean)field(activity,"compactToolbar")) {
                     View more=(View)field(activity,"moreButton");assertTrue(more.getGlobalVisibleRect(b));
+                    assertEquals(0f, more.getElevation(), 0f);
+                    assertEquals(0f, more.getTranslationZ(), 0f);
+                    assertNull(more.getStateListAnimator());
                     assertEquals(View.GONE,sort.getVisibility());assertEquals(View.GONE,destination.getVisibility());
                     assertTrue(refreshBounds.right<=b.left);assertTrue(b.right<=a.left);assertEquals(a.top,b.top);
                 } else {

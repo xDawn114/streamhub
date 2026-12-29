@@ -1,0 +1,1353 @@
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -15,7 +15,9 @@
+ #include <array>
+ #include <atomic>
+ #include <bitset>
++#include <condition_variable>
+ #include <list>
++#include <mutex>
+ #include <thread>
+ #include <utility>
+ 
+@@ -42,7 +44,6 @@
+ #include "rtsp.h"
+ #include "nvenc/nvenc_encoder.h"
+ #include "platform/common.h"
+-#include "sync.h"
+ #include "video.h"
+ 
+ #ifdef _WIN32
+@@ -268,8 +269,15 @@
+     sws_input_frame->data[3] = nullptr;
+     sws_input_frame->linesize[3] = 0;
+ 
+-    // Perform color conversion and scaling to the final size
++    // Without a buffer reference, swscale copies the entire capture before conversion.
++    if (auto *ram = dynamic_cast<avcodec_img_t *>(&img)) {
++      sws_input_frame->buf[0] = av_buffer_ref(ram->buffer.get());
++      if (!sws_input_frame->buf[0]) {
++        return -1;
++      }
++    }
+     auto status = sws_scale_frame(sws.get(), requires_padding ? sws_output_frame.get() : sw_frame.get(), sws_input_frame.get());
++    av_buffer_unref(&sws_input_frame->buf[0]);
+     if (status < 0) {
+       char string[AV_ERROR_MAX_STRING_SIZE];
+       BOOST_LOG(error) << "Couldn't scale frame: "sv << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status);
+@@ -668,6 +676,49 @@
+     config_t config;  ///< Stream or encoder configuration captured for the worker.
+   };
+ 
++  // Acquire and withdraw under the same lock: once teardown starts a late
++  // encoder must not take another reference to the retiring display.
++  class capture_display_t {
++  public:
++    std::atomic<uint64_t> captured {0};
++
++    void publish(const std::shared_ptr<platf::display_t> &disp) {
++      {
++        std::lock_guard lock {mutex};
++        display = disp;
++        retiring = false;
++      }
++      ready.notify_all();
++    }
++
++    void withdraw() {
++      std::lock_guard lock {mutex};
++      display.reset();
++      retiring = true;
++    }
++
++    std::shared_ptr<platf::display_t> acquire() {
++      std::unique_lock lock {mutex};
++      std::shared_ptr<platf::display_t> result;
++      // Each session must also observe its own shutdown while DXGI is blocked.
++      ready.wait_for(lock, 20ms, [&] {
++        result = display.lock();
++        return bool(result);
++      });
++      return result;
++    }
++
++    bool reinitializing() const {
++      return retiring.load();
++    }
++
++  private:
++    std::mutex mutex;
++    std::condition_variable ready;
++    std::weak_ptr<platf::display_t> display;
++    std::atomic_bool retiring {false};
++  };
++
+   /**
+    * @brief Asynchronous capture thread state.
+    */
+@@ -675,9 +726,8 @@
+     std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue;  ///< Capture ctx queue.
+     std::jthread capture_thread;  ///< Capture thread.
+ 
+-    safe::signal_t reinit_event;  ///< Reinit event.
+     const encoder_t *encoder_p;  ///< Encoder p.
+-    sync_util::sync_t<std::weak_ptr<platf::display_t>> display_wp;  ///< Display wp.
++    capture_display_t handoff;
+   };
+ 
+   /**
+@@ -1496,6 +1546,11 @@
+     // We try this twice, in case we still get an error on reinitialization
+     for (int x = 0; x < 2; ++x) {
+       disp.reset();
++      // A Windows display name may be reassigned while the encoder is probing.
++      if (!config::video.output_name.empty() &&
++          (display_name.empty() || display_device::map_output_name(config::video.output_name) != display_name)) {
++        return;
++      }
+       disp = platf::display(type, display_name, config);
+       if (disp) {
+         break;
+@@ -1512,10 +1567,9 @@
+    * @param dev_type The encoder device type used for display lookup.
+    * @param display_names The list of display names to repopulate.
+    * @param current_display_index The current display index or -1 if not yet known.
+-   */
+-  void refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index) {
+-    // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
+-    const auto output_name {display_device::map_output_name(config::video.output_name)};
++   * @return False while an explicitly configured output is unavailable; otherwise true.
++   */
++  bool refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index) {
+     std::string current_display_name;
+ 
+     // If we have a current display index, let's start with that
+@@ -1526,12 +1580,28 @@
+     // Refresh the display names
+     auto old_display_names = std::move(display_names);
+     display_names = platf::display_names(dev_type);
++    // Enumeration probes the drivers and may span a topology change.
++    const auto output_name {display_device::map_output_name(config::video.output_name)};
++
++    // An explicit output must never fall back to another desktop after removal.
++    if (!config::video.output_name.empty()) {
++      const auto selected = std::find(display_names.begin(), display_names.end(), output_name);
++      if (output_name.empty() || selected == display_names.end()) {
++        if (current_display_index >= 0 || old_display_names != display_names) {
++          BOOST_LOG(warning) << "Configured display is unavailable; waiting for its return"sv;
++        }
++        current_display_index = -1;
++        return false;
++      }
++      current_display_index = static_cast<int>(std::distance(display_names.begin(), selected));
++      return true;
++    }
+ 
+     // If we now have no displays, let's put the old display array back and fail
+     if (display_names.empty() && !old_display_names.empty()) {
+       BOOST_LOG(error) << "No displays were found after reenumeration!"sv;
+       display_names = std::move(old_display_names);
+-      return;
++      return true;
+     } else if (display_names.empty()) {
+       display_names.emplace_back(output_name);
+     }
+@@ -1544,7 +1614,7 @@
+       for (int x = 0; x < display_names.size(); ++x) {
+         if (display_names[x] == current_display_name) {
+           current_display_index = x;
+-          return;
++          return true;
+         }
+       }
+ 
+@@ -1554,29 +1624,29 @@
+       for (int x = 0; x < display_names.size(); ++x) {
+         if (display_names[x] == output_name) {
+           current_display_index = x;
+-          return;
+-        }
+-      }
+-    }
++          return true;
++        }
++      }
++    }
++    return true;
+   }
+ 
+   /**
+    * @brief Run the shared display capture thread for asynchronous encoding.
+    *
+    * @param capture_ctx_queue Capture context queue.
+-   * @param display_wp Weak pointer holder for the active display.
+-   * @param reinit_event Signal raised while the display is being reinitialized.
++   * @param handoff Shared capture target for the encoder workers.
+    * @param encoder Selected encoder.
+    */
+   void captureThread(
+     std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue,
+-    sync_util::sync_t<std::weak_ptr<platf::display_t>> &display_wp,
+-    safe::signal_t &reinit_event,
++    capture_display_t &handoff,
+     const encoder_t &encoder
+   ) {
+     std::vector<capture_ctx_t> capture_ctxs;
+ 
+     auto fg = util::fail_guard([&]() {
++      handoff.withdraw();
+       capture_ctx_queue->stop();
+ 
+       // Stop all sessions listening to this thread
+@@ -1601,12 +1671,14 @@
+     // get the most up-to-date list available monitors
+     std::vector<std::string> display_names;
+     int display_p = -1;
+-    refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
++    if (!refresh_displays(encoder.platform_formats->dev_type, display_names, display_p)) {
++      return;
++    }
+     auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
+     if (!disp) {
+       return;
+     }
+-    display_wp = disp;
++    handoff.publish(disp);
+ 
+     constexpr auto capture_buffer_size = 12;
+     std::list<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
+@@ -1713,6 +1785,9 @@
+       bool artificial_reinit = false;
+ 
+       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
++        if (frame_captured) {
++          handoff.captured.fetch_add(1, std::memory_order_relaxed);
++        }
+         KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
+           if (!capture_ctx->images->running()) {
+             capture_ctx = capture_ctxs.erase(capture_ctx);
+@@ -1754,17 +1829,15 @@
+       switch (status) {
+         case platf::capture_e::reinit:
+           {
+-            reinit_event.raise(true);
++            handoff.withdraw();
+ 
+             // Some classes of images contain references to the display --> display won't delete unless img is deleted
+             for (auto &img : imgs) {
+               img.reset();
+             }
+ 
+-            // display_wp is modified in this thread only
+-            // Wait for the other shared_ptr's of display to be destroyed.
+-            // New displays will only be created in this thread.
+-            while (display_wp->use_count() != 1) {
++            // Only existing encoders and their images can still hold the display.
++            while (disp.use_count() != 1) {
+               // Free images that weren't consumed by the encoders. These can reference the display and prevent
+               // the ref count from reaching 1. We do this here rather than on the encoder thread to avoid race
+               // conditions where the encoding loop might free a good frame after reinitializing if we capture
+@@ -1784,17 +1857,30 @@
+               std::this_thread::sleep_for(20ms);
+             }
+ 
+-            while (capture_ctx_queue->running()) {
++            for (int attempt = 0; capture_ctx_queue->running(); ++attempt) {
+               // Release the display before reenumerating displays, since some capture backends
+               // only support a single display session per device/application.
+               disp.reset();
++              if (capture_ctxs.empty()) {
++                break;
++              }
++              if (!config::video.output_name.empty() && attempt >= 10) {
++                BOOST_LOG(error) << "Configured display did not recover; ending capture"sv;
++                break;
++              }
+ 
+               // Refresh display names since a display removal might have caused the reinitialization
+-              refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
++              if (!refresh_displays(encoder.platform_formats->dev_type, display_names, display_p)) {
++                std::this_thread::sleep_for(200ms);
++                continue;
++              }
+ 
+               // Process any pending display switch with the new list of displays
+               if (switch_display_event->peek()) {
+-                display_p = std::clamp(*switch_display_event->pop(), 0, static_cast<int>(display_names.size()) - 1);
++                const auto requested_display = *switch_display_event->pop();
++                if (config::video.output_name.empty()) {
++                  display_p = std::clamp(requested_display, 0, static_cast<int>(display_names.size()) - 1);
++                }
+               }
+ 
+               // reset_display() will sleep between retries
+@@ -1807,9 +1893,8 @@
+               return;
+             }
+ 
+-            display_wp = disp;
+-
+-            reinit_event.reset();
++            handoff.publish(disp);
++
+             continue;
+           }
+         case platf::capture_e::error:
+@@ -2397,6 +2482,60 @@
+     return nullptr;
+   }
+ 
++  input::touch_port_t make_port(platf::display_t *display, const config_t &config);
++  std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &disp, const encoder_t &encoder, const config_t &config);
++
++  // One summary per encoder window. Captures count deliveries before the single-slot mailbox.
++  struct frame_window_t {
++    using clock = std::chrono::steady_clock;
++    using instant = clock::time_point;
++
++    struct elapsed_t {
++      int64_t total = 0;
++      int64_t longest = 0;
++
++      void add(instant begin, instant end) {
++        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count();
++        total += us;
++        longest = std::max<int64_t>(longest, us);
++      }
++    };
++
++    instant start;
++    uint64_t initial_captures;
++    int last_frame = 0;
++    int fresh = 0, repeated = 0, idr_reuse = 0;
++    elapsed_t wait, convert, encode;
++
++    void record(int frame, instant begin, const std::optional<instant> &picked, instant converted, instant submitted, instant done, bool idr) {
++      last_frame = frame;
++      wait.add(begin, picked.value_or(converted));
++      if (picked) {
++        ++fresh;
++        convert.add(*picked, converted);
++      } else if (idr) {
++        ++idr_reuse;
++      } else {
++        ++repeated;
++      }
++      encode.add(submitted, done);
++    }
++
++    void report(instant now, uint64_t captures) {
++      if (!fresh && !repeated && !idr_reuse) {
++        return;
++      }
++      BOOST_LOG(info) << "[StreamHub] frame-window last=" << last_frame
++                      << " span_us=" << std::chrono::duration_cast<std::chrono::microseconds>(now - start).count()
++                      << " capture_start=" << initial_captures << " captured=" << captures - initial_captures
++                      << " fresh=" << fresh << " repeated=" << repeated << " idr_reuse=" << idr_reuse
++                      << " wait_us=" << wait.total << " wait_max_us=" << wait.longest
++                      << " convert_us=" << convert.total << " convert_max_us=" << convert.longest
++                      << " encode_us=" << encode.total << " encode_max_us=" << encode.longest;
++      *this = frame_window_t {now, captures};
++    }
++  };
++
+   /**
+    * @brief Run one encode loop for a display capture stream.
+    *
+@@ -2405,27 +2544,34 @@
+    * @param images Captured image event source.
+    * @param config Video configuration.
+    * @param disp Display being encoded.
+-   * @param encode_device Platform encode device.
+-   * @param reinit_event Signal raised while the encoder/display is reinitializing.
++   * @param handoff Retirement state of the display being encoded.
+    * @param encoder Selected encoder.
+    * @param channel_data Opaque channel data passed to packets.
+-   */
+-  void encode_run(
++   * @return Error on encoding failure, ok on shutdown or display handoff.
++   */
++  encode_e encode_run(
+     int &frame_nr,  // Store progress of the frame number
+     safe::mail_t mail,
+     img_event_t images,
+     config_t config,
+     std::shared_ptr<platf::display_t> disp,
+-    std::unique_ptr<platf::encode_device_t> encode_device,
+-    safe::signal_t &reinit_event,
++    const capture_display_t &handoff,
+     const encoder_t &encoder,
+     void *channel_data
+   ) {
++    stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encode_device_begin);
++    auto encode_device = make_encode_device(*disp, encoder, config);
++    if (!encode_device) {
++      return encode_e::error;
++    }
++
++    stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encode_device_ready);
++
++    const bool hdr = colorspace_is_hdr(encode_device->colorspace);
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encoder_begin);
+     auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
+     if (!session) {
+-      streamhub_encode_failed = true;
+-      return;
++      return encode_e::error;
+     }
+ 
+     stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encoder_ready);
+@@ -2457,18 +2603,18 @@
+     auto idr_events = mail->event<bool>(mail::idr);
+     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+ 
+-    {
+-      // Load a dummy image into the AVFrame to ensure we have something to encode
+-      // even if we timeout waiting on the first frame. This is a relatively large
+-      // allocation which can be freed immediately after convert(), so we do this
+-      // in a separate scope.
+-      auto dummy_img = disp->alloc_img();
+-      if (!dummy_img || disp->dummy_img(dummy_img.get()) || session->convert(*dummy_img)) {
+-        return;
+-      }
+-    }
+-
+-    while (true) {
++    auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
++    auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
++
++    using frame_clock = frame_window_t::clock;
++    frame_window_t window {frame_clock::now(), handoff.captured.load(std::memory_order_relaxed)};
++    auto flush_window = util::fail_guard([&] {
++      window.report(frame_clock::now(), handoff.captured.load(std::memory_order_relaxed));
++    });
++
++    // Each new encoder needs its own captured image before it can repeat frames.
++    bool first_frame = true;
++    while (!shutdown_event->peek() && images->running() && !handoff.reinitializing()) {
+       bool requested_idr_frame = false;
+ 
+       while (invalidate_ref_frames_events->peek()) {
+@@ -2489,46 +2635,63 @@
+ 
+       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+ 
+-      // Encode at a minimum FPS to avoid image quality issues with static content
+-      if (!requested_idr_frame || images->peek()) {
++      const auto waiting = frame_clock::now();
++      std::optional<frame_clock::time_point> picked;
++      // An IDR request may reuse a converted desktop, never an uninitialized frame.
++      if (first_frame || !requested_idr_frame || images->peek()) {
+         if (auto img = images->pop(max_frametime)) {
++          picked = std::chrono::steady_clock::now();
+           frame_timestamp = img->frame_timestamp;
+-          if (frame_timestamp) stream::first_frame_mark(channel_data, streamhub::first_frame_phase::first_capture_available, frame_nr);
++          if (first_frame) stream::first_frame_mark(channel_data, streamhub::first_frame_phase::first_capture_available, frame_nr);
+           if (session->convert(*img)) {
+             BOOST_LOG(error) << "Could not convert image"sv;
+-            return;
++            return encode_e::error;
+           }
+-        } else if (!images->running()) {
+-          break;
+-        }
+-      }
+-
+-      // Break out of the encoding loop if any of the following are true:
+-      // a) The stream is ending
+-      // b) Sunshine is quitting
+-      // c) The capture side is waiting to reinit and we've encoded at least one frame
+-      //
+-      // If we have to reinit before we have received any captured frames, we will encode
+-      // the blank dummy frame just to let Moonlight know that we're alive.
+-      //
+-      // Ensure that this check occurs as close as possible to the encode call to prevent packets
+-      // in flight after encoder teardown.
+-      if (shutdown_event->peek() || !images->running() || (reinit_event.peek() && frame_nr > 1)) {
++        } else if (first_frame) {
++          continue;
++        }
++      }
++
++      const auto converted = frame_clock::now();
++      if (shutdown_event->peek() || !images->running() || handoff.reinitializing()) {
+         break;
+       }
++      if (first_frame) {
++        // absolute mouse coordinates require that the dimensions of the screen are known
++        touch_port_event->raise(make_port(disp.get(), config));
++
++        // Update client with our current HDR display state
++        hdr_info_t hdr_info = std::make_unique<hdr_info_raw_t>(false);
++        if (hdr) {
++          if (disp->get_hdr_metadata(hdr_info->metadata)) {
++            hdr_info->enabled = true;
++          } else {
++            BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
++          }
++        }
++        hdr_event->raise(std::move(hdr_info));
++        first_frame = false;
++      }
+ 
+       stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encode_submit, frame_nr);
++      const auto submitted = frame_clock::now();
+       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
+         BOOST_LOG(error) << "Could not encode video packet"sv;
+-        return;
+-      }
+-
++        return encode_e::error;
++      }
++
++      const auto done = frame_clock::now();
++      window.record(frame_nr - 1, waiting, picked, converted, submitted, done, requested_idr_frame);
++      if (done - window.start >= 2s) {
++        window.report(done, handoff.captured.load(std::memory_order_relaxed));
++      }
+       session->request_normal_frame();
+ 
+       // While streaming check to see if the mouse is present and enable Mouse Keys to force the cursor to appear
+       // This is useful for KVM switch scenarios where mouse may disappear during streaming
+       platf::enable_mouse_keys();
+     }
++    return encode_e::ok;
+   }
+ 
+   /**
+@@ -2731,13 +2894,29 @@
+       synced_session_ctxs.emplace_back(std::make_unique<sync_session_ctx_t>(std::move(*ctx)));
+     }
+ 
+-    while (encode_session_ctx_queue.running()) {
++    for (int attempt = 0; encode_session_ctx_queue.running(); ++attempt) {
++      // A disconnected session is waiting for our join signal, not for the monitor.
++      if (std::all_of(synced_session_ctxs.begin(), synced_session_ctxs.end(), [](const auto &ctx) {
++            return ctx->shutdown_event->peek();
++          })) {
++        break;
++      }
++      if (!config::video.output_name.empty() && attempt >= 10) {
++        BOOST_LOG(error) << "Configured display did not recover; ending capture"sv;
++        break;
++      }
+       // Refresh display names since a display removal might have caused the reinitialization
+-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
++      if (!refresh_displays(encoder.platform_formats->dev_type, display_names, display_p)) {
++        std::this_thread::sleep_for(200ms);
++        continue;
++      }
+ 
+       // Process any pending display switch with the new list of displays
+       if (switch_display_event->peek()) {
+-        display_p = std::clamp(*switch_display_event->pop(), 0, static_cast<int>(display_names.size()) - 1);
++        const auto requested_display = *switch_display_event->pop();
++        if (config::video.output_name.empty()) {
++          display_p = std::clamp(requested_display, 0, static_cast<int>(display_names.size()) - 1);
++        }
+       }
+ 
+       // reset_display() will sleep between retries
+@@ -2929,65 +3108,32 @@
+ 
+     int frame_nr = 1;
+ 
+-    auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
+-    auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
+-
+     // Encoding takes place on this thread
+     platf::adjust_thread_priority(platf::thread_priority_e::high);
+ 
+     while (!shutdown_event->peek() && images->running()) {
+-      // Wait for the main capture event when the display is being reinitialized
+-      if (ref->reinit_event.peek()) {
+-        std::this_thread::sleep_for(20ms);
++      auto display = ref->handoff.acquire();
++      if (!display || shutdown_event->peek() || !images->running()) {
+         continue;
+       }
+-      // Wait for the display to be ready
+-      std::shared_ptr<platf::display_t> display;
+-      {
+-        auto lg = ref->display_wp.lock();
+-        if (ref->display_wp->expired()) {
+-          continue;
+-        }
+-
+-        display = ref->display_wp->lock();
+-      }
+-
+-      auto &encoder = *chosen_encoder;
+-
+-      stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encode_device_begin);
+-      auto encode_device = make_encode_device(*display, encoder, config);
+-      if (!encode_device) {
+-        streamhub_encode_failed = true;
+-        return;
+-      }
+-
+-      stream::first_frame_mark(channel_data, streamhub::first_frame_phase::encode_device_ready);
+-
+-      // absolute mouse coordinates require that the dimensions of the screen are known
+-      touch_port_event->raise(make_port(display.get(), config));
+-
+-      // Update client with our current HDR display state
+-      hdr_info_t hdr_info = std::make_unique<hdr_info_raw_t>(false);
+-      if (colorspace_is_hdr(encode_device->colorspace)) {
+-        if (display->get_hdr_metadata(hdr_info->metadata)) {
+-          hdr_info->enabled = true;
+-        } else {
+-          BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
+-        }
+-      }
+-      hdr_event->raise(std::move(hdr_info));
+-
+-      encode_run(
++
++      const auto result = encode_run(
+         frame_nr,
+         mail,
+         images,
+         config,
+         display,
+-        std::move(encode_device),
+-        ref->reinit_event,
++        ref->handoff,
+         *ref->encoder_p,
+         channel_data
+       );
++      // Only a withdrawn display can supply a different device on the next iteration.
++      if (!ref->handoff.reinitializing()) {
++        if (result == encode_e::error) {
++          streamhub_encode_failed = true;
++        }
++        return;
++      }
+     }
+   }
+ 
+@@ -3099,13 +3245,27 @@
+     return flag;
+   }
+ 
+-  /**
+-   * @brief Validate encoder before it is used.
+-   */
+-  bool validate_encoder(encoder_t &encoder, bool expect_failure) {
+-    const auto output_name {display_device::map_output_name(config::video.output_name)};
++  // A probe has one pinned target. Only the capture device is shared; each
++  // encoder still creates its own device, session and validation samples.
++  struct encoder_probe_t {
++    std::string output_name;
+     std::shared_ptr<platf::display_t> disp;
+     int probe_dynamic_range = -1;
++    bool validate(encoder_t &encoder, bool expect_failure);
++  };
++
++  bool validate_encoder(encoder_t &encoder, bool expect_failure) {
++    encoder_probe_t probe {display_device::map_output_name(config::video.output_name)};
++    return probe.validate(encoder, expect_failure);
++  }
++
++  bool encoder_probe_t::validate(encoder_t &encoder, bool expect_failure) {
++#ifdef _WIN32
++    if (disp && (probe_dynamic_range != 0 || config::video.output_name.empty() ||
++                 !platf::streamhub_reuse_probe_display(disp, encoder.platform_formats->dev_type, output_name))) {
++      disp.reset();
++    }
++#endif
+     auto probe_display = [&](const config_t &config) {
+ #ifdef _WIN32
+       // DXGI capture initialization depends on SDR/HDR and frame rate, not the
+@@ -3326,7 +3486,7 @@
+ 
+ #include "src/video_persisted_probe.inc"
+ 
+-  int probe_encoders() {
++  static int probe_encoders_impl() {
+     streamhub::timer duration("probe-encoders");
+     if (rtsp_stream::session_count() != 0) {
+       BOOST_LOG(warning) << "[StreamHub] encoder-probe=blocked-active-session";
+@@ -3337,12 +3497,19 @@
+       return -1;
+     }
+ 
++    // An unmapped explicit target is not automatic selection. Reject it before
++    // creating a DXGI factory or fingerprinting the remaining desktop.
++    const auto output_name = display_device::map_output_name(config::video.output_name);
++    if (!config::video.output_name.empty() && output_name.empty()) {
++      BOOST_LOG(error) << "Configured display is inactive; skipping encoder probe"sv;
++      return -1;
++    }
++
+     auto encoder_list = encoders;
+ 
+     // Snapshot DXGI at startup too: the old short circuit delayed the first
+     // factory until launch and forced duplicate validation on an unchanged GPU.
+     const auto platform_changed = streamhub::measured("encoder-enumeration-check", [] { return platf::needs_encoder_reenumeration(); });
+-    const auto output_name = display_device::map_output_name(config::video.output_name);
+     std::string environment;
+ #ifdef _WIN32
+     environment = platf::streamhub_encoder_environment(output_name);
+@@ -3444,6 +3611,7 @@
+       }
+     };
+ 
++    encoder_probe_t probe {output_name};
+     if (!config::video.encoder.empty()) {
+       // If there is a specific encoder specified, use it if it passes validation
+       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
+@@ -3451,7 +3619,7 @@
+ 
+         if (encoder->name == config::video.encoder) {
+           // Remove the encoder from the list entirely if it fails validation
+-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++          if (!probe.validate(*encoder, previous_encoder && previous_encoder != encoder)) {
+             pos = encoder_list.erase(pos);
+             break;
+           }
+@@ -3480,7 +3648,7 @@
+         auto encoder = *pos;
+ 
+         // Remove the encoder from the list entirely if it fails validation
+-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++        if (!probe.validate(*encoder, previous_encoder && previous_encoder != encoder)) {
+           pos = encoder_list.erase(pos);
+           continue;
+         }
+@@ -3527,7 +3695,7 @@
+         // If we've used a previous encoder and it's not this one, we expect this encoder to
+         // fail to validate. It will use a slightly different order of checks to more quickly
+         // eliminate failing encoders.
+-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++        if (!probe.validate(*encoder, previous_encoder && previous_encoder != encoder)) {
+           pos = encoder_list.erase(pos);
+           continue;
+         }
+@@ -3637,6 +3805,20 @@
+     return 0;
+   }
+ 
++  // The HTTP endpoint also runs after failed startup. Publish the last completed
++  // probe, not the transient encoder pointer or persistent cache state.
++  static std::atomic_bool streamhub_probe_failed {false};
++
++  int probe_encoders() {
++    const int result = probe_encoders_impl();
++    streamhub_probe_failed = result != 0;
++    return result;
++  }
++
++  const char *encoder_probe_state() {
++    return streamhub_probe_failed ? "failed" : "ready";
++  }
++
+   // Linux only declaration
+   /**
+    * @brief Callback signature for VA-API AVCodec hardware input initialization.
+@@ -3784,15 +3966,13 @@
+    */
+   int start_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
+     capture_thread_ctx.encoder_p = chosen_encoder;
+-    capture_thread_ctx.reinit_event.reset();
+ 
+     capture_thread_ctx.capture_ctx_queue = std::make_shared<safe::queue_t<capture_ctx_t>>(30);
+ 
+     capture_thread_ctx.capture_thread = std::jthread {
+       captureThread,
+       capture_thread_ctx.capture_ctx_queue,
+-      std::ref(capture_thread_ctx.display_wp),
+-      std::ref(capture_thread_ctx.reinit_event),
++      std::ref(capture_thread_ctx.handoff),
+       std::ref(*capture_thread_ctx.encoder_p)
+     };
+ 
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -251,12 +251,22 @@
+ 
+     sleep_overshoot_logger.reset();
+ 
++    auto capture_failure = [&](const char *stage, capture_e result) {
++      if (result == capture_e::error || result == capture_e::reinit) {
++        const auto reason = device->GetDeviceRemovedReason();
++        BOOST_LOG(warning) << "[StreamHub] capture-stage="sv << stage
++                           << " reinit="sv << (result == capture_e::reinit)
++                           << " device-removed-reason=0x"sv << util::hex(reason).to_string_view();
++      }
++      return result;
++    };
++
+     while (true) {
+       // This will return false if the HDR state changes or for any number of other
+       // display or GPU changes. We should reinit to examine the updated state of
+       // the display subsystem. It is recommended to call this once per frame.
+       if (!factory->IsCurrent()) {
+-        return platf::capture_e::reinit;
++        return capture_failure("factory-stale", capture_e::reinit);
+       }
+ 
+       platf::capture_e status = capture_e::ok;
+@@ -331,14 +341,16 @@
+         case platf::capture_e::reinit:
+         case platf::capture_e::error:
+         case platf::capture_e::interrupted:
+-          return status;
++          return capture_failure("snapshot", status);
+         case platf::capture_e::timeout:
+           if (!push_captured_image_cb(std::move(img_out), false)) {
+             return capture_e::ok;
+           }
+           break;
+         case platf::capture_e::ok:
+-          if (!push_captured_image_cb(std::move(img_out), true)) {
++          // DXGI can report a cursor update before the first desktop texture.
++          // Both DD backends still supply a blank backing image in that case.
++          if (!push_captured_image_cb(std::move(img_out), capture_format != DXGI_FORMAT_UNKNOWN)) {
+             return capture_e::ok;
+           }
+           break;
+@@ -349,7 +361,7 @@
+ 
+       status = release_snapshot();
+       if (status != platf::capture_e::ok) {
+-        return status;
++        return capture_failure("release", status);
+       }
+     }
+ 
+@@ -513,7 +525,9 @@
+             continue;
+           }
+ 
+-          if (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false)) {
++          // The explicit output is verified by the actual backend. A throwaway
++          // legacy duplication here also incorrectly gates DuplicateOutput1 and WGC.
++          if (desc.AttachedToDesktop && (!config::video.output_name.empty() || test_dxgi_duplication(adapter_tmp, output_tmp, false))) {
+             output = std::move(output_tmp);
+ 
+             offset_x = desc.DesktopCoordinates.left;
+@@ -558,6 +572,12 @@
+ 
+     if (!output) {
+       BOOST_LOG(error) << "Failed to locate an output device"sv;
++      return -1;
++    }
++    // DXGI enumeration may have crossed a display detach or renumbering.
++    if (!config::video.output_name.empty() &&
++        (display_name.empty() || display_device::map_output_name(config::video.output_name) != display_name)) {
++      BOOST_LOG(warning) << "Configured display changed during initialization"sv;
+       return -1;
+     }
+ 
+@@ -1011,23 +1031,66 @@
+ }  // namespace platf::dxgi
+ 
+ namespace platf {
++  dxgi::display_ddup_ram_t::display_ddup_ram_t(display_ddup_vram_t &&probe): display_ram_t(std::move(probe)) {
++    dup.dup = std::move(probe.dup.dup);
++  }
++
++  bool streamhub_reuse_probe_display(std::shared_ptr<display_t> &display, mem_type_e type, const std::string &output_name) {
++    auto *disp = dynamic_cast<dxgi::display_ddup_vram_t *>(display.get());
++    if (!disp || output_name.empty() || !disp->factory->IsCurrent() || disp->device->GetDeviceRemovedReason() != S_OK ||
++        !disp->dup.dup || disp->dup.has_frame || disp->capture_format != DXGI_FORMAT_UNKNOWN) {
++      return false;
++    }
++    DXGI_OUTPUT_DESC desc {};
++    if (FAILED(disp->output->GetDesc(&desc)) || !desc.AttachedToDesktop ||
++        utf_utils::to_utf8(desc.DeviceName) != output_name || desc.Rotation != disp->display_rotation ||
++        desc.DesktopCoordinates.right - desc.DesktopCoordinates.left != disp->width ||
++        desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top != disp->height ||
++        display_device::map_output_name(config::video.output_name) != output_name) {
++      return false;
++    }
++    if (type == mem_type_e::dxgi) return true;
++    if (type != mem_type_e::system || display.use_count() != 1) return false;
++
++    // Keep the live duplication across hardware failures, but create RAM images
++    // and a fresh software encoder for the usual IDR validation.
++    DXGI_OUTDUPL_DESC session {};
++    disp->dup.dup->GetDesc(&session);
++    const auto format = session.ModeDesc.Format;
++    if ((format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_B8G8R8X8_UNORM) ||
++        session.ModeDesc.Width != disp->width_before_rotation || session.ModeDesc.Height != disp->height_before_rotation ||
++        session.Rotation != desc.Rotation) return false;
++    dxgi::output6_t output6;
++    DXGI_OUTPUT_DESC1 color {};
++    if (FAILED(disp->output->QueryInterface(IID_IDXGIOutput6, (void **) &output6)) ||
++        FAILED(output6->GetDesc1(&color)) || color.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) return false;
++    display = std::make_shared<dxgi::display_ddup_ram_t>(std::move(*disp));
++    return true;
++  }
++
+   /**
+    * Pick a display adapter and capture method.
+    * @param hwdevice_type enables possible use of hardware encoder
+    */
+   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
++    auto initialized = [&](dxgi::display_base_t &disp) {
++      // Duplicating an output can race hotplug after the initial name check.
++      return config::video.output_name.empty() ||
++             (disp.factory->IsCurrent() && !display_name.empty() &&
++              display_device::map_output_name(config::video.output_name) == display_name);
++    };
+     if (config::video.capture == "ddx" || config::video.capture.empty()) {
+       if (hwdevice_type == mem_type_e::dxgi) {
+         auto disp = std::make_shared<dxgi::display_ddup_vram_t>();
+ 
+         if (!disp->init(config, display_name)) {
+-          return disp;
++          return initialized(*disp) ? disp : nullptr;
+         }
+       } else if (hwdevice_type == mem_type_e::system) {
+         auto disp = std::make_shared<dxgi::display_ddup_ram_t>();
+ 
+         if (!disp->init(config, display_name)) {
+-          return disp;
++          return initialized(*disp) ? disp : nullptr;
+         }
+       }
+     }
+@@ -1037,13 +1100,13 @@
+         auto disp = std::make_shared<dxgi::display_wgc_vram_t>();
+ 
+         if (!disp->init(config, display_name)) {
+-          return disp;
++          return initialized(*disp) ? disp : nullptr;
+         }
+       } else if (hwdevice_type == mem_type_e::system) {
+         auto disp = std::make_shared<dxgi::display_wgc_ram_t>();
+ 
+         if (!disp->init(config, display_name)) {
+-          return disp;
++          return initialized(*disp) ? disp : nullptr;
+         }
+       }
+     }
+@@ -1109,8 +1172,8 @@
+           << "    Resolution        : "sv << width << 'x' << height << std::endl
+           << std::endl;
+ 
+-        // Don't include the display in the list if we can't actually capture it
+-        if (desc.AttachedToDesktop && dxgi::test_dxgi_duplication(adapter, output, true)) {
++        // Only automatic selection needs to probe other desktops for suitability.
++        if (desc.AttachedToDesktop && (!config::video.output_name.empty() || dxgi::test_dxgi_duplication(adapter, output, true))) {
+           display_names.emplace_back(std::move(device_name));
+         }
+       }
+--- a/src/video.h
++++ b/src/video.h
+@@ -110,6 +110,14 @@
+    * @brief Owning pointer for an FFmpeg buffer reference.
+    */
+   using avcodec_buffer_t = util::safe_ptr<AVBufferRef, free_buffer>;
++
++  /**
++   * @brief RAM capture whose pixels can be referenced directly by the software scaler.
++   */
++  struct avcodec_img_t: platf::img_t {
++    avcodec_buffer_t buffer;  ///< Owns data, including the scaler's trailing read padding.
++  };
++
+   /**
+    * @brief Owning pointer for an FFmpeg software-scaling context.
+    */
+@@ -724,6 +732,7 @@
+    * @return 0 when a usable encoder is selected; nonzero when probing fails.
+    */
+   int probe_encoders();
++  const char *encoder_probe_state();
+ 
+   // Read-only startup evidence; no probe or stream reconfiguration.
+   const char *persisted_probe_state();
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -1227,6 +1227,7 @@
+ 
+     tree.put("root.appversion", VERSION);
+     tree.put("root.streamhub_probe_cache", video::persisted_probe_state());
++    tree.put("root.streamhub_encoder_probe", video::encoder_probe_state());
+     tree.put("root.GfeVersion", GFE_VERSION);
+     tree.put("root.uniqueid", http::unique_id);
+     tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
+--- a/src/platform/common.h
++++ b/src/platform/common.h
+@@ -929,6 +929,7 @@
+ #ifdef _WIN32
+   // Empty means the target, adapter driver or display mode could not be verified.
+   std::string streamhub_encoder_environment(const std::string &output_name);
++  bool streamhub_reuse_probe_display(std::shared_ptr<display_t> &display, mem_type_e type, const std::string &output_name);
+ #endif
+ 
+   /**
+--- a/src/platform/windows/display_ram.cpp
++++ b/src/platform/windows/display_ram.cpp
+@@ -2,6 +2,11 @@
+  * @file src/platform/windows/display_ram.cpp
+  * @brief Definitions for handling ram.
+  */
++// standard includes
++#include <cstring>
++#include <optional>
++#include <utility>
++
+ // local includes
+ #include "display.h"
+ #include "misc.h"
+@@ -15,14 +20,8 @@
+   /**
+    * @brief Captured frame buffer shared between capture and encode stages.
+    */
+-  struct img_t: public ::platf::img_t {
+-    /**
+-     * @brief Destroy the RAM-backed DXGI image.
+-     */
+-    ~img_t() override {
+-      delete[] data;
+-      data = nullptr;
+-    }
++  struct img_t: ::video::avcodec_img_t {
++    std::optional<D3D11_BOX> desktop_cursor;  ///< Empty until populated by DDX; a zero box means no cursor was drawn.
+   };
+ 
+   /**
+@@ -205,6 +204,156 @@
+     }
+   }
+ 
++  /**
++   * @brief Bound all changed pixels in a previously captured, unrotated desktop.
++   * @param output Duplication session holding the current frame.
++   * @param width Desktop width in pixels.
++   * @param height Desktop height in pixels.
++   * @param box Source and destination region when a partial copy is possible.
++   * @return S_OK for a partial copy, S_FALSE for a full copy, or the DXGI error.
++   */
++  static HRESULT desktop_update_box(IDXGIOutputDuplication &output, LONG width, LONG height, D3D11_BOX &box) {
++    // Bound the work per frame. Larger lists take the existing full-copy path.
++    DXGI_OUTDUPL_MOVE_RECT moves[64];
++    RECT dirty[128];
++    UINT move_bytes = 0;
++    UINT dirty_bytes = 0;
++    auto status = output.GetFrameMoveRects(sizeof(moves), moves, &move_bytes);
++    if (FAILED(status)) {
++      return status;
++    }
++    status = output.GetFrameDirtyRects(sizeof(dirty), dirty, &dirty_bytes);
++    if (FAILED(status)) {
++      return status;
++    }
++
++    RECT bounds {width, height, 0, 0};
++    auto include = [&](const RECT &rect) {
++      if (rect.left < 0 || rect.top < 0 || rect.right > width || rect.bottom > height || rect.left >= rect.right || rect.top >= rect.bottom) {
++        return false;
++      }
++      bounds.left = std::min(bounds.left, rect.left);
++      bounds.top = std::min(bounds.top, rect.top);
++      bounds.right = std::max(bounds.right, rect.right);
++      bounds.bottom = std::max(bounds.bottom, rect.bottom);
++      return true;
++    };
++
++    // The acquired texture already contains the final pixels at each move destination.
++    for (size_t i = 0; i < move_bytes / sizeof(moves[0]); ++i) {
++      if (!include(moves[i].DestinationRect)) {
++        return S_FALSE;
++      }
++    }
++    for (size_t i = 0; i < dirty_bytes / sizeof(dirty[0]); ++i) {
++      if (!include(dirty[i])) {
++        return S_FALSE;
++      }
++    }
++    if (bounds.left >= bounds.right || (bounds.right - bounds.left == width && bounds.bottom - bounds.top == height)) {
++      return S_FALSE;
++    }
++    box = {UINT(bounds.left), UINT(bounds.top), 0, UINT(bounds.right), UINT(bounds.bottom), 1};
++    return S_OK;
++  }
++
++  /**
++   * @brief Clip the composited pointer footprint to the desktop.
++   *
++   * @param cursor Pointer shape and position on this desktop.
++   * @param img Captured desktop dimensions.
++   * @return Visible pixels to restore before drawing the next pointer.
++   */
++  static D3D11_BOX cursor_box(const cursor_t &cursor, const img_t &img) {
++    const auto &shape = cursor.shape_info;
++    const auto height = shape.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME ? shape.Height / 2 : shape.Height;
++    const auto left = std::max(0, cursor.x);
++    const auto top = std::max(0, cursor.y);
++    const auto right = std::min<int64_t>(img.width, int64_t(cursor.x) + shape.Width);
++    const auto bottom = std::min<int64_t>(img.height, int64_t(cursor.y) + height);
++    if (right <= left || bottom <= top) {
++      return {};
++    }
++    return {UINT(left), UINT(top), 0, UINT(right), UINT(bottom), 1};
++  }
++
++  static int prepare_ram_buffer(img_t *img, int pitch) {
++    if (!img->buffer || img->row_pitch != pitch || !av_buffer_is_writable(img->buffer.get())) {
++      // swscale may read beyond the final scanline, even for tightly packed captures.
++      const auto bytes = static_cast<std::size_t>(pitch) * img->height;
++      auto *buffer = av_buffer_allocz(bytes + AV_INPUT_BUFFER_PADDING_SIZE);
++      if (!buffer) {
++        return -1;
++      }
++      img->buffer.reset(buffer);
++      img->data = buffer->data;
++      img->row_pitch = pitch;
++      img->desktop_cursor.reset();
++    }
++    return 0;
++  }
++
++  static int desktop_pitch(const D3D11_MAPPED_SUBRESOURCE &source, const img_t &img, DXGI_MODE_ROTATION rotation) {
++    // Only DDX supplies a pre-rotation texture. WGC already maps desktop rows.
++    if (rotation == DXGI_MODE_ROTATION_ROTATE90 || rotation == DXGI_MODE_ROTATION_ROTATE270) {
++      return img.width * img.pixel_pitch;
++    }
++    return static_cast<int>(source.RowPitch);
++  }
++
++  /**
++   * @brief Refresh a writable desktop buffer before compositing the pointer.
++   *
++   * @param source Mapped staging texture in the original output orientation.
++   * @param img Destination pool slot.
++   * @param update Changed pixels, or an empty box for a full refresh.
++   * @param consecutive Whether the slot held the preceding frame from this duplication.
++   * @param rotation Rotation from the mapped texture to the desktop.
++   */
++  static void copy_desktop(const D3D11_MAPPED_SUBRESOURCE &source, img_t &img, const D3D11_BOX &update, bool consecutive, DXGI_MODE_ROTATION rotation) {
++    const auto *pixels = static_cast<const std::uint8_t *>(source.pData);
++    if (rotation == DXGI_MODE_ROTATION_ROTATE180) {
++      for (int y = 0; y < img.height; ++y) {
++        const auto *src = pixels + (img.height - 1 - y) * source.RowPitch;
++        auto *row = img.data + y * img.row_pitch;
++        for (int x = 0; x < img.width; ++x) {
++          std::memcpy(row + x * 4, src + (img.width - 1 - x) * 4, 4);
++        }
++      }
++      return;
++    }
++    if (rotation == DXGI_MODE_ROTATION_ROTATE90 || rotation == DXGI_MODE_ROTATION_ROTATE270) {
++      const bool clockwise = rotation == DXGI_MODE_ROTATION_ROTATE90;
++      // Tile the transpose to keep strided reads local. DDX RAM supports only 32-bit BGRA/BGRX.
++      constexpr int tile = 32;
++      for (int x0 = 0; x0 < img.width; x0 += tile) {
++        for (int y = 0; y < img.height; ++y) {
++          auto *row = img.data + y * img.row_pitch;
++          const int sx = clockwise ? y : img.height - 1 - y;
++          for (int x = x0; x < std::min(x0 + tile, img.width); ++x) {
++            const int sy = clockwise ? img.width - 1 - x : x;
++            std::memcpy(row + x * 4, pixels + sy * source.RowPitch + sx * 4, 4);
++          }
++        }
++      }
++      return;
++    }
++    if (!consecutive || !update.right || !img.desktop_cursor) {
++      std::memcpy(img.data, source.pData, static_cast<std::size_t>(img.height) * source.RowPitch);
++      return;
++    }
++
++    // The mapped texture contains the desktop without our previous software cursor.
++    for (const auto &box : {update, *img.desktop_cursor}) {
++      const auto offset = box.left * img.pixel_pitch;
++      const auto bytes = (box.right - box.left) * img.pixel_pitch;
++      for (auto y = box.top; y < box.bottom; ++y) {
++        const auto row = static_cast<std::size_t>(y) * source.RowPitch + offset;
++        std::memcpy(img.data + row, static_cast<const std::uint8_t *>(source.pData) + row, bytes);
++      }
++    }
++  }
++
+   capture_e display_ddup_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
+     HRESULT status;
+     DXGI_OUTDUPL_FRAME_INFO frame_info;
+@@ -225,6 +374,9 @@
+       return capture_e::timeout;
+     }
+ 
++    // A failed snapshot after acquiring an update breaks the chain of desktop deltas.
++    const auto previous = std::exchange(previous_image, {});
++    D3D11_BOX update {};
+     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+     if (auto qpc_displayed = std::max(frame_info.LastPresentTime.QuadPart, frame_info.LastMouseUpdateTime.QuadPart)) {
+       // Translate QueryPerformanceCounter() value to steady_clock time point
+@@ -265,13 +417,14 @@
+         src->GetDesc(&desc);
+ 
+         // If we don't know the capture format yet, grab it from this texture and create the staging texture
+-        if (capture_format == DXGI_FORMAT_UNKNOWN) {
++        const bool reuse_texture = capture_format != DXGI_FORMAT_UNKNOWN && texture;
++        if (!reuse_texture) {
+           capture_format = desc.Format;
+           BOOST_LOG(info) << "Capture format ["sv << dxgi_format_to_string(capture_format) << ']';
+ 
+           D3D11_TEXTURE2D_DESC t {};
+-          t.Width = width;
+-          t.Height = height;
++          t.Width = width_before_rotation;
++          t.Height = height_before_rotation;
+           t.MipLevels = 1;
+           t.ArraySize = 1;
+           t.SampleDesc.Count = 1;
+@@ -289,8 +442,8 @@
+ 
+         // It's possible for our display enumeration to race with mode changes and result in
+         // mismatched image pool and desktop texture sizes. If this happens, just reinit again.
+-        if (desc.Width != width || desc.Height != height) {
+-          BOOST_LOG(info) << "Capture size changed ["sv << width << 'x' << height << " -> "sv << desc.Width << 'x' << desc.Height << ']';
++        if (desc.Width != width_before_rotation || desc.Height != height_before_rotation) {
++          BOOST_LOG(info) << "Capture size changed ["sv << width_before_rotation << 'x' << height_before_rotation << " -> "sv << desc.Width << 'x' << desc.Height << ']';
+           return capture_e::reinit;
+         }
+ 
+@@ -301,8 +454,20 @@
+           return capture_e::reinit;
+         }
+ 
+-        // Copy from GPU to CPU
+-        device_ctx->CopyResource(texture.get(), src.get());
++        D3D11_BOX box;
++        HRESULT region = S_FALSE;
++        if (reuse_texture && display_rotation == DXGI_MODE_ROTATION_IDENTITY && frame_info.TotalMetadataBufferSize && !frame_info.ProtectedContentMaskedOut) {
++          region = desktop_update_box(*dup.dup.get(), width, height, box);
++        }
++        if (region == DXGI_ERROR_ACCESS_LOST) {
++          return capture_e::reinit;
++        }
++        if (region == S_OK) {
++          update = box;
++          device_ctx->CopySubresourceRegion(texture.get(), 0, box.left, box.top, 0, src.get(), 0, &box);
++        } else {
++          device_ctx->CopyResource(texture.get(), src.get());
++        }
+       }
+     }
+ 
+@@ -328,13 +493,16 @@
+       }
+ 
+       // Now that we know the capture format, we can finish creating the image
+-      if (complete_img(img, false)) {
++      img->pixel_pitch = get_pixel_pitch();
++      if (prepare_ram_buffer(img, desktop_pitch(img_info, *img, display_rotation))) {
+         device_ctx->Unmap(texture.get(), 0);
+         img_info.pData = nullptr;
+         return capture_e::error;
+       }
+ 
+-      std::copy_n((std::uint8_t *) img_info.pData, height * img_info.RowPitch, (std::uint8_t *) img->data);
++      copy_desktop(img_info, *img, update, previous.lock() == img_out, display_rotation);
++      previous_image = img_out;
++      img->desktop_cursor = D3D11_BOX {};
+ 
+       // Unmap the staging texture to allow GPU access again
+       device_ctx->Unmap(texture.get(), 0);
+@@ -343,6 +511,7 @@
+ 
+     if (cursor_visible && cursor.visible) {
+       blend_cursor(cursor, *img);
++      img->desktop_cursor = cursor_box(cursor, *img);
+     }
+ 
+     if (img) {
+@@ -366,32 +535,17 @@
+     return img;
+   }
+ 
+-  int display_ram_t::complete_img(platf::img_t *img, bool dummy) {
++  int display_ram_t::complete_img(platf::img_t *img_base, bool dummy) {
+     // If this is not a dummy image, we must know the format by now
+     if (!dummy && capture_format == DXGI_FORMAT_UNKNOWN) {
+       BOOST_LOG(error) << "display_ram_t::complete_img() called with unknown capture format!";
+       return -1;
+     }
+ 
++    auto *img = static_cast<img_t *>(img_base);
+     img->pixel_pitch = get_pixel_pitch();
+-
+-    if (dummy && !img->row_pitch) {
+-      // Assume our dummy image will have no padding
+-      img->row_pitch = img->pixel_pitch * img->width;
+-    }
+-
+-    // Reallocate the image buffer if the pitch changes
+-    if (!dummy && img->row_pitch != img_info.RowPitch) {
+-      img->row_pitch = img_info.RowPitch;
+-      delete img->data;
+-      img->data = nullptr;
+-    }
+-
+-    if (!img->data) {
+-      img->data = new std::uint8_t[img->row_pitch * height];
+-    }
+-
+-    return 0;
++    const auto pitch = dummy ? std::max(img->row_pitch, img->pixel_pitch * img->width) : static_cast<int>(img_info.RowPitch);
++    return prepare_ram_buffer(img, pitch);
+   }
+ 
+   /**
+@@ -402,6 +556,7 @@
+       return -1;
+     }
+ 
++    static_cast<img_t *>(img)->desktop_cursor.reset();
+     std::fill_n((std::uint8_t *) img->data, height * img->row_pitch, 0);
+     return 0;
+   }
+--- a/src/platform/windows/display.h
++++ b/src/platform/windows/display.h
+@@ -3,6 +3,9 @@
+  * @brief Declarations for the Windows display backend.
+  */
+ #pragma once
++
++// standard includes
++#include <memory>
+ 
+ // platform includes
+ #include <d3d11.h>
+@@ -484,6 +487,10 @@
+    * Display component for devices that use software encoders.
+    */
+   class display_ram_t: public display_base_t {
++  protected:
++    display_ram_t() = default;
++    explicit display_ram_t(display_base_t &&base): display_base_t(std::move(base)), img_info {} {}
++
+   public:
+     /**
+      * @brief Allocate an image buffer compatible with this display backend.
+@@ -622,11 +629,16 @@
+     ~duplication_t();
+   };
+ 
++  class display_ddup_vram_t;
++
+   /**
+    * Display backend that uses DDAPI with a software encoder.
+    */
+   class display_ddup_ram_t: public display_ram_t {
+   public:
++    display_ddup_ram_t() = default;
++    explicit display_ddup_ram_t(display_ddup_vram_t &&probe);
++
+     /**
+      * @brief Initialize shared D3D capture resources for a RAM frame.
+      *
+@@ -654,6 +666,7 @@
+ 
+     duplication_t dup;  ///< Desktop Duplication session used to acquire frames.
+     cursor_t cursor;  ///< Cursor.
++    std::weak_ptr<platf::img_t> previous_image;  ///< Last desktop delivered by this duplication, without pinning the pool slot.
+   };
+ 
+   /**

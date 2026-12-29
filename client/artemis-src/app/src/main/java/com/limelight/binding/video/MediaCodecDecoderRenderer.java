@@ -76,6 +76,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private boolean invertResolution;
     private int videoFormat;
     private Surface renderTarget;
+    private volatile Surface pickerOutput;
+    private android.graphics.SurfaceTexture pickerTexture;
     private volatile boolean stopping;
     private CrashListener crashListener;
     private boolean reportedCrash;
@@ -84,13 +86,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private boolean foreground = true;
     private PerfOverlayListener perfListener;
     private volatile Runnable firstFrameRenderedListener;
+    private volatile int renderGeneration;
     private final java.util.concurrent.atomic.AtomicBoolean firstFrameRendered = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile Runnable firstVideoUnitListener, decoderConfigurationStartedListener;
     private volatile Runnable decoderConfigurationCompletedListener, decoderConfigurationFailedListener;
     public interface DecoderTimelineListener {
         void stageStarted(String key);
         void stageCompleted(String key);
+        void outputFormat(MediaFormat format);
         default void event(String key) { }
+        default void frameRendered(long renderTimeNanos) { }
     }
     private volatile DecoderTimelineListener decoderTimelineListener;
     private final AtomicBoolean firstVideoUnitRecorded = new AtomicBoolean();
@@ -342,6 +347,51 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     public void setRenderTarget(Surface renderTarget) {
         this.renderTarget = renderTarget;
+    }
+
+    public boolean suspendPickerOutput() {
+        synchronized (codecRecoveryMonitor) {
+            if (stopping || videoDecoder == null) return false;
+            if (pickerOutput == null) {
+                pickerTexture = new android.graphics.SurfaceTexture(false);
+                pickerOutput = new Surface(pickerTexture);
+            }
+            switchPickerOutput(pickerOutput);
+            return true;
+        }
+    }
+
+    public boolean resumePickerOutput(Surface surface) {
+        synchronized (codecRecoveryMonitor) {
+            if (pickerOutput == null) return true;
+            if (stopping || !surface.isValid()) return false;
+            switchPickerOutput(surface);
+            return true;
+        }
+    }
+
+    // Some codecs reject changing Surface usage. Reconfigure at the existing decoder barrier
+    // without starting a second media connection or releasing a Surface still owned by the codec.
+    private void switchPickerOutput(Surface target) {
+        renderTarget = target;
+        if (codecRecoveryType.get() == CR_RECOVERY_TYPE_NONE) {
+            try {
+                videoDecoder.setOutputSurface(target);
+                if (target != pickerOutput) releasePickerOutput();
+                return;
+            } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) {
+                LimeLog.warning("Picker output switch requires decoder restart: " + e.getClass().getSimpleName());
+            }
+        }
+        requestDecoderRestart();
+    }
+
+    private void releasePickerOutput() {
+        if (pickerOutput == null) return;
+        pickerOutput.release();
+        pickerTexture.release();
+        pickerTexture = null;
+        pickerOutput = null;
     }
 
     public MediaCodecDecoderRenderer(Activity activity, PreferenceConfiguration prefs,
@@ -615,6 +665,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         decoderStageStarted("decoder-start");
         try {
             videoDecoder.start();
+            listenForRenderedFrames();
+            if (pickerOutput != null && renderTarget != pickerOutput) releasePickerOutput();
         }
         finally {
             decoderStageCompleted("decoder-start");
@@ -623,6 +675,31 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
             legacyInputBuffers = videoDecoder.getInputBuffers();
+        }
+    }
+
+    // Rebind after every start, including stop/configure and reset. The main looper serializes
+    // the render timestamp check with window focus, Surface changes and picker results.
+    private void listenForRenderedFrames() {
+        if ((USE_FRAME_RENDER_TIME || firstFrameRenderedListener != null || decoderTimelineListener != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            // stop/configure can reuse the same codec while callbacks from the previous start are queued.
+            int generation = ++renderGeneration;
+            videoDecoder.setOnFrameRenderedListener(new MediaCodec.OnFrameRenderedListener() {
+                @Override
+                public void onFrameRendered(MediaCodec mediaCodec, long presentationTimeUs, long renderTimeNanos) {
+                    if (generation != renderGeneration || mediaCodec != videoDecoder || pickerOutput != null || stopping) return;
+                    Runnable callback = firstFrameRenderedListener;
+                    if (callback != null && firstFrameRendered.compareAndSet(false, true)) callback.run();
+                    DecoderTimelineListener timeline = decoderTimelineListener;
+                    if (timeline != null) timeline.frameRendered(renderTimeNanos);
+                    long delta = (renderTimeNanos / 1000000L) - (presentationTimeUs / 1000);
+                    if (delta >= 0 && delta < 1000) {
+                        if (USE_FRAME_RENDER_TIME) {
+                            activeWindowVideoStats.totalTimeMs += delta;
+                        }
+                    }
+                }
+            }, new android.os.Handler(android.os.Looper.getMainLooper()));
         }
     }
 
@@ -755,22 +832,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
         }
 
-        if ((USE_FRAME_RENDER_TIME || firstFrameRenderedListener != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            videoDecoder.setOnFrameRenderedListener(new MediaCodec.OnFrameRenderedListener() {
-                @Override
-                public void onFrameRendered(MediaCodec mediaCodec, long presentationTimeUs, long renderTimeNanos) {
-                    Runnable callback = firstFrameRenderedListener;
-                    if (callback != null && firstFrameRendered.compareAndSet(false, true)) callback.run();
-                    long delta = (renderTimeNanos / 1000000L) - (presentationTimeUs / 1000);
-                    if (delta >= 0 && delta < 1000) {
-                        if (USE_FRAME_RENDER_TIME) {
-                            activeWindowVideoStats.totalTimeMs += delta;
-                        }
-                    }
-                }
-            }, null);
-        }
-
         return 0;
     }
 
@@ -833,6 +894,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                 // We don't count flushes as codec recovery attempts
                 if (codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE) {
+                    renderGeneration++;
                     codecRecoveryAttempts++;
                     LimeLog.info("Codec recovery attempt: "+codecRecoveryAttempts);
                 }
@@ -1075,7 +1137,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             Integer nextOutputBuffer = outputBufferQueue.poll();
             if (nextOutputBuffer != null) {
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    if (pickerOutput != null) {
+                        videoDecoder.releaseOutputBuffer(nextOutputBuffer, false);
+                    }
+                    else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                         videoDecoder.releaseOutputBuffer(nextOutputBuffer, frameTimeNanos);
                     }
                     else {
@@ -1136,6 +1201,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         // Try to output a frame
                         int outIndex = videoDecoder.dequeueOutputBuffer(info, 50000);
                         if (outIndex >= 0) {
+                            if (pickerOutput != null) {
+                                videoDecoder.releaseOutputBuffer(outIndex, false);
+                                continue;
+                            }
                             if (firstDecoderOutputRecorded.compareAndSet(false, true)) decoderEvent("first-decoder-output");
                             long presentationTimeUs = info.presentationTimeUs;
                             int lastIndex = outIndex;
@@ -1218,6 +1287,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                     outputFormat = videoDecoder.getOutputFormat();
                                     LimeLog.info("New output format: " + outputFormat);
                                     decoderStageCompleted("decoder-output-format");
+                                    DecoderTimelineListener listener = decoderTimelineListener;
+                                    if (listener != null) listener.outputFormat(outputFormat);
                                     break;
                                 default:
                                     break;
@@ -1382,6 +1453,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     @Override
     public void cleanup() {
         videoDecoder.release();
+        releasePickerOutput();
     }
 
     @Override
@@ -1404,13 +1476,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // pick up the HDR metadata change. This will happen on the next input
             // or output buffer.
 
-            // HACK: Reset codec recovery attempt counter, since this is an expected "recovery"
-            codecRecoveryAttempts = 0;
+            requestDecoderRestart();
+        }
+    }
 
-            // Promote None/Flush to Restart and leave Reset alone
-            if (!codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
-                codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART);
-            }
+    private void requestDecoderRestart() {
+        // An intentional reconfiguration must not consume the decoder error budget or demote a reset.
+        codecRecoveryAttempts = 0;
+        if (!codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
+            codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART);
         }
     }
 
@@ -1533,7 +1607,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 float decodeTimeMs = (float)lastTwo.decoderTimeMs / Math.max(1, lastTwo.totalFramesReceived);
                 long rttInfo = MoonBridge.getEstimatedRttInfo();
                 if (perfListener != null && perfListener.needsNetworkSamples()) {
-                    perfListener.onNetworkSample(SystemClock.uptimeMillis(),
+                    perfListener.onNetworkSample(SystemClock.elapsedRealtime(),
                             Math.max(0, activeWindowVideoStats.framesLost),
                             Math.max(Math.max(0, activeWindowVideoStats.framesLost), activeWindowVideoStats.totalFrames),
                             Math.max(0, Math.min(10000, (int)(rttInfo >> 32))));

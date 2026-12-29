@@ -162,6 +162,21 @@ if (!System.Security.Principal.WindowsIdentity.GetCurrent().IsSystem)
     Check(rejected && !Directory.Exists(neverCreated), "an owner/admin process cannot save a machine-DPAPI credential outside the service boundary");
 }
 
+foreach (var (requested, sent, lost, expected) in new[]
+{
+    (false, false, false, "manual enter=not-requested"),
+    (true, false, true, "auto enter=skipped-focus-lost"),
+    (true, false, false, "auto enter=send-failed"),
+    (true, true, false, "auto enter=sent")
+})
+{
+    var detail = DesktopInputProbe.SubmitDiagnostic(new("filled", true, sent), requested, lost);
+    Check(detail == $" submitMode={expected} loginResult=unknown", $"submit diagnostic: {expected}, no sign-in claim");
+}
+Check(DesktopInputProbe.SubmitDiagnostic(new("stopped"), true, true) == "" &&
+    DesktopInputProbe.SubmitDiagnostic(new("status"), false, false) == "",
+    "a partial fill or status poll never gets a submit diagnostic");
+
 var policyDirectory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "login-policy-" + Guid.NewGuid().ToString("N")));
 var logsPath = Path.Combine(policyDirectory.FullName, "logs");
 var logFile = Path.Combine(logsPath, "service.log");
@@ -202,11 +217,12 @@ try
     SetLocal("_controlDevices", new ControlDeviceRegistry());
     var failure = new IOException(secret);
     bool failStatus = false;
-    bool localFocused = false;
+    var localDesktop = new DesktopInputState(true, true, false);
+    var probeState = "status";
     localRuntime.DesktopInputRequest = (password, _, _) =>
     {
         if (failStatus || password is not null) throw failure;
-        return Task.FromResult((new DesktopInputState(true, true, localFocused), new LoginInputResult("status")));
+        return Task.FromResult((localDesktop, new LoginInputResult(probeState)));
     };
     SetLocal("_automaticLoginEnabled", true);
     await Local(Desktop("status"));
@@ -221,10 +237,39 @@ try
         "unchanged observations with different timing are throttled and helper diagnostics stay out of the response");
     SetLocal("_lastAutoLoginLogAt", DateTimeOffset.UtcNow.AddSeconds(-6));
     await Local(Desktop("status"));
-    Check(File.ReadAllLines(logFile).Length == 2, "a stable observation is reported again after five seconds");
-    localFocused = true;
+    Check(File.ReadAllLines(logFile).Length == 2, "a stable locked observation is reported again after five seconds");
+
+    var statusRequest = Desktop("status");
+    async Task<int> Poll(DesktopInputState desktop, string observed, int ageSeconds = 0)
+    {
+        localDesktop = desktop;
+        probeState = observed;
+        SetLocal("_desktopInputReadAt", default(DateTimeOffset));
+        if (ageSeconds > 0) SetLocal("_lastAutoLoginLogAt", DateTimeOffset.UtcNow.AddSeconds(-ageSeconds));
+        var reply = await Local(statusRequest);
+        if (!reply.Success) throw new Exception("synthetic status failed");
+        return File.ReadAllLines(logFile).Length;
+    }
+    var unlocked = new DesktopInputState(true, false, false);
+    int first = await Poll(unlocked, "unlocked");
+    Check(first == 3 && await Poll(unlocked, "unlocked", 6) == first && await Poll(unlocked, "unlocked", 3600) == first,
+        "known unlocked status logs the transition once, not a periodic heartbeat");
+    Check(await Poll(new(), "unavailable") == first + 1 && await Poll(new(), "unavailable", 6) == first + 2,
+        "unknown desktop is never treated as healthy unlocked status");
+    Check(await Poll(unlocked, "unavailable", 6) == first + 3 && await Poll(unlocked, "unavailable", 6) == first + 4,
+        "a failed desktop probe still reports periodically even with a known unlocked session");
+    int recovered = await Poll(unlocked, "unlocked");
+    Check(recovered == first + 5, "probe recovery is logged even when the lock bit did not change");
+    localLease.Reset();
+    localLease.Prepare("next-lease", "fixture-client", DateTimeOffset.UtcNow);
+    localLease.Heartbeat("next-lease", "fixture-client", true, DateTimeOffset.UtcNow);
+    statusRequest = statusRequest with { LeaseId = "next-lease" };
+    Check(await Poll(unlocked, "unlocked") == recovered + 1 && !File.ReadAllText(logFile).Contains("next-lease"),
+        "a new session reports its first unlocked observation without logging lease identifiers");
+    Check(await Poll(new(true, true, false), "status") == recovered + 2, "relocking is visible immediately");
+    localDesktop = new(true, true, true);
     SetLocal("_desktopInputReadAt", default(DateTimeOffset));
-    var failedFill = await Local(Desktop("status"));
+    var failedFill = await Local(statusRequest);
     string logged = File.ReadAllLines(logFile)[^1];
     Check(failedFill.Success && logged.Contains("state=unavailable") && logged.Contains("used=True") &&
         logged.Contains($"fill-ex=IOException:0x{failure.HResult:X8}") && !logged.Contains(secret) &&
@@ -232,7 +277,7 @@ try
         "fill exceptions log only type and HRESULT with the consumed flag, never the secret");
     failStatus = true;
     SetLocal("_desktopInputReadAt", default(DateTimeOffset));
-    var failedStatus = await Local(Desktop("status"));
+    var failedStatus = await Local(statusRequest);
     Check(!failedStatus.Success && failedStatus.ErrorStatus == 409 && !failedStatus.Message.Contains(secret) &&
         File.ReadAllLines(logFile)[^1].Contains($"status-ex=IOException:0x{failure.HResult:X8}") && !File.ReadAllText(logFile).Contains(secret),
         "status exceptions retain the error response shape and never expose the raw message");

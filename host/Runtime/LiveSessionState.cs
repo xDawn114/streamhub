@@ -86,7 +86,9 @@ public sealed class LiveSessionState
             return _generation;
         }
     }
-    public bool IsStreaming(DateTimeOffset now) { lock (_gate) return _ready && now < _expires; }
+    public long? StreamingGeneration(DateTimeOffset now)
+    { lock (_gate) return _ready && now < _expires ? _generation : null; }
+    public bool IsStreaming(DateTimeOffset now) => StreamingGeneration(now).HasValue;
     public bool PrivacyHeartbeatExpired(DateTimeOffset now)
     { lock (_gate) return _ready && (now >= _expires || _fastPrivacyHeartbeat && now >= _privacyExpires); }
     public int PrivacyTimeoutMs { get { lock (_gate) return _boundedPrivacyHeartbeat ? BoundedPrivacyTimeoutMs : _fastPrivacyHeartbeat ? 12000 : 25000; } }

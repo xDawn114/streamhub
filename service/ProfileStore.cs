@@ -386,14 +386,25 @@ internal sealed class ProfileStore(string root, string data)
     {
         if (orientation.HasValue && orientation is not (0 or 90 or 180 or 270))
             throw new ArgumentException("屏幕方向只能为 0、90、180 或 270 度。");
-        if (displayOutput is not null && !Regex.IsMatch(displayOutput, @"^\{[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}$"))
+        var output = NormalizeTabletOutput(displayOutput);
+        if (displayOutput is not null && output is null)
             throw new ArgumentException("虚拟屏幕标识无效，请重新检测屏幕。");
         if (width.HasValue != height.HasValue || width is < 200 or > 16384 || height is < 200 or > 16384 || refreshRate is < 24 or > 240)
             throw new ArgumentException("副屏分辨率或刷新率无效，请重新检测接收设备。");
         await EnsureAsync("tablet", cancellationToken);
-        var settings = File.ReadAllLines(ConfigFor("tablet")).Where(line => line.Contains('=')).Select(line => line.Split('=', 2))
-            .ToDictionary(parts => parts[0].Trim(), parts => parts[1].Trim(), StringComparer.OrdinalIgnoreCase);
-        if (displayOutput is not null) settings["output_name"] = displayOutput;
+        // Both the native key lookup and the Windows display ID comparison are case-sensitive.
+        var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var outputCount = 0;
+        foreach (var line in File.ReadLines(ConfigFor("tablet")))
+        {
+            var parts = line.Split('=', 2);
+            if (parts.Length != 2) continue;
+            var key = parts[0].Trim();
+            if (!key.Equals("output_name", StringComparison.OrdinalIgnoreCase)) settings.Add(key, parts[1].Trim());
+            else if (displayOutput is null)
+                output = ++outputCount == 1 ? NormalizeTabletOutput(parts[1].Trim()) : null;
+        }
+        if (output is not null) settings.Add("output_name", output);
         // Explicit dimensions are the actual, already-rotated negotiated mode.
         // Legacy orientation-only calls preserve the configured panel dimensions.
         if (width.HasValue && height.HasValue)
@@ -432,9 +443,22 @@ internal sealed class ProfileStore(string root, string data)
         }
     }
 
-    public bool HasTabletOutput()
+    private static string? NormalizeTabletOutput(string? value) =>
+        value?.Length == 38 && Guid.TryParseExact(value, "B", out var id) && id != Guid.Empty ? id.ToString("B") : null;
+
+    public bool HasTabletOutput(Guid expected)
     {
         var config = ConfigFor("tablet");
-        return File.Exists(config) && File.ReadLines(config).Any(line => line.TrimStart().StartsWith("output_name = {", StringComparison.OrdinalIgnoreCase));
+        if (expected == Guid.Empty || !File.Exists(config)) return false;
+        var found = false;
+        foreach (var line in File.ReadLines(config))
+        {
+            var parts = line.Split('=', 2);
+            if (parts.Length != 2 || !parts[0].Trim().Equals("output_name", StringComparison.OrdinalIgnoreCase)) continue;
+            var value = parts[1].TrimStart(' ', '\t');
+            if (found || parts[0].Trim(' ', '\t') != "output_name" || value != expected.ToString("B")) return false;
+            found = true;
+        }
+        return found;
     }
 }

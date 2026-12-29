@@ -11,11 +11,6 @@
     <string name="help_loading_title">Trình xem trợ giúp</string>
     <string name="help_loading_msg">Đang tải trang trợ giúp…</string>
 
-    <!-- Alignments -->
-    <string name="align_left">Căn trái</string>
-    <string name="align_center">Căn giữa</string>
-    <string name="align_right">Căn phải</string>
-
     <!-- PC view menu entries -->
     <string name="pcview_menu_header_online">Trực tuyến</string>
     <string name="pcview_menu_header_offline">Ngoại tuyến</string>
@@ -189,9 +184,6 @@
     <string name="summary_checkbox_auto_invert_video_resolution">Tự động đảo ngược chiều rộng và chiều cao của luồng video khi ở chế độ dọc.\nVí dụ: 1920x1080 sẽ trở thành 1080x1920.</string>
     <string name="title_video_scale_mode">Chế độ tỷ lệ video</string>
     <string name="summary_video_scale_mode">Chọn giữa Fit, Fill và Stretch</string>
-    <string name="video_scale_mode_fit">Fit</string>
-    <string name="video_scale_mode_fill">Fill</string>
-    <string name="video_scale_mode_stretch">Stretch</string>
 
     <string name="category_audio_settings">Cài đặt âm thanh</string>
     <string name="title_audio_config_list">Cấu hình âm thanh vòm</string>
@@ -228,8 +220,6 @@
     <string name="summary_checkbox_force_device_motion">Buộc sử dụng cảm biến chuyển động tích hợp của thiết bị ngay cả khi gamepad báo cáo cảm biến chuyển động được hỗ trợ.</string>
 
     <string name="category_input_settings">Cài đặt đầu vào</string>
-    <string name="title_checkbox_touchscreen_trackpad">Sử dụng màn hình cảm ứng như bàn di chuột</string>
-    <string name="summary_checkbox_touchscreen_trackpad">Nếu bật, màn hình cảm ứng hoạt động như bàn di chuột. Nếu tắt, màn hình cảm ứng trực tiếp điều khiển con trỏ chuột.</string>
     <string name="title_checkbox_absolute_mouse_mode">Chế độ chuột máy tính từ xa</string>
     <string name="summary_checkbox_absolute_mouse_mode">Điều này có thể làm cho gia tốc chuột hoạt động tự nhiên hơn cho việc sử dụng máy tính từ xa, nhưng không tương thích với nhiều trò chơi.</string>
     <string name="title_checkbox_mouse_nav_buttons">Bật nút chuột quay lại và tiến</string>
@@ -251,7 +241,6 @@
     <string name="dialog_title_reset_osc">Đặt lại bố cục</string>
     <string name="dialog_text_reset_osc">Bạn có chắc chắn muốn xóa bố cục điều khiển trên màn hình đã lưu của mình không?</string>
     <string name="toast_reset_osc_success">Điều khiển trên màn hình đã được đặt lại về mặc định</string>
-    <string name="title_osc_opacity">Thay đổi độ mờ của điều khiển trên màn hình</string>
     <string name="summary_osc_opacity">Làm cho các điều khiển trên màn hình trong suốt hơn/ít hơn</string>
     <string name="dialog_title_osc_opacity">Thay đổi độ mờ</string>
     <string name="suffix_osc_opacity">%</string>
@@ -277,8 +266,6 @@
     <string name="summary_checkbox_reduce_refresh_rate">Tốc độ làm mới màn hình thấp hơn có thể tiết kiệm năng lượng với chi phí tăng thêm một số độ trễ video</string>
     <string name="title_checkbox_disable_warnings">Tắt thông báo cảnh báo</string>
     <string name="summary_checkbox_disable_warnings">Tắt thông báo cảnh báo kết nối trên màn hình trong khi phát trực tuyến</string>
-    <string name="title_disable_frame_drop">Không bao giờ bỏ khung hình</string>
-    <string name="summary_disable_frame_drop">Có thể giảm hiện tượng giật nhẹ trên một số thiết bị, nhưng có thể tăng độ trễ</string>
     <string name="title_video_format">Thay đổi cài đặt codec</string>
     <string name="summary_video_format">Các codec mới hơn có thể giảm yêu cầu băng thông video nếu thiết bị của bạn hỗ trợ chúng. Các lựa chọn codec có thể bị bỏ qua nếu không được phần mềm máy chủ hoặc GPU hỗ trợ.</string>
     <string name="title_enable_hdr">Bật HDR (Thử nghiệm)</string>
@@ -291,12 +278,6 @@
     <string name="summary_enable_post_stream_toast">Hiển thị thông báo thông tin độ trễ sau khi luồng kết thúc</string>
 
     <string name="category_help">Trợ giúp</string>
-    <string name="title_setup_guide">Hướng dẫn thiết lập</string>
-    <string name="summary_setup_guide">Xem hướng dẫn về cách thiết lập PC chơi game của bạn để phát trực tuyến</string>
-    <string name="title_troubleshooting">Hướng dẫn khắc phục sự cố</string>
-    <string name="summary_troubleshooting">Xem các mẹo để chẩn đoán và khắc phục các sự cố phát trực tuyến phổ biến</string>
-    <string name="title_privacy_policy">Chính sách quyền riêng tư</string>
-    <string name="summary_privacy_policy">Xem chính sách quyền riêng tư của Artemis</string>
     <string name="title_special_key_help">Trợ giúp phím đặc biệt</string>
     <string name="summary_special_key_help">Hướng dẫn về cách thiết lập các phím đặc biệt tùy chỉnh</string>
 
@@ -327,8 +308,6 @@
 
     <string name="title_frame_pacing">Định thời khung hình video</string>
     <string name="summary_frame_pacing">Chỉ định cách cân bằng độ trễ video và độ mượt</string>
-    <string name="pacing_warp">Warp Drive (Thử nghiệm)</string>
-    <string name="pacing_warp2">Warp 2 (Thử nghiệm)</string>
     <string name="pacing_latency">Ưu tiên độ trễ thấp nhất</string>
     <string name="pacing_balanced">Cân bằng</string>
     <string name="pacing_balanced_alt">Cân bằng với giới hạn FPS</string>
@@ -467,8 +446,6 @@
     <string name="summary_free_analog_stick_opacity">Mặc định chỉ hiển thị nền khi di chuyển cần gạt. Nếu bạn không thích, có thể điều chỉnh độ mờ.</string>
     <string name="title_free_analog_stick_opacity">Độ mờ nền của joystick tự do</string>
 
-    <string name="title_exdisplay_mode">Chế độ màn hình ngoài (Beta)</string>
-    <string name="summary_exdisplay_mode">Hiển thị hình ảnh stream trên màn hình ngoài, nút ảo và các điều khiển khác trên điện thoại.</string>
 
     <string name="title_top_center_display">Hiển thị ở giữa trên</string>
     <string name="summary_top_center_display">Khi độ phân giải không phải gốc, hình ảnh stream sẽ căn lên trên thay vì ở giữa.</string>
@@ -541,13 +518,9 @@
     <string name="title_checkbox_enable_sticky_modifier_key_virtual_keyboard">Giữ phím chức năng</string>
     <string name="summary_checkbox_enable_sticky_modifier_key_virtual_keyboard">Tự động giữ phím Shift, Ctrl... trên bàn phím ảo và bàn phím tùy chỉnh.</string>
     <string name="virtual_keyboard_hide">Ẩn\nBàn phím</string>
-    <string name="mouse_mode_multi_touch">Chạm đa điểm</string>
-    <string name="mouse_mode_absolute_touch">Chạm theo vị trí</string>
     <string name="mouse_mode_track_pad_natural">Bàn di chuột (Tự nhiên - Nhấn đúp để kéo)</string>
     <string name="mouse_mode_track_pad_gaming">Bàn di chuột (Game - Nhấn giữ để kéo)</string>
     <string name="mouse_mode_disabled">Tắt chuột</string>
-    <string name="mouse_mode_absolute_touch_swapped">Chạm theo vị trí (Đổi trái/phải chuột)</string>
-    <string name="keyboard_layout_set_1">Cấu hình 1</string>
     <string name="keyboard_layout_set_2">Cấu hình 2</string>
     <string name="keyboard_layout_set_3">Cấu hình 3</string>
     <string name="keyboard_layout_set_4">Cấu hình 4</string>
@@ -631,11 +604,43 @@
 
     <!-- Compliance -->
     <string name="category_basic_settings">Cài đặt cơ bản</string>
-    <string name="title_checkbox_stretch_video">Kéo giãn video</string>
 
     <string name="menu_button">Menu</string>
 
     <!-- New Strings -->
     <string name="title_enable_commit_text">Bật nhập commit-text (vuốt/giọng nói)</string>
     <string name="summary_enable_commit_text">Chuyển tiếp văn bản nhiều ký tự từ bàn phím ảo (gõ vuốt, gợi ý, nhập giọng nói). Có thể gây lỗi với trò chơi yêu cầu nhập từng phím.</string>
+    <string-array name="video_scale_mode_names">
+        <item>Fit</item>
+        <item>Fill</item>
+        <item>Stretch</item>
+    </string-array>
+    <string-array name="video_frame_pacing_names">
+        <item>Warp 2 (Thử nghiệm)</item>
+        <item>Warp Drive (Thử nghiệm)</item>
+        <item>@string/pacing_latency</item>
+        <item>@string/pacing_balanced</item>
+        <item>@string/pacing_balanced_alt</item>
+        <item>@string/pacing_smoothness</item>
+    </string-array>
+    <string-array name="keyboard_axi_names">
+        <item>Cấu hình 1</item>
+        <item>Cấu hình 1</item>
+        <item>Cấu hình 1</item>
+        <item>Cấu hình 1</item>
+        <item>Cấu hình 1</item>
+    </string-array>
+    <string-array name="mouse_mode_names">
+        <item>Chạm đa điểm</item>
+        <item>Chạm theo vị trí</item>
+        <item>@string/mouse_mode_track_pad_natural</item>
+        <item>@string/mouse_mode_track_pad_gaming</item>
+        <item>@string/mouse_mode_disabled</item>
+        <item>Chạm theo vị trí (Đổi trái/phải chuột)</item>
+    </string-array>
+    <string-array name="onscreen_keyboard_align_modes">
+        <item>Căn trái</item>
+        <item>Căn giữa</item>
+        <item>Căn phải</item>
+    </string-array>
 </resources>

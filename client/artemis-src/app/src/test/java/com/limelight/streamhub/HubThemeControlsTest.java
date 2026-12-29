@@ -20,6 +20,43 @@ import static org.junit.Assert.*;
 @Config(sdk=34, application=android.app.Application.class, qualifiers="mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class HubThemeControlsTest {
+    @Test public void motionUsesTheWindowsEaseOutTiming() {
+        android.view.animation.Interpolator curve = HubMotion.curve();
+        assertEquals(0f, curve.getInterpolation(0f), .001f);
+        assertEquals(.875f, curve.getInterpolation(.5f), .01f);
+        assertEquals(1f, curve.getInterpolation(1f), .001f);
+    }
+
+    @Test public void texturesAreStaticByDefaultAndAccessibilityOverridesMotion() {
+        Context context = RuntimeEnvironment.getApplication();
+        HubOptics clean = HubTheme.optics(context);
+        assertEquals(HubOptics.CLEAN, clean.material());
+        assertFalse(clean.enabled || clean.shimmer || clean.reveal);
+        HubOptics soft = clean.withMaterial(HubOptics.SOFT);
+        assertTrue(soft.fieldIntensity() < soft.intensity);
+        assertFalse(HubAurora.shouldAnimate(34,true,true,true,false,false,false,soft.enabled,soft.flow,0));
+        HubOptics dynamic = soft.withMaterial(HubOptics.DYNAMIC);
+        assertEquals(1, dynamic.flow);
+        assertFalse(dynamic.shimmer);
+        dynamic.save(context);
+        var resolver = context.getContentResolver();
+        android.provider.Settings.Global.putFloat(resolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+        assertTrue(HubMotion.reduced(context));
+        assertFalse(HubTheme.decorativeMotion(context));
+        android.provider.Settings.Global.putFloat(resolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        android.provider.Settings.Secure.putInt(resolver, "high_text_contrast_enabled", 1);
+        assertTrue(HubMotion.highContrast(context));
+        assertFalse(HubTheme.decorativeMotion(context));
+        for (int theme : new int[]{HubTheme.LIGHT, HubTheme.DARK}) {
+            HubTheme.setMode(context, theme);
+            assertEquals(HubTheme.text(context), HubTheme.muted(context));
+            assertEquals(HubTheme.controlBorder(context), HubTheme.border(context));
+            assertTrue(ColorUtils.calculateContrast(HubTheme.text(context), HubTheme.surface(context)) >= 7);
+        }
+    }
+
     @Test public void appearancePreferencesRestoreCustomColorsAndAnchor() {
         Context context = RuntimeEnvironment.getApplication();
         try {
@@ -42,7 +79,7 @@ public class HubThemeControlsTest {
             assertFalse(HubTheme.decorativeMotion(context));
         } finally {
             HubOptics.DEFAULT.save(context);
-            assertTrue(HubTheme.optics(context).enabled);
+            assertFalse(HubTheme.optics(context).enabled);
         }
     }
 
@@ -59,8 +96,69 @@ public class HubThemeControlsTest {
         for (int i = 0; i < 3; i++) group.getChildAt(i).animate().cancel();
     }
 
+    @Test public void buttonsKeepRoundedOutlinesAndTonalEdgesWithoutSystemShadows() {
+        Context context = RuntimeEnvironment.getApplication();
+        for (int theme : new int[]{HubTheme.LIGHT, HubTheme.DARK}) {
+            HubTheme.setMode(context, theme);
+            for (boolean primary : new boolean[]{false, true}) {
+                Button button = new Button(context);
+                button.setOutlineProvider(android.view.ViewOutlineProvider.BOUNDS);
+                button.setTranslationZ(4f);
+                HubButtons.apply(button, primary);
+                int normal = primary ? HubTheme.primary(context) : HubTheme.selected(context);
+                int pressed = primary ? HubTheme.primaryPressed(context) : HubTheme.pressed(context);
+                for (boolean held : new boolean[]{false, true, false}) {
+                    button.setPressed(held);
+                    Bitmap image = render(button, 120, 48);
+                    assertNoSystemShadow(button);
+                    android.graphics.Outline outline = new android.graphics.Outline();
+                    button.getOutlineProvider().getOutline(button, outline);
+                    assertTrue(outline.canClip());
+                    assertEquals(HubUiKit.dp(context, HubTheme.CONTROL_RADIUS), outline.getRadius(), .01f);
+                    assertEquals(Color.TRANSPARENT, image.getPixel(0, 0));
+                    assertEquals(held ? pressed : normal, image.getPixel(60, 24));
+                    if (!primary) assertNotEquals(image.getPixel(1, 24), image.getPixel(0, 24));
+                    image.recycle();
+                }
+            }
+        }
+    }
+
+    @Test public void liftedCardsKeepTheirOutlineAndElevation() {
+        Context context = RuntimeEnvironment.getApplication();
+        HubTheme.setMode(context, HubTheme.LIGHT);
+        LinearLayout card = new LinearLayout(context);
+        card.setBackground(new HubGlass(context, HubTheme.CARD_RADIUS));
+        HubUiKit.lift(card, 5);
+        card.measure(View.MeasureSpec.makeMeasureSpec(180, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(88, View.MeasureSpec.EXACTLY));
+        card.layout(0, 0, 180, 88);
+        android.graphics.Outline cardOutline = new android.graphics.Outline();
+        card.getOutlineProvider().getOutline(card, cardOutline);
+        assertTrue(cardOutline.canClip());
+        assertEquals(HubUiKit.dp(context, 5), card.getElevation(), .01f);
+    }
+
+    @Test public void transparentSettingRowsDoNotCastCardShadows() {
+        Context context = RuntimeEnvironment.getApplication();
+        LinearLayout row = new LinearLayout(context);
+        row.setTranslationZ(4f);
+        HubButtons.rowFeedback(row);
+        assertNoSystemShadow(row);
+        Button action = new Button(context);
+        HubButtons.settingAction(action);
+        assertNoSystemShadow(action);
+    }
+
+    private static void assertNoSystemShadow(View view) {
+        assertNull(view.getStateListAnimator());
+        assertEquals(0f, view.getElevation(), 0f);
+        assertEquals(0f, view.getTranslationZ(), 0f);
+    }
+
     @Test public void dialogsInstallGlassAndStreamFallbackHidesRawVideoBeforeShow() {
         Context context = RuntimeEnvironment.getApplication();
+        HubOptics.DEFAULT.withMaterial(HubOptics.SOFT).save(context);
         for (boolean streaming : new boolean[]{false, true}) {
             android.app.AlertDialog dialog = (streaming ? HubStreamUi.dialog(context) : HubStreamUi.hubDialog(context))
                     .setTitle("Preview").create();
@@ -80,6 +178,11 @@ public class HubThemeControlsTest {
         Context context = RuntimeEnvironment.getApplication();
         for (int theme : new int[]{HubTheme.LIGHT, HubTheme.DARK}) {
             HubTheme.setMode(context, theme);
+            for (int fill : new int[]{HubTheme.background(context), HubTheme.surface(context),
+                    HubTheme.field(context), HubTheme.selected(context)}) {
+                assertTrue(ColorUtils.calculateContrast(HubTheme.muted(context), fill) >= 4.5);
+                assertTrue(ColorUtils.calculateContrast(HubTheme.accent(context), fill) >= 4.5);
+            }
             for (int fill : new int[]{HubTheme.primary(context), HubTheme.primaryHover(context), HubTheme.primaryPressed(context)})
                 assertTrue(ColorUtils.calculateContrast(Color.WHITE, fill) >= 4.5);
             for (int fill : new int[]{HubTheme.surface(context), HubTheme.field(context), HubTheme.hover(context), HubTheme.pressed(context)})
@@ -95,6 +198,7 @@ public class HubThemeControlsTest {
 
     @Test public void saverChangesGlassToAnOpaqueSurface() {
         Context context = RuntimeEnvironment.getApplication();
+        HubOptics.DEFAULT.withMaterial(HubOptics.SOFT).save(context);
         android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
         HubGlass glass = new HubGlass(context, 16);
         glass.setBounds(0, 0, 180, 120);
@@ -114,15 +218,33 @@ public class HubThemeControlsTest {
         }
     }
 
-    @Test public void primarySelectedStateKeepsWhiteTextOnBlue() {
+    @Test public void primarySelectedStateHasContrastingInkOnBlue() {
         Context context = RuntimeEnvironment.getApplication();
         for (int theme : new int[]{HubTheme.LIGHT, HubTheme.DARK}) {
             HubTheme.setMode(context, theme);
             Button button = new Button(context); HubButtons.apply(button, true); button.setSelected(true);
             Bitmap image = render(button, 180, 48);
-            assertEquals(HubTheme.primaryPressed(context), image.getPixel(12, 24));
+            int selected = image.getPixel(12, 24);
+            assertTrue(ColorUtils.calculateContrast(button.getCurrentTextColor(), selected) >= 4.5);
+            assertEquals(HubTheme.primaryPressed(context), selected);
             assertEquals(Color.WHITE, button.getCurrentTextColor());
             image.recycle();
+        }
+    }
+
+    @Test public void heldButtonsUseTheirTonalPressedSurface() {
+        Context context = RuntimeEnvironment.getApplication();
+        for (int theme : new int[]{HubTheme.LIGHT, HubTheme.DARK}) {
+            HubTheme.setMode(context, theme);
+            for (boolean primary : new boolean[]{false, true}) {
+                Button button = new Button(context);
+                HubButtons.apply(button, primary);
+                button.setPressed(true);
+                Bitmap image = render(button, 180, 48);
+                assertEquals(primary ? HubTheme.primaryPressed(context) : HubTheme.pressed(context),
+                        image.getPixel(12, 24));
+                image.recycle();
+            }
         }
     }
 

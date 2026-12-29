@@ -46,7 +46,7 @@ internal static class Program
                 var pages=(TabControl)window.FindName("Pages"); pages.SelectedItem=window.FindName("SettingsPage");
                 var categories=(TabControl)window.FindName("SettingsCategories");
                 Check(AppContext.TryGetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport",out bool pointerSupport) && pointerSupport,"pointer touch stack enabled before WPF startup");
-                Check(categories.Items.Count==7,"seven distinct settings categories");
+                Check(categories.Items.Count==6,"six distinct settings categories after moving shortcuts to the handbook");
                 foreach (int theme in new[]{1,2})
                 {
                     ((ComboBox)window.FindName("ThemeChoice")).SelectedIndex=theme;
@@ -71,7 +71,9 @@ internal static class Program
                 typeof(MainWindow).GetMethod("OpenFileAccessSettings_Click",BindingFlags.Instance|BindingFlags.NonPublic)!
                     .Invoke(window,[window,new RoutedEventArgs()]); window.UpdateLayout();Pump();
                 Check(((Grid)window.FindName("DevicePermissionsDialog")).Visibility==Visibility.Visible && ((StackPanel)window.FindName("FileAccessDetails")).IsVisible,"file settings shortcut opens device permission dialog");
-                Check(((TextBlock)window.FindName("ReceiveDirectoryText")).Text=="请选择电脑接收文件夹","receive-directory entry follows file state");
+                Check(((TextBlock)window.FindName("ReceiveDirectoryText")).Text=="未选择" &&
+                    ((TextBlock)window.FindName("FileDirectoryText")).Text=="未选择" &&
+                    ((Button)window.FindName("FileOpenDirectoryButton")).IsEnabled,"empty receive directory is explicit in both views and still actionable");
 
                 // Real bubbling event: the child handles MouseMove, the viewer must still receive it.
                 var dictionary=new ResourceDictionary{Source=new Uri("pack://application:,,,/InPalm;component/DesktopChrome.xaml")};

@@ -30,7 +30,7 @@ jobs:
       - name: Check desktop input policy without accessing the desktop
         shell: pwsh
         run: |
-          dotnet run --project tests/desktop-input/DesktopInputChecks.csproj -c Release -- service/bin/Release/net8.0-windows/串流中心后台.dll
+          dotnet run --project tests/desktop-input/DesktopInputChecks.csproj -c Release -- service/bin/Release/net8.0-windows/InPalm.Service.dll
           if ($LASTEXITCODE -ne 0) { throw 'Desktop policy checks failed' }
       - name: Check themes, dropdown geometry and nested Escape handling offscreen
         shell: pwsh

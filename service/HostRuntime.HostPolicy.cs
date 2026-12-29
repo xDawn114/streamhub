@@ -14,7 +14,9 @@ internal sealed partial class HostRuntime
     private string? _loginPreparationLease;
     private int _loginNotReadyAttempts;
     private DateTimeOffset _loginRetryAt;
-    private string? _desktopStatusDiagnostic, _lastAutoLoginKey;
+    private string? _desktopStatusDiagnostic;
+    private bool _desktopProbeHealthy;
+    private (long Generation, bool Quiet, string Details) _lastAutoLoginKey;
     private DateTimeOffset _lastAutoLoginLogAt;
 
     private HostPolicySnapshot HostPolicy()
@@ -95,6 +97,7 @@ internal sealed partial class HostRuntime
                 var observed = await RequestDesktopInputAsync(null, false, token, value => diagnostic = value);
                 _desktopInputState = observed.Desktop; _desktopInputReadAt = DateTimeOffset.UtcNow;
                 _desktopStatusDiagnostic = diagnostic;
+                _desktopProbeHealthy = observed.Login.State is "unlocked" or "status";
             }
             catch (Exception ex)
             {
@@ -163,9 +166,12 @@ internal sealed partial class HostRuntime
             $" notReady={_loginNotReadyAttempts} used={_loginInputUsed.Contains(lease)}{error} diag=";
         // Use the helper's stable fields as the key, not the measured time of a poll.
         int timing = diagnostic?.IndexOf(" elapsedMs=", StringComparison.Ordinal) ?? -1;
-        string key = prefix + (timing >= 0 ? diagnostic![..timing] : diagnostic ?? "-");
+        // A failed probe can still know the desktop is unlocked. Keep its periodic diagnostics.
+        bool quiet = _desktopProbeHealthy && login.State == "status" && error is null &&
+            _desktopInputState is { Known: true, Locked: false, PasswordFocused: false };
+        var key = (_remoteSession.Generation, quiet, prefix + (timing >= 0 ? diagnostic![..timing] : diagnostic ?? "-"));
         var now = DateTimeOffset.UtcNow;
-        if (!attempted && key == _lastAutoLoginKey && now - _lastAutoLoginLogAt <= TimeSpan.FromSeconds(5)) return;
+        if (!attempted && key == _lastAutoLoginKey && (quiet || now - _lastAutoLoginLogAt <= TimeSpan.FromSeconds(5))) return;
         try { Log(prefix + (diagnostic ?? "-")); }
         catch (UnauthorizedAccessException) { return; }
         _lastAutoLoginKey = key;

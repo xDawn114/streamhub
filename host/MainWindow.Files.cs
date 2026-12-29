@@ -13,6 +13,23 @@ public partial class MainWindow
     private int _filePermissionVersion;
     private string? _fileTargetClientId;
     private sealed record FileDeviceChoice(string ClientId, string Label);
+    private static BrowseRoot[] SharedFolders(TransferSettings settings) => settings.BrowseRoots ??
+        (string.IsNullOrEmpty(settings.ReceiveDirectory) ? [] :
+            [new("legacy", "接收文件夹", settings.ReceiveDirectory, "")]);
+
+    private string SharedFolderSummary(TransferDevice? device)
+    {
+        if (_fileSnapshot is null) return "共享目录状态暂不可用";
+        var settings = _fileSnapshot.Settings;
+        if (!settings.Enabled || !settings.BrowseEnabled) return "未开启目录共享";
+        if (device is null) return "选择设备后查看可浏览的目录";
+        if (!device.Allowed) return "此设备尚无文件访问权限";
+        var roots = SharedFolders(settings);
+        if (roots.Length == 0) return "尚未添加可浏览的目录";
+        var names = string.Join("、", roots.Take(3).Select(r => r.Name));
+        return $"可浏览目录（{roots.Length}）：{names}" + (roots.Length > 3 ? "…" : "");
+    }
+
     private async Task RefreshFilesAsync()
     {
         var permissionVersion = _filePermissionVersion;
@@ -30,9 +47,7 @@ public partial class MainWindow
         _fileSnapshot = JsonSerializer.Deserialize<TransferSnapshot>(response.PayloadJson, RuntimeProtocol.JsonOptions);
         if (_fileSnapshot is null) return;
         var selectedRoot = BrowseRootList.SelectedValue as string;
-        var roots = _fileSnapshot.Settings.BrowseRoots ??
-            (string.IsNullOrEmpty(_fileSnapshot.Settings.ReceiveDirectory) ? [] :
-                new BrowseRoot[] { new("legacy", "接收文件夹", _fileSnapshot.Settings.ReceiveDirectory, "") });
+        var roots = SharedFolders(_fileSnapshot.Settings);
         BrowseRootList.ItemsSource = roots.Select(x => new { x.Id, Label = string.Equals(
             x.Name.TrimEnd('\\', '/'), x.Path.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)
             ? x.Path : x.Name + " · " + x.Path }).ToArray();
@@ -40,7 +55,7 @@ public partial class MainWindow
         BrowseFilesCheck.IsChecked = _fileSnapshot.Settings.BrowseEnabled;
         BrowseFilesCheck.IsEnabled = _fileSnapshot.Settings.Enabled;
         FileStateText.Text = _fileSnapshot.Settings.Enabled ? "" : "文件传输未开启";
-        FileDirectoryText.Text = string.IsNullOrEmpty(_fileSnapshot.Settings.ReceiveDirectory) ? "请选择电脑接收文件夹" : _fileSnapshot.Settings.ReceiveDirectory;
+        FileDirectoryText.Text = string.IsNullOrEmpty(_fileSnapshot.Settings.ReceiveDirectory) ? "未选择" : _fileSnapshot.Settings.ReceiveDirectory;
         ReceiveDirectoryText.Text = FileDirectoryText.Text;
         OpenReceiveDirectoryButton.IsEnabled = !string.IsNullOrEmpty(_fileSnapshot.Settings.ReceiveDirectory);
         FileOpenDirectoryButton.IsEnabled = true;
@@ -81,7 +96,7 @@ public partial class MainWindow
         while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
         return value.ToString(unit == 0 ? "0" : "0.#") + " " + units[unit];
     }
-    private static string FileState(string state) => state switch { "receiving" => "接收中/可续传", "staging" => "正在暂存", "ready" => "待平板接收",
+    private static string FileState(string state) => state switch { "receiving" => "接收中/可续传", "staging" => "正在暂存", "ready" => "待设备接收",
         "publishing" or "copying" => "正在校验保存", "completed" => "已完成", "cancelled" => "已取消", "failed" => "失败", _ => "未完成" };
     private void RefreshFiles_Click(object sender, RoutedEventArgs e) => _ = RunAction(RefreshFilesAsync);
     private void EnableFiles_Click(object sender, RoutedEventArgs e) => _ = RunAction(() => ChooseReceiveDirectoryAsync(enableFiles: true));
@@ -96,7 +111,8 @@ public partial class MainWindow
         var picker = new OpenFolderDialog { Title = "选择电脑接收文件夹", DefaultDirectory = downloads,
             FolderName = suggested, InitialDirectory = Directory.Exists(suggested) ? suggested : downloads };
         if (picker.ShowDialog(this) != true) return;
-        if (System.Windows.MessageBox.Show(this, "将电脑接收目录设为：\n" + picker.FolderName + "\n\n此操作不新增浏览目录，也不授予删除权限。", "修改接收目录", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        string prompt = enableFiles && _fileSnapshot?.Settings.Enabled != true ? "开启文件传输，并将电脑接收目录设为：" : "将电脑接收目录设为：";
+        if (System.Windows.MessageBox.Show(this, prompt + "\n" + picker.FolderName + "\n\n请在设备权限中核对可浏览的目录和上传、删除权限。", "修改接收目录", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         await CommandAsync(new("files-configure", FilePath: picker.FolderName, TransferEnabled: enableFiles || _fileSnapshot?.Settings.Enabled == true));
         await RefreshFilesAsync();
     }
@@ -136,7 +152,7 @@ public partial class MainWindow
     { await CommandAsync(new("files-configure", TransferEnabled: false)); await RefreshFilesAsync(); });
     private void GrantFiles_Click(object sender, RoutedEventArgs e) => _ = RunAction(async () =>
     {
-        if (FileDeviceBox.SelectedValue is not string clientId) { ShowFeedback("请先从平板“文件”页连接电脑。", error: true); return; }
+        if (FileDeviceBox.SelectedValue is not string clientId) { ShowFeedback("请先在手机或平板上打开「文件与传图」并连接这台电脑。", error: true); return; }
         bool allow = (sender as System.Windows.Controls.Button)?.Tag as string == "allow";
         if (_fileSnapshot?.Devices.FirstOrDefault(x => x.ClientId == clientId)?.UsesDevicePermissions == true)
         {
@@ -153,15 +169,51 @@ public partial class MainWindow
         if (allow && System.Windows.MessageBox.Show(this,"信任所选设备访问文件？请核对设备名称与核对码。上传和删除权限单独控制。","信任文件设备",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         await CommandAsync(new("files-grant", ClientId: clientId, TransferEnabled: allow)); await RefreshFilesAsync();
     });
-    private void SendFile_Click(object sender, RoutedEventArgs e) => _ = RunAction(async () =>
+    private void FileDropZone_DragOver(object sender, System.Windows.DragEventArgs e)
+    {
+        e.Handled = true;
+        e.Effects = SendFileButton.IsEnabled && e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop, false)
+            ? e.AllowedEffects & System.Windows.DragDropEffects.Copy : System.Windows.DragDropEffects.None;
+    }
+
+    private void FileDropZone_Drop(object sender, System.Windows.DragEventArgs e)
+    {
+        FileDropZone_DragOver(sender, e);
+        if (e.Effects == System.Windows.DragDropEffects.None) return;
+        if (e.Data.GetData(System.Windows.DataFormats.FileDrop, false) is not string[] { Length: 1 } paths ||
+            !Path.IsPathFullyQualified(paths[0]) || paths[0].StartsWith(@"\\") || !File.Exists(paths[0]))
+        {
+            e.Effects = System.Windows.DragDropEffects.None;
+            ShowFeedback("请一次拖入一个本地文件或图片，不支持文件夹。", error: true);
+            return;
+        }
+        _ = RunAction(() => SendSelectedFileAsync(paths[0]));
+    }
+
+    private void SendFile_Click(object sender, RoutedEventArgs e) => _ = RunAction(() => SendSelectedFileAsync(null));
+
+    private async Task SendSelectedFileAsync(string? path)
     {
         if (FileDeviceBox.SelectedValue is not string clientId || _fileSnapshot?.Settings.Enabled != true ||
-            _fileSnapshot.Devices.FirstOrDefault(x => x.ClientId == clientId)?.Allowed != true)
+            _fileSnapshot.Devices.FirstOrDefault(x => x.ClientId == clientId) is not { Allowed: true } device)
         { ShowFeedback("请在设备权限中开启文件访问。", error: true); return; }
-        var picker = new Microsoft.Win32.OpenFileDialog { Title = "选择发送到平板的文件", Multiselect = false, CheckFileExists = true };
-        if (picker.ShowDialog(this) != true) return;
-        await CommandAsync(new("files-stage", ClientId: clientId, FilePath: picker.FileName)); await RefreshFilesAsync();
-    });
+        if (path is null)
+        {
+            var picker = new Microsoft.Win32.OpenFileDialog { Title = "选择要发送的文件或图片", Multiselect = false, CheckFileExists = true };
+            if (picker.ShowDialog(this) != true) return;
+            path = picker.FileName;
+        }
+        else if (!await ShowGlassDialogAsync("确认发送", new System.Windows.Controls.TextBlock {
+            Text = $"将「{Path.GetFileName(path)}」发送到「{device.Name}」？", TextWrapping = TextWrapping.Wrap
+        }, "发送")) return;
+
+        await RefreshFilesAsync();
+        if (FileDeviceBox.SelectedValue as string != clientId || _fileSnapshot?.Settings.Enabled != true ||
+            !_fileSnapshot.Devices.Any(x => x.ClientId == clientId && x.Allowed && x.Name == device.Name))
+        { ShowFeedback("接收设备或权限已变更，请重新选择。", error: true); return; }
+        await CommandAsync(new("files-stage", ClientId: clientId, FilePath: path));
+        await RefreshFilesAsync();
+    }
     private void RemoveFileDevice_Click(object sender, RoutedEventArgs e) => _ = RunAction(async () =>
     { if (FileDeviceBox.SelectedValue is string clientId) await CommandAsync(new("files-remove", ClientId: clientId)); await RefreshFilesAsync(); });
     private void CancelFile_Click(object sender, RoutedEventArgs e) => _ = RunAction(async () =>
@@ -201,14 +253,14 @@ public partial class MainWindow
         if(FileUploadAllowed is null || FileDeleteAllowed is null)return;
         FileUploadAllowed.IsChecked=device?.UploadAllowed==true;FileDeleteAllowed.IsChecked=device?.DeleteAllowed==true;
         FileUploadAllowed.IsEnabled=FileDeleteAllowed.IsEnabled=device is not null;
-        FilePermissionStatus.Text=device is null ? "请先选择设备" : "权限已保存";
+        FilePermissionStatus.Text = "";
         FileGrantButton.Content = "信任此设备";
         FileGrantButton.IsEnabled = device is { Allowed: false };
         FileGrantButton.Visibility = device?.Allowed == true ? Visibility.Collapsed : Visibility.Visible;
         FileRevokeButton.IsEnabled = device?.Allowed == true;
         FileRevokeButton.Visibility = device?.Allowed == true ? Visibility.Visible : Visibility.Collapsed;
         FileRemoveButton.Visibility = device?.UsesDevicePermissions == true ? Visibility.Collapsed : Visibility.Visible;
-        FileTrustStatus.Text = device is null ? "请先选择设备" : device.Allowed ? "已信任文件访问，授权目录内无需逐次确认" : "尚未信任文件访问";
+        FileTrustStatus.Text = device is null ? "" : device.Allowed ? "已信任，访问授权目录无需逐次确认" : "尚未信任文件访问";
     }
     private void FilePermission_Changed(object sender,RoutedEventArgs e)
     {
@@ -219,7 +271,7 @@ public partial class MainWindow
         _ = RunAction(() => SaveFilePermissionsAsync(device, upload, delete));
     }
     private void AddBrowseRoot_Click(object sender,RoutedEventArgs e)=>_=RunAction(async()=>{
-        var picker=new OpenFolderDialog{Title="选择允许平板浏览的文件夹或磁盘"};
+        var picker=new OpenFolderDialog{Title="选择允许设备浏览的文件夹或磁盘"};
         if(picker.ShowDialog(this)!=true)return;
         if (System.Windows.MessageBox.Show(this,"允许已授权设备浏览和下载以下目录？\n"+picker.FolderName+"\n删除权限仍单独控制。","新增浏览目录",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         await CommandAsync(new("files-root-add",FilePath:picker.FolderName));await RefreshFilesAsync();

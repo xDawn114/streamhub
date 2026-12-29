@@ -102,9 +102,9 @@ public class HubDesktopInputTest {
         Activity a=activity();a.getSharedPreferences("streamhub-device",0).edit().putString("invitation","fixture-legacy")
                 .putString("deviceId","pc-legacy").putString("hostPolicyOwner","pc-legacy").putString("hostPolicyMode","legacy").commit();
         View content=HubLoginSettings.view(a,false,null);
-        Switch lock=(Switch)find(content,"退出远控后自动锁定电脑");assertNotNull(lock);assertFalse(lock.isChecked());lock.setChecked(true);
+        Switch lock=(Switch)find(content,"退出远程桌面后自动锁定电脑");assertNotNull(lock);assertFalse(lock.isChecked());lock.setChecked(true);
         assertTrue(a.getSharedPreferences("streamhub_controls",0).getBoolean("lock_on_exit",false));
-        assertTrue(((Switch)find(HubLoginSettings.view(a,false,null),"退出远控后自动锁定电脑")).isChecked());
+        assertTrue(((Switch)find(HubLoginSettings.view(a,false,null),"退出远程桌面后自动锁定电脑")).isChecked());
     }
     @Test public void credentialDialogProtectsItsWindowAndDoesNotPrepopulatePassword() {
         Activity a=activity();a.getSharedPreferences("streamhub-device",0).edit().putString("invitation","test-only").putString("deviceId","pc-A")

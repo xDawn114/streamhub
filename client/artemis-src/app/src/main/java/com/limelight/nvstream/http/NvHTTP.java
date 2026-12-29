@@ -1,5 +1,8 @@
 package com.limelight.nvstream.http;
 
+import android.os.SystemClock;
+import android.util.Log;
+
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -8,6 +11,7 @@ import java.io.Reader;
 import java.io.StringReader;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.Socket;
 import java.security.KeyManagementException;
@@ -51,10 +55,14 @@ import com.limelight.nvstream.http.PairingManager.PairState;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.utils.DeviceUtils;
 
+import okhttp3.Call;
 import okhttp3.ConnectionPool;
+import okhttp3.EventListener;
+import okhttp3.Handshake;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
@@ -87,6 +95,88 @@ public class NvHTTP {
     private X509TrustManager trustManager;
     private X509KeyManager keyManager;
     private X509Certificate serverCert;
+    private boolean startupTiming;
+
+    public void enableStartupTiming() {
+        startupTiming = true;
+    }
+
+    private static boolean isStartupRequest(String path) {
+        return "serverinfo".equals(path) || "launch".equals(path) || "resume".equals(path);
+    }
+
+    // One summary per call, without writing session diagnostics during the handshake.
+    static final class StartupTiming extends EventListener {
+        private enum Phase { TCP, TLS, HEADERS, BODY }
+        private final String path;
+        // Sum attempts within this call. An absent phase is distinct from a sub-millisecond one.
+        private final long[] durations = {-1, -1, -1, -1};
+        private long start, since;
+        private int connects;
+        private int httpCode = -1;
+        private Phase phase;
+        private Phase failed;
+
+        private StartupTiming(String path) { this.path = path; }
+
+        static EventListener forPath(String path) {
+            return isStartupRequest(path) ? new StartupTiming(path) : EventListener.NONE;
+        }
+
+        private void enter(Phase next) {
+            long now = SystemClock.elapsedRealtime();
+            if (phase != null) {
+                int index = phase.ordinal();
+                durations[index] = Math.max(0, durations[index]) + (now - since);
+            }
+            if (next == Phase.TCP || next == Phase.HEADERS) {
+                failed = null;
+                httpCode = -1;
+            }
+            phase = next;
+            since = now;
+        }
+
+        @Override public void callStart(Call call) { start = SystemClock.elapsedRealtime(); }
+        @Override public void connectStart(Call call, InetSocketAddress address, Proxy proxy) {
+            connects++;
+            enter(Phase.TCP);
+        }
+        @Override public void secureConnectStart(Call call) { enter(Phase.TLS); }
+        @Override public void secureConnectEnd(Call call, Handshake handshake) { enter(null); }
+        @Override public void connectEnd(Call call, InetSocketAddress address, Proxy proxy, Protocol protocol) {
+            enter(null);
+        }
+        @Override public void connectFailed(Call call, InetSocketAddress address, Proxy proxy,
+                                            Protocol protocol, IOException error) {
+            failPhase();
+        }
+        @Override public void requestHeadersEnd(Call call, Request request) { enter(Phase.HEADERS); }
+        @Override public void responseHeadersEnd(Call call, Response response) {
+            httpCode = response.code();
+            enter(Phase.BODY);
+        }
+        @Override public void responseBodyEnd(Call call, long byteCount) { enter(null); }
+        @Override public void responseFailed(Call call, IOException error) { failPhase(); }
+        @Override public void callEnd(Call call) { finish(false); }
+        @Override public void callFailed(Call call, IOException error) { finish(true); }
+
+        private void failPhase() {
+            if (phase != null) failed = phase;
+            enter(null);
+        }
+
+        private void finish(boolean failure) {
+            Phase failurePhase = phase != null ? phase : failed;
+            enter(null);
+            String ioFailure = failurePhase == null ? "other" : failurePhase.name();
+            Log.i("HubStartup", "event=media-http route=" + path + " connects=" + connects
+                    + " tcpMs=" + durations[Phase.TCP.ordinal()] + " tlsMs=" + durations[Phase.TLS.ordinal()]
+                    + " headersMs=" + durations[Phase.HEADERS.ordinal()] + " bodyMs=" + durations[Phase.BODY.ordinal()]
+                    + " elapsedMs=" + (since - start) + " httpCode=" + httpCode
+                    + " ioFailure=" + (failure ? ioFailure : "none"));
+        }
+    }
 
     /** Product automation has no human PIN entry wait, so failures must be bounded. */
     public void boundProductOperations() {
@@ -469,13 +559,15 @@ public class NvHTTP {
 
     // This hack is Android-specific but we do it on all platforms
     // because it doesn't really matter
-    private OkHttpClient performAndroidTlsHack(OkHttpClient client) {
+    private OkHttpClient performAndroidTlsHack(OkHttpClient client, String path) {
         // Doing this each time we create a socket is required
         // to avoid the SSLv3 fallback that causes connection failures
         try {
             SSLContext sc = SSLContext.getInstance("TLS");
             sc.init(new KeyManager[] { keyManager }, new TrustManager[] { trustManager }, new SecureRandom());
-            return client.newBuilder().sslSocketFactory(sc.getSocketFactory(), trustManager).build();
+            OkHttpClient.Builder builder = client.newBuilder().sslSocketFactory(sc.getSocketFactory(), trustManager);
+            if (startupTiming) builder.eventListener(StartupTiming.forPath(path));
+            return builder.build();
         } catch (NoSuchAlgorithmException | KeyManagementException e) {
             throw new RuntimeException(e);
         }
@@ -502,7 +594,7 @@ public class NvHTTP {
         if (requestBody == null) request = _builder.get().build();
         else request = _builder.post(requestBody).build();
 
-        Response response = performAndroidTlsHack(client).newCall(request).execute();
+        Response response = performAndroidTlsHack(client, path).newCall(request).execute();
 
         ResponseBody body = response.body();
         
@@ -516,7 +608,7 @@ public class NvHTTP {
         }
         
         if (response.code() == 404) {
-            throw new FileNotFoundException(completeUrl.toString());
+            throw new FileNotFoundException(isStartupRequest(path) ? "HTTP 404 (" + path + ")" : completeUrl.toString());
         }
         else {
             throw new HostHttpResponseException(response.code(), response.message());
@@ -537,13 +629,13 @@ public class NvHTTP {
             String respString = resp.string();
             resp.close();
 
-            if (verbose && !path.equals("serverinfo")) {
+            if (verbose && !startupTiming && !isStartupRequest(path)) {
                 LimeLog.info(getCompleteUrl(baseUrl, path, query)+" -> "+respString);
             }
 
             return respString;
         } catch (IOException e) {
-            if (verbose && !path.equals("serverinfo")) {
+            if (verbose && !startupTiming && !isStartupRequest(path)) {
                 LimeLog.warning(getCompleteUrl(baseUrl, path, query)+" -> "+e.getMessage());
                 e.printStackTrace();
             }
@@ -795,14 +887,19 @@ public class NvHTTP {
     }
     
     public LinkedList<NvApp> getAppList() throws HostHttpResponseException, IOException, XmlPullParserException {
+        return getAppList(false);
+    }
+
+    public LinkedList<NvApp> getAppList(boolean remoteRoute) throws IOException, XmlPullParserException {
+        // Each list fetch opens a new socket. Keep the longer TCP budget local to the tunnel.
+        OkHttpClient client = remoteRoute
+                ? httpClientLongConnectTimeout.newBuilder().connectTimeout(8, TimeUnit.SECONDS).build()
+                : httpClientLongConnectTimeout;
         if (verbose) {
-            // Use the raw function so the app list is printed
-            return getAppListByReader(new StringReader(getAppListRaw()));
+            return getAppListByReader(new StringReader(openHttpConnectionToString(client, getHttpsUrl(true), "applist")));
         }
-        else {
-            try (final ResponseBody resp = openHttpConnection(httpClientLongConnectTimeout, getHttpsUrl(true), "applist", null, null)) {
-                return getAppListByReader(new InputStreamReader(resp.byteStream()));
-            }
+        try (ResponseBody resp = openHttpConnection(client, getHttpsUrl(true), "applist", null, null)) {
+            return getAppListByReader(new InputStreamReader(resp.byteStream()));
         }
     }
 

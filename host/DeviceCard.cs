@@ -7,7 +7,7 @@ internal sealed record DeviceCard(
     string Id, string ClientId, string Name, string TypeText, string Icon,
     bool IndividuallyBound, bool Revoked, bool Online, string OnlineText, string LastContact,
     bool CanConnect, string ConnectReason, bool CanOpenFiles, string FileReason,
-    string? RequestId = null, string RequestState = "", string RequestMessage = "")
+    string? RequestId = null, string RequestState = "", string RequestMessage = "", string AccessSummary = "")
 {
     public string? CredentialId => IndividuallyBound ? Id : null;
     public string ShortId => Id.Length > 6 ? Id[^6..] : Id;

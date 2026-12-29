@@ -6,10 +6,11 @@ using Microsoft.AspNetCore.Http.Features;
 namespace StreamHub.Host.Runtime;
 
 /// <summary>Runs behind the product's existing bearer authorization and pinned HTTPS listener.</summary>
-public sealed class FileTransferApi(FileTransferVault vault, Action<HttpContext, string>? authorizeRegistration = null)
+public sealed class FileTransferApi(FileTransferVault vault, Action<HttpContext, string>? authorizeRegistration = null,
+    IFileShortcuts? shortcuts = null)
 {
     private sealed record Registration(string ClientId, string Name, string Key);
-    private sealed record Upload(string Name, long Size, string Sha256);
+    private sealed record Upload(string Name, long Size, string Sha256, string? FocusId = null, string? LeaseId = null);
     private sealed record BrowseRequest(string Path = "", int Offset = 0, string? RootId = null, string Sort = "name");
     private sealed record CompletionResult(bool Success, string Message);
     private sealed class CompletionJob(CancellationToken stopping)
@@ -20,7 +21,7 @@ public sealed class FileTransferApi(FileTransferVault vault, Action<HttpContext,
     private readonly object _completionGate = new();
     private readonly Dictionary<string, CompletionJob> _completions = new();
     private static object Public(TransferItem item) => new { item.Id, item.ClientId, item.Direction, item.Name, item.Size, item.Sha256, item.Offset, item.State };
-    public async Task HandleAsync(HttpContext context, CancellationToken token, CancellationToken stopping = default)
+    public async Task HandleAsync(HttpContext context, CancellationToken token, CancellationToken stopping = default, string? uploadCredential = null)
     {
         try
         {
@@ -50,8 +51,9 @@ public sealed class FileTransferApi(FileTransferVault vault, Action<HttpContext,
             }
             if (context.Request.Method == "POST" && segments is ["v1", "files", "fetch"])
             {
-                var request = await JsonAsync<BrowseRequest>(context, token);
-                var download = vault.OpenSharedDownload(clientId, key, request.Path, request.RootId);
+                var body = await JsonAsync<JsonElement>(context, token);
+                var request = body.Deserialize<BrowseRequest>(RuntimeProtocol.JsonOptions) ?? throw new TransferError(400, "文件信息无效。");
+                var download = vault.OpenSharedDownload(clientId, key, request.Path, request.RootId, ReadSelectionVersion(body));
                 // Staging a large file belongs to service lifetime, never to the short HTTP request.
                 _ = Task.Run(async () =>
                 {
@@ -68,7 +70,13 @@ public sealed class FileTransferApi(FileTransferVault vault, Action<HttpContext,
                 if (context.Request.Method == "GET")
                 { await Reply(context, new { success = true, tasks = vault.List(clientId, key).Select(Public).ToArray(), chunkBytes = FileTransferVault.ChunkBytes }, token); return; }
                 if (context.Request.Method == "POST")
-                { var spec = await JsonAsync<Upload>(context, token); await Reply(context, new { success = true, task = Public(vault.CreateUpload(clientId, key, spec.Name, spec.Size, spec.Sha256)) }, token); return; }
+                {
+                    var body = await JsonAsync<JsonElement>(context, token);
+                    var spec = body.Deserialize<Upload>(RuntimeProtocol.JsonOptions) ?? throw new TransferError(400, "文件信息无效。");
+                    var owner = await UploadOwnerAsync(body, spec, clientId, key, uploadCredential, token);
+                    var item = vault.CreateUpload(clientId, key, spec.Name, spec.Size, spec.Sha256, spec.FocusId, owner);
+                    await Reply(context, new { success = true, task = Public(item) }, token); return;
+                }
             }
             if (segments.Length is < 4 or > 5 || segments[0] != "v1" || segments[1] != "files" || segments[2] != "tasks") throw new TransferError(404, "文件接口不存在。");
             var id = segments[3];
@@ -109,10 +117,51 @@ public sealed class FileTransferApi(FileTransferVault vault, Action<HttpContext,
             }
             throw new TransferError(404, "文件接口不存在。");
         }
-        catch (TransferError error) { context.Response.StatusCode = error.Status; await Reply(context, new { success = false, message = error.Message }, token); }
+        catch (TransferError error)
+        {
+            context.Response.StatusCode = error.Status;
+            if (error.Reselect) await Reply(context, new { success = false, message = error.Message, reselect = true }, token);
+            else await Reply(context, new { success = false, message = error.Message }, token);
+        }
         catch (EndOfStreamException) { context.Response.StatusCode = 400; await Reply(context, new { success = false, message = "文件块未接收完整，请继续传输。" }, token); }
         catch (UnauthorizedAccessException) { context.Response.StatusCode = 403; await Reply(context, new { success = false, message = "电脑无法读取此共享目录或文件。" }, token); }
         catch (IOException) { context.Response.StatusCode = 409; await Reply(context, new { success = false, message = "共享文件已改变或暂时不可读，请刷新后重试。" }, token); }
+    }
+    private async Task<ShortcutOwner?> UploadOwnerAsync(JsonElement body, Upload spec, string clientId, string key,
+        string? credential, CancellationToken token)
+    {
+        if (!body.EnumerateObject().Any(p => p.Name.Equals("focusId", StringComparison.OrdinalIgnoreCase) ||
+            p.Name.Equals("leaseId", StringComparison.OrdinalIgnoreCase))) return null;
+        var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "size", "sha256", spec.FocusId is null ? "leaseId" : "focusId" };
+        if (body.EnumerateObject().Any(p => !fields.Remove(p.Name)) || fields.Count != 0)
+            throw new TransferError(400, "快捷上传只接受文件名、大小、校验值和一个会话或编辑框标识。");
+        if (spec.FocusId is not null)
+        {
+            if (shortcuts is null) throw new TransferError(503, "文件快捷操作暂不可用。");
+            var session = vault.UploadSession(clientId, key, credential, spec.FocusId);
+            return await shortcuts.UploadOwnerAsync(session, key, true, token).ConfigureAwait(false);
+        }
+        if (spec.LeaseId is not { Length: >= 8 and <= 128 } || spec.LeaseId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')))
+            throw new TransferError(400, "远控会话标识无效，请重新选择文件。");
+        // An inbox transfer may outlive the stream. A stale lease never grants a desktop action.
+        if (credential is null || shortcuts is null) return null;
+        try { return await shortcuts.UploadOwnerAsync(new(credential, spec.LeaseId, clientId), key, false, token).ConfigureAwait(false); }
+        catch (TransferError ex) when (ex.Status == 403) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private static string? ReadSelectionVersion(JsonElement body)
+    {
+        // Only an omitted field means an ordinary browser download.
+        string? version = null;
+        foreach (var field in body.EnumerateObject())
+        {
+            if (!field.Name.Equals("selectionVersion", StringComparison.OrdinalIgnoreCase)) continue;
+            if (version is not null || field.Value.ValueKind != JsonValueKind.String)
+                throw new TransferError(400, "所选文件版本无效，请重新选择文件。");
+            version = field.Value.GetString();
+        }
+        return version;
     }
     private void StartCompletion(TransferItem item, string clientId, string key, CancellationToken stopping)
     {

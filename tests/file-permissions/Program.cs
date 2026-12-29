@@ -121,5 +121,7 @@ inactiveRestored.Configure(false,"");
 Check(inactiveRestored.Snapshot().Settings.ReceiveDirectory==alternate,"turning off without a new directory preserves the saved path");
 Denied(()=>inactiveRestored.Configure(false,Path.Combine(root,"missing")),400,"invalid receive directory is rejected even while disabled");
 Check(inactiveRestored.Snapshot().Settings.ReceiveDirectory==alternate,"invalid directory leaves the saved configuration intact");
+ExplorerChecks.Run(Check);
+PasteChecks.Run(root, Check);
 File.WriteAllText(Path.Combine(root, "result.json"), JsonSerializer.Serialize(new { passed = true, checks, installedServiceCalls = 0 }));
 Console.WriteLine($"{checks} file permission checks passed.");

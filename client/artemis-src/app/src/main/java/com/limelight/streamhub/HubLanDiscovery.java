@@ -79,11 +79,11 @@ public final class HubLanDiscovery {
     }
 
     public String summary() {
-        if ("尚未查找".equals(stats.state)) return "尚未查找附近电脑。请先让电脑打开“绑定设备”。";
         if (!devices.isEmpty()) return "已发现 " + devices.size() + " 台电脑。选择电脑后，输入电脑显示的六位短码。";
-        return stats.interfaces == 0
-                ? "当前没有可用于查找的局域网。请连接同一网络，或使用电脑地址与短码。"
-                : "尚未发现可绑定的电脑。请确认两端处于同一网络，电脑已打开“绑定设备”。也可以直接填写电脑地址与短码。";
+        if ("尚未查找".equals(stats.state)) return "请先在电脑打开「绑定设备」，再查找附近电脑。";
+        if ("没有可用的局域网接口".equals(stats.state))
+            return "未找到可用的局域网。请连接电脑所在的 Wi-Fi 或开启 USB 网络共享，再点「重新查找」。";
+        return "没找到附近电脑。请确认两端在同一网络，电脑已打开「绑定设备」，再点「重新查找」。";
     }
 
     private final NsdManager manager;
@@ -255,7 +255,7 @@ public final class HubLanDiscovery {
                                                                         service.getServiceName()));
                                         show(
                                                 devices.isEmpty()
-                                                        ? "暂无附近电脑，可重试或使用电脑地址查找。"
+                                                        ? summary()
                                                         : "请选择电脑并输入它显示的短码。");
                                     }
                                 });
@@ -506,9 +506,7 @@ public final class HubLanDiscovery {
                                             if (devices.isEmpty())
                                                 listener.update(
                                                         new ArrayList<>(),
-                                                        counters.sent.get() > 0
-                                                                ? "本次未收到有效电脑回复。可重试、查看查找详情，或使用电脑地址与短码。"
-                                                                : "暂时无法发送查找请求，请检查本地网络或使用已有绑定连接。");
+                                                        summary());
                                             listener.finished();
                                         });
                             }

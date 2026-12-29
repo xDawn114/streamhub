@@ -12,6 +12,13 @@ using StreamHub.Host.Runtime;
 
 internal static class Program
 {
+    // Activate only this thread's fixture, even on a non-input desktop.
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint SetActiveWindow(nint window);
+
+    private static void ActivateFixture(Window window) =>
+        SetActiveWindow(new System.Windows.Interop.WindowInteropHelper(window).Handle);
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -22,20 +29,45 @@ internal static class Program
             new("remote", true, true, null, 48989, true, "Idle"),
             new("tablet", false, false, null, 49089, false, "Idle"),
             new(false, false, null, "Idle"), "preview", output, DateTimeOffset.UtcNow);
-        var window = new MainWindow(new RuntimeClient((_, _) => Task.FromResult(new RuntimeResponse(true, "fixture", status))),
-            Path.Combine(output, "preferences.json"))
+        var runtime = new RuntimeClient((_, _) => Task.FromResult(new RuntimeResponse(true, "fixture", status)));
+        var window = new MainWindow(runtime, Path.Combine(output, "preferences.json"))
         { Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
         try
         {
             window.Show();
             var combo = (ComboBox)window.FindName("ThemeChoice");
+            var texture = (ComboBox)window.FindName("TextureChoice");
             var motion = (CheckBox)window.FindName("ReduceMotionCheck");
             var pages = (TabControl)window.FindName("Pages");
             var backdrop = (AuroraBackdrop)window.FindName("Aurora");
             var card = (Border)window.FindName("HomeDeviceCard");
             var animated = typeof(AuroraBackdrop).GetProperty("IsAnimating", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            Check(texture.SelectedIndex == 0, "a first-run profile selects the pure background texture");
+            Check(!((CheckBox)window.FindName("OpticsEnabled")).IsChecked.GetValueOrDefault() &&
+                !backdrop.IsVisible && !(bool)animated.GetValue(backdrop)!,
+                "the first-run background is solid and schedules no animation");
+            pages.SelectedItem = window.FindName("SettingsPage");
+            ((TabControl)window.FindName("SettingsCategories")).SelectedItem = window.FindName("AppearanceSettingsCategory");
+            Pump();
+            DismissFixtureNotice(window);
+            Save(window, Path.Combine(output, "default-settings.png"));
+            foreach (string theme in new[] { "light", "dark" })
+            {
+                combo.SelectedIndex = theme == "light" ? 1 : 2;
+                Pump();
+                Check(texture.SelectedIndex == 0 && !backdrop.IsVisible && !(bool)animated.GetValue(backdrop)!,
+                    $"{theme}: changing theme keeps the clean texture inactive");
+                Check(!((Expander)window.FindName("AppearanceAdvanced")).IsExpanded, "advanced appearance is opt-in");
+                Save(window, Path.Combine(output, $"{theme}-pure.png"));
+                texture.SelectedIndex = 1;
+                Pump();
+                Check(!(bool)animated.GetValue(backdrop)!, $"{theme}: soft texture never requests a frame");
+                Save(window, Path.Combine(output, $"{theme}-soft.png"));
+                texture.SelectedIndex = 0;
+            }
             foreach (string state in new[] { "light", "dark", "high-contrast", "reduced" })
             {
+                texture.SelectedIndex = 2;
                 combo.SelectedIndex = state == "dark" ? 2 : 1;
                 motion.IsChecked = state == "reduced";
                 motion.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
@@ -56,11 +88,17 @@ internal static class Program
                 if (effects)
                 {
                     Color ResourceColor(string key) => ((SolidColorBrush)window.FindResource(key)).Color;
-                    foreach (var (key, alpha) in new[] { ("Accent", (byte)4), ("AccentHover", (byte)9), ("AccentPressed", (byte)9) })
+                    foreach (var (key, peak) in new[] { ("Accent", 4), ("AccentHover", 9), ("AccentPressed", 9) })
                     {
-                        var glow = Color.FromArgb(alpha, 244, 251, 255);
-                        Check(Contrast(Composite(glow, ResourceColor("OnAccent")), Composite(glow, ResourceColor(key))) >= 4.5,
-                            $"{state}: pointer glow preserves primary text contrast on {key}");
+                        var colors = window.FindResource(key) is LinearGradientBrush fillBrush
+                            ? fillBrush.GradientStops.Select(s => s.Color) : new[] { ResourceColor(key) };
+                        foreach (var rgb in colors)
+                        for (byte alpha = 0; alpha <= peak; alpha++)
+                        {
+                            var glow = Color.FromArgb(alpha, 244, 251, 255);
+                            Check(Contrast(Composite(glow, ResourceColor("OnAccent")), Composite(glow, rgb)) >= 4.5,
+                                $"{state}: primary text contrast on {key} at glow alpha {alpha}");
+                        }
                     }
                     var palette = (LinearGradientBrush)backdrop.Appearance!;
                     Color basis = palette.GradientStops[0].Color;
@@ -103,10 +141,58 @@ internal static class Program
             { Remote = status.Remote with { Streaming = true, BackendBusy = true } });
             window.Hide();
             Check(!(bool)animated.GetValue(backdrop)!, "hidden window schedules no frame timer");
+            VerifyLegacySettings(runtime, output);
             VerifyPopupTeardown(app, window);
             Console.WriteLine("Aurora theme, card contrast and inactive rendering checks passed.");
         }
         finally { window.DisposeWindow(); window.Close(); app.Shutdown(); }
+    }
+
+    private static void DismissFixtureNotice(MainWindow window)
+    {
+        var notice = (Border)window.FindName("FeedbackHost");
+        if (!notice.IsVisible) return;
+        var dismiss = ((Grid)notice.Child).Children.OfType<Button>().Single();
+        dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Pump();
+    }
+
+    private static void VerifyLegacySettings(RuntimeClient runtime, string output)
+    {
+        string path = Path.Combine(output, "legacy.json");
+        const string legacy = """
+            {"Theme":"dark","ReduceMotion":true,"Optics":{"Enabled":true,"Flow":0,"Palette":4,"Primary":1193046,
+             "Secondary":11259375,"Highlight":16777215,"Shimmer":false,"Location":6,"X":0.73,"Y":0.19,"Intensity":0.61}}
+            """;
+        File.WriteAllText(path, legacy);
+        var window = new MainWindow(runtime, path)
+            { Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            window.Show();
+            var texture = (ComboBox)window.FindName("TextureChoice");
+            Check(File.ReadAllText(path) == legacy && texture.SelectedIndex == 2 &&
+                ((ComboBox)window.FindName("OpticsPalette")).SelectedIndex == 4 &&
+                ((CheckBox)window.FindName("OpticsReveal")).IsChecked == true,
+                "partial legacy settings load without being rewritten or losing their previous defaults");
+            texture.SelectedIndex = 0;
+            texture.SelectedIndex = 2;
+            Check(((ComboBox)window.FindName("OpticsFlow")).SelectedIndex == 0 &&
+                ((AuroraBackdrop)window.FindName("Aurora")).Visibility == Visibility.Collapsed,
+                "re-enabling preserves continuous flow while reduced motion keeps the renderer hidden");
+            texture.SelectedIndex = 1;
+            Pump(450);
+            using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            var saved = json.RootElement.GetProperty("Optics");
+            Check(saved.GetProperty("Palette").GetInt32() == 4 && saved.GetProperty("Primary").GetUInt32() == 0x123456 &&
+                saved.GetProperty("Secondary").GetUInt32() == 0xABCDEF && saved.GetProperty("Highlight").GetUInt32() == 0xFFFFFF &&
+                saved.GetProperty("Intensity").GetDouble() == 0.61 && saved.GetProperty("Location").GetInt32() == 6 &&
+                saved.GetProperty("X").GetDouble() == .73 && saved.GetProperty("Y").GetDouble() == .19 &&
+                saved.GetProperty("Flow").GetInt32() == 2 && !saved.GetProperty("Reveal").GetBoolean() &&
+                !saved.GetProperty("Shimmer").GetBoolean(), "soft mode preserves legacy custom swatches, intensity and anchor");
+        }
+        finally { window.DisposeWindow(); window.Close(); }
+        Console.WriteLine("Legacy custom color and texture round-trip passed.");
     }
 
     private static void VerifyPopupTeardown(Application app, MainWindow window)
@@ -140,8 +226,8 @@ internal static class Program
         var start = Pixels(0, normal);
         var end = Pixels(Math.Tau, normal);
         Check(start.Zip(end).All(value => Math.Abs(value.First - value.Second) <= 1), "field phase wraps without a visible seam");
-        Check(start.Zip(Pixels(1.4, normal)).Count(value => Math.Abs(value.First - value.Second) > 7) > 1000,
-            "independent wide clouds visibly change between phase samples");
+        int changes = start.Zip(Pixels(1.4, normal)).Count(value => Math.Abs(value.First - value.Second) > 7);
+        Check(changes > 1000, $"independent wide clouds visibly change between phase samples ({changes} channels on {basis})");
         foreach (string settings in new[] { normal, extremes })
         for (int phase = 0; phase < 7; phase++)
         {
@@ -171,6 +257,9 @@ internal static class Program
         var palette = (ComboBox)window.FindName("OpticsPalette");
         var location = (ComboBox)window.FindName("OpticsLocation");
         var tune = (CheckBox)window.FindName("OpticsTune");
+        var texture = (ComboBox)window.FindName("TextureChoice");
+        var shimmer = (CheckBox)window.FindName("OpticsShimmer");
+        var advanced = (Expander)window.FindName("AppearanceAdvanced");
         var card = (Border)window.FindName("HomeDeviceCard");
         var renderer = typeof(AuroraBackdrop).GetProperty("IsAnimating", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var frames = typeof(AuroraBackdrop).GetProperty("RenderedSteps", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -180,26 +269,53 @@ internal static class Program
         var move = pointer.GetType().GetMethod("Move", BindingFlags.NonPublic | BindingFlags.Instance)!;
         void Hit(CheckBox box, bool value) { box.IsChecked = value; box.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); }
 
-        window.Activate();
+        ActivateFixture(window);
+        Check(!advanced.IsExpanded && (string)((ComboBoxItem)texture.SelectedItem).Content == "动态",
+            "advanced appearance starts collapsed after the chosen texture is applied");
+        advanced.IsExpanded = true;
+        Pump();
         pages.SelectedItem = settings;
         Hit(motion, false);
         Pump();
         Check(frost.SelectedIndex == 1 && ((SolidColorBrush)card.Background).Color.A >= 212, "heavy frost is the default");
+        texture.SelectedIndex = 1;
+        Check(enabled.IsChecked == true && flow.SelectedIndex == 2 && reveal.IsChecked == false && shimmer.IsChecked == false &&
+            backdrop.IsVisible && !(bool)renderer.GetValue(backdrop)!, "soft texture is visible, static and free of pointer and shimmer effects");
+        Hit(shimmer, true);
+        Check(texture.SelectedIndex == 2, "shimmer alone makes a static field dynamic");
+        Hit(shimmer, false);
+        Check(texture.SelectedIndex == 1, "disabling the last effect restores soft texture");
+        texture.SelectedIndex = 2;
+        Check(flow.SelectedIndex == 1 && shimmer.IsChecked == false && reveal.IsChecked == false,
+            "dynamic defaults to interaction motion, without forcing shimmer or reveal");
+        Hit(reveal, true);
         frost.SelectedIndex = 0;
         Check(((SolidColorBrush)card.Background).Color.A < 212, "standard frost updates live");
         frost.SelectedIndex = 1;
         Hit(enabled, false);
-        Check(backdrop.Visibility == Visibility.Collapsed && ((SolidColorBrush)card.Background).Color.A == 255 &&
+        Check(texture.SelectedIndex == 0 && backdrop.Visibility == Visibility.Collapsed && ((SolidColorBrush)card.Background).Color.A == 255 &&
             !(bool)renderer.GetValue(backdrop)!, "master off yields solid and no timer");
         Hit(enabled, true);
         Check(location.SelectedIndex == 0 && (string)location.Items[0] == "中心柔光" &&
             (string)location.Items[4] == "对角双星" && (string)location.Items[5] == "自定义",
             "saved/default location zero is centered and the location menu excludes pointer settings");
-        palette.SelectedIndex = 3;
-        palette.SelectedIndex = 4;
-        var optics = typeof(MainWindow).GetProperty("Optics", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window)!;
-        Check((uint)optics.GetType().GetProperty("Primary")!.GetValue(optics)! == 0xF5AB64,
-            "direct Custom selection inherits the previous preset instead of stale colors");
+        (string Name, uint Primary, uint Secondary, uint Highlight)[] presets =
+        [
+            ("石板蓝", 0x47749C, 0x658694, 0x9AB2C1), ("冷杉绿", 0x4D796D, 0x729083, 0xADBDB1),
+            ("雾紫灰", 0x746F83, 0x968997, 0xC2B8C0), ("暖沙", 0xA57853, 0xB88B7D, 0xD7BCA1)
+        ];
+        Check(palette.Items.Count == 5 && (string)palette.Items[4] == "自定义", "custom colors retain index four");
+        for (int i = 0; i < presets.Length; i++)
+        {
+            var preset = presets[i];
+            Check((string)palette.Items[i] == preset.Name, $"preset {i} is {preset.Name}");
+            palette.SelectedIndex = i;
+            palette.SelectedIndex = 4;
+            var optics = typeof(MainWindow).GetProperty("Optics", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window)!;
+            uint Channel(string name) => (uint)optics.GetType().GetProperty(name)!.GetValue(optics)!;
+            Check(Channel("Primary") == preset.Primary && Channel("Secondary") == preset.Secondary &&
+                Channel("Highlight") == preset.Highlight, $"direct Custom selection inherits all three {preset.Name} colors");
+        }
         palette.SelectedIndex = 3;
         location.SelectedIndex = 4;
         flow.SelectedIndex = 0;
@@ -212,8 +328,9 @@ internal static class Program
         Check(!(bool)renderer.GetValue(backdrop)!, "minimize stops continuous flow");
         window.WindowState = WindowState.Normal;
         window.Left = window.Top = -20000;
-        window.Activate();
+        ActivateFixture(window);
         flow.SelectedIndex = 2;
+        Check(texture.SelectedIndex == 2 && reveal.IsChecked == true, "pointer alone keeps a static field classified as dynamic");
         Check(!(bool)renderer.GetValue(backdrop)!, "switching to static stops the renderer immediately");
         pages.SelectedItem = home;
         Pump(400);
@@ -226,7 +343,8 @@ internal static class Program
         Pump();
         Check((long)updates.GetValue(pointer)! == pointerFrames, "stationary pointer schedules no updates");
         Hit(reveal, false);
-        Check((int)count.GetValue(pointer)! == 0, "pointer switch clears the current highlight");
+        Check((int)count.GetValue(pointer)! == 0 && texture.SelectedIndex == 1,
+            $"pointer switch clears the current highlight (Reveal={reveal.IsChecked}, rims={count.GetValue(pointer)}, texture={texture.SelectedIndex})");
         Pump(450);
         using var preferences = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "preferences.json")));
         var saved = preferences.RootElement.GetProperty("Optics");
@@ -389,7 +507,7 @@ internal static class Program
 
     private static void VerifySettledMotion(MainWindow window, TabControl pages, CheckBox motion, ComboBox combo)
     {
-        window.Activate();
+        ActivateFixture(window);
         Pump();
         Check(window.IsActive && AppMotionAvailable(), "fixture is active with system animations enabled");
         motion.IsChecked = false;
@@ -444,7 +562,7 @@ internal static class Program
         var other = new Window { Left = -20000, Top = -20000, Width = 80, Height = 80, ShowInTaskbar = false };
         try
         {
-            other.Show(); other.Activate(); Pump();
+            other.Show(); ActivateFixture(other); Pump();
             Check(!window.IsActive, "fixture deactivates before the inactive checks");
             pages.SelectedItem = window.FindName(names[1]);
             toggle.IsChecked = true;
@@ -502,7 +620,7 @@ internal static class Program
         motion.IsChecked = false;
         motion.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         ((ComboBox)window.FindName("OpticsFlow")).SelectedIndex = 1;
-        window.Activate();
+        ActivateFixture(window);
         var home = (TabControl)window.FindName("Pages");
         home.SelectedItem = window.FindName("HomePage");
         Pump();
@@ -517,14 +635,27 @@ internal static class Program
             void Show(bool visible) => set.Invoke(null, [button, visible]);
             Show(true);
             Pump();
+            Check(window.IsActive && button.IsLoaded && button.IsVisible && !ScrollActivity.GetReduceMotion(button),
+                "the reveal fixture is active and motion is enabled before exit");
             Show(false);
-            Pump(45);
-            Check(button.IsVisible && !button.IsEnabled && !button.IsHitTestVisible && button.Opacity < 1,
+            // A busy dispatcher can deliver a 45 ms timer after the entire 130 ms exit.
+            var frame = new DispatcherFrame();
+            var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            void Sample(object? sender, EventArgs args)
+            {
+                if (button.Opacity < 1 || !button.IsVisible) frame.Continue = false;
+            }
+            timeout.Tick += (_, _) => frame.Continue = false;
+            CompositionTarget.Rendering += Sample;
+            timeout.Start();
+            try { Dispatcher.PushFrame(frame); }
+            finally { timeout.Stop(); CompositionTarget.Rendering -= Sample; }
+            Check(button.IsVisible && !button.IsEnabled && !button.IsHitTestVisible && button.Opacity is > 0 and < 1,
                 $"exit must fade with input disabled (visible={button.IsVisible}, enabled={button.IsEnabled}, hit test={button.IsHitTestVisible}, opacity={button.Opacity})");
             Show(true);
             Pump();
             Check(button.IsVisible && button.IsEnabled && button.IsHitTestVisible && button.Opacity == 1,
-                "reversing a reveal restores input and visibility");
+                $"reversing a reveal restores input and visibility (visible={button.IsVisible}, enabled={button.IsEnabled}, hit test={button.IsHitTestVisible}, opacity={button.Opacity})");
             Show(false);
             Pump();
             Check(button.Visibility == Visibility.Collapsed, "settled item releases its layout space");
@@ -536,7 +667,7 @@ internal static class Program
     {
         motion.IsChecked = false;
         motion.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-        window.Activate();
+        ActivateFixture(window);
         Pump();
         var steps = typeof(AuroraBackdrop).GetProperty("RenderedSteps", BindingFlags.Instance | BindingFlags.NonPublic)!;
         long Count() => (long)steps.GetValue(backdrop)!;

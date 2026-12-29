@@ -28,11 +28,15 @@ public final class HubRotationMonitor implements AutoCloseable {
     private final Runnable commit = this::commitRotation;
 
     private void commitRotation() {
-        if (!enabled || dispatched || !validSensorReading || activity.isFinishing() || activity.isDestroyed() || activity.isInPictureInPictureMode()) return;
-        if (!systemRotationUnlocked()) { cancelCandidate(); return; }
+        if (!enabled || dispatched || !validSensorReading || activity.isFinishing() || activity.isDestroyed()) return;
+        if (activity.isInPictureInPictureMode() || !systemRotationUnlocked()) { cancelCandidate(); return; }
         int rotation = display().getRotation();
         int degrees = toWindowsDegrees(naturalLandscape, rotation);
-        if (rotation != pendingRotation || degrees != pendingDegrees || degrees == preparedDegrees) return;
+        if (rotation != pendingRotation || degrees != pendingDegrees || degrees == preparedDegrees) {
+            // This callback has fired. A later reading of the same rotation needs a new debounce.
+            cancelCandidate();
+            return;
+        }
         dispatched = true;
         close();
         callback.reconnect(degrees);

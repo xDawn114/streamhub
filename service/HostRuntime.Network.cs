@@ -8,8 +8,37 @@ namespace StreamHub.Service;
 
 internal sealed partial class HostRuntime
 {
-    private void PublishNetworkStatus() => Volatile.Write(ref _networkSnapshot,
-        new(_network?.Running == true, _networkDesired, _network?.Running == true ? _network.Process.Id : null, _networkMessage));
+    private void PublishNetworkStatus(bool periodic = false)
+    {
+        var running = _network?.Running == true;
+        var next = new NetworkEngineStatus(running, _networkDesired, running ? _network!.Process.Id : null, _networkMessage);
+        // A no-op supervisor tick must not invalidate a slow status read. Commands always do.
+        if (!periodic || next != Volatile.Read(ref _networkSnapshot))
+            Volatile.Write(ref _networkSnapshot, next);
+    }
+
+    private void PublishObservedNetworkMessage(NetworkEngineStatus snapshot, string message)
+    {
+        if (!_networkGate.Wait(0)) return;
+        try
+        {
+            // A command or a newer observation may have finished while LocalAPI was responding.
+            if (!ReferenceEquals(snapshot, Volatile.Read(ref _networkSnapshot))) return;
+            _networkMessage = message;
+            Volatile.Write(ref _networkSnapshot, snapshot with { Message = message });
+        }
+        finally { _networkGate.Release(); }
+    }
+
+    internal static bool LegacyNetworkConflict(Func<bool> isRunning)
+    {
+        try { return isRunning(); }
+        catch (InvalidOperationException ex) when (ex.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 1115 })
+        {
+            // SCM can close before OnShutdown cancels the supervisor. Retry next tick if shutdown is aborted.
+            return false;
+        }
+    }
 
     private async Task SuperviseNetworkAsync(CancellationToken cancellationToken)
     {
@@ -22,7 +51,7 @@ internal sealed partial class HostRuntime
             }
             try
             {
-                if (_network?.Running == true && NetworkHandover.IsLegacyRunning())
+                if (_network?.Running == true && LegacyNetworkConflict(NetworkHandover.IsLegacyRunning))
                 {
                     await StopNetworkProcessAsync(cancellationToken);
                     _networkDesired = false;
@@ -40,7 +69,7 @@ internal sealed partial class HostRuntime
                     }
                 }
             }
-            finally { PublishNetworkStatus(); _networkGate.Release(); }
+            finally { PublishNetworkStatus(periodic: true); _networkGate.Release(); }
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
         }
     }
@@ -59,12 +88,14 @@ internal sealed partial class HostRuntime
             // Read-only LocalAPI calls must not wait behind startup or browser authorization.
             try
             {
+                var snapshot = Volatile.Read(ref _networkSnapshot);
                 var config = _transportSettings.Load();
                 if (command == "network-status")
                 {
-                    var snapshot = Volatile.Read(ref _networkSnapshot);
                     var observed = !config.Transport.UsesAccount || snapshot.Running
                         ? await _networkClient.GetStatusQuickAsync(cancellationToken, config) : null;
+                    if (config.Transport.UsesAccount && observed is { Available: true })
+                        PublishObservedNetworkMessage(snapshot, observed.StateText);
                     return new(true, observed?.StateText ?? snapshot.Message, PayloadJson: observed is null ? null :
                         JsonSerializer.Serialize(observed, RuntimeProtocol.JsonOptions));
                 }
@@ -148,10 +179,13 @@ internal sealed partial class HostRuntime
         _networkDrains = [DiscardOutputAsync(process.StandardOutput), DiscardOutputAsync(process.StandardError)];
         var callerToken = cancellationToken;
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        startup.CancelAfter(TimeSpan.FromSeconds(20));
+        // Recreating the Windows tunnel adapter can take just over 20 seconds after a restart.
+        startup.CancelAfter(TimeSpan.FromSeconds(30));
         cancellationToken = startup.Token;
         try
         {
+            // Keep the embedded tunnel draining when video encoding saturates the CPU.
+            process.PriorityClass = ProcessPriorityClass.AboveNormal;
             for (var attempt = 0; attempt < 16; attempt++)
             {
                 if (!_network.Running) throw new InvalidOperationException("内置组网组件提前退出，请修复安装或恢复原组网。");
@@ -189,11 +223,7 @@ internal sealed partial class HostRuntime
 
     private async Task StopNetworkProcessAsync(CancellationToken cancellationToken)
     {
-        var owned = _network;
-        _network = null;
-        var drains = _networkDrains;
-        _networkDrains = [];
-        if (owned is null) return;
+        if (_network is not { } owned) return;
         try
         {
             if (owned.Running)
@@ -201,19 +231,31 @@ internal sealed partial class HostRuntime
                 using var pause = new CancellationTokenSource(TimeSpan.FromSeconds(3));
                 try { await _networkClient.SetRunningAsync(false, pause.Token); }
                 catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException) { }
-                if (owned.Running) owned.Process.Kill(entireProcessTree: true);
-                using var exited = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                try { await owned.Process.WaitForExitAsync(exited.Token); } catch (OperationCanceledException) { }
             }
+            await TerminateOwnedNetworkAsync(owned);
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         { Log("组网组件停止提示：" + ex.Message); }
-        finally
-        {
-            owned.Dispose();
-            try { await Task.WhenAll(drains).WaitAsync(TimeSpan.FromSeconds(2)); } catch (TimeoutException) { }
-            _networkMessage = "异地连接已停止，授权状态已保留";
-        }
+        finally { await ReleaseNetworkAsync(owned); }
+    }
+
+    private static async Task TerminateOwnedNetworkAsync(OwnedProcess owned)
+    {
+        if (!owned.Running) return;
+        owned.Process.Kill(entireProcessTree: true);
+        using var exited = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await owned.WaitForExitAsync(exited.Token);
+    }
+
+    private async Task ReleaseNetworkAsync(OwnedProcess owned)
+    {
+        _network = null;
+        var drains = _networkDrains;
+        _networkDrains = [];
+        owned.Dispose();
+        try { await Task.WhenAll(drains).WaitAsync(TimeSpan.FromSeconds(2)); } catch (TimeoutException) { }
+        _networkMessage = "异地连接已停止，授权状态已保留";
     }
 
     private static async Task DiscardOutputAsync(StreamReader reader)

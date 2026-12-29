@@ -34,6 +34,21 @@ internal static class Program
         {
             Environment.ExitCode=LockWorkStation()?0:1;return;
         }
+        if (args.Length > 0 && args[0] == "--tablet-verify")
+        {
+            if (args.Length != 4 || !DisplayModeProbe.IsValidTabletPipeName(args[1]) ||
+                !int.TryParse(args[2], out var serverId) || serverId <= 0 ||
+                !Guid.TryParseExact(args[3], "N", out var output) || output == Guid.Empty)
+            { Environment.ExitCode = 2; return; }
+            try
+            {
+                await DisplayModeProbe.ServeVerifierAsync(args[1], serverId, mode => DisplayController.VerifyTabletMode(mode, output));
+            }
+            catch (ArgumentException) { Environment.ExitCode = 2; }
+            catch (Exception ex) when (ex is InvalidOperationException or OverflowException or IOException or UnauthorizedAccessException or System.TimeoutException)
+            { Environment.ExitCode = 1; }
+            return;
+        }
         if (args.Length == 7 && args[0] == "--tablet-display")
         {
             // Numeric capabilities and a process-authenticated pipe only. This
@@ -46,11 +61,11 @@ internal static class Program
             catch (Exception) { Environment.ExitCode = 1; }
             return;
         }
-        if (args.Length == 3 && args[0] == "--display-mode")
+        if (args.Length == 3 && args[0] is "--display-mode" or "--tablet-output")
         {
             if (!DisplayModeProbe.IsValidPipeName(args[1]) || !int.TryParse(args[2], out var serverId) || serverId <= 0)
             { Environment.ExitCode = 2; return; }
-            try { await DisplayModeProbe.WriteAsync(args[1], serverId); }
+            try { await DisplayModeProbe.WriteAsync(args[1], serverId, args[0] == "--tablet-output"); }
             catch (Exception) { Environment.ExitCode = 1; }
             return;
         }
@@ -78,6 +93,7 @@ internal static class Program
             // The service launches this fixed helper in winsta0\default; no caller
             // supplied path or display identifier is accepted here.
             try { DisplayController.DisableExtended(); }
+            catch (TabletDisplayClonedException) { Environment.ExitCode = TabletDisplayClonedException.ExitCode; }
             catch (Exception) { Environment.ExitCode = 1; }
             return;
         }

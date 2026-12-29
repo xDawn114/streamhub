@@ -52,7 +52,12 @@ public class NvConnection {
     private LimelightCryptoProvider cryptoProvider;
     private String uniqueId;
     private ConnectionContext context;
-    private static Semaphore connectionAllowed = new Semaphore(1);
+    private static final Semaphore connectionAllowed = new Semaphore(1);
+    private final Object lifecycleLock = new Object();
+    private volatile boolean stopped;
+    private Thread startupThread;
+    // Changes require both MoonBridge.class and lifecycleLock, in that order.
+    private boolean ownsBridge;
     private final boolean isMonkey;
     private final Context appContext;
     /** Optional numeric startup observer; unused by upstream/unmanaged sessions. */
@@ -109,18 +114,40 @@ public class NvConnection {
     }
 
     public void stop() {
-        // Interrupt any pending connection. This is thread-safe.
-        MoonBridge.interruptConnection();
-
-        // Moonlight-core is not thread-safe with respect to connection start and stop, so
-        // we must not invoke that functionality in parallel.
-        synchronized (MoonBridge.class) {
-            MoonBridge.stopConnection();
-            MoonBridge.cleanupBridge();
+        synchronized (lifecycleLock) {
+            if (!stopped) {
+                stopped = true;
+                if (ownsBridge) {
+                    // Native start holds MoonBridge.class. Interrupt before waiting for it,
+                    // while this instance still owns the global bridge.
+                    MoonBridge.interruptConnection();
+                } else if (startupThread != null) {
+                    startupThread.interrupt();
+                }
+            }
+            if (!ownsBridge) return;
         }
 
-        // Now a pending connection can be processed
-        connectionAllowed.release();
+        synchronized (MoonBridge.class) {
+            // Failed startup or a concurrent stop may have already released our bridge.
+            if (!ownsBridge) return;
+            try {
+                MoonBridge.stopConnection();
+            } finally {
+                releaseBridge();
+            }
+        }
+    }
+
+    private void releaseBridge() {
+        try {
+            MoonBridge.cleanupBridge();
+        } finally {
+            synchronized (lifecycleLock) {
+                ownsBridge = false;
+                connectionAllowed.release();
+            }
+        }
     }
 
     private InetAddress resolveServerAddress() throws IOException {
@@ -244,11 +271,16 @@ public class NvConnection {
     private boolean startApp() throws XmlPullParserException, IOException
     {
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
+        if (startupTimeline != null) h.enableStartupTiming();
 
         String serverInfo;
         startupBegin("app-serverinfo");
-        try { serverInfo = h.getServerInfo(true); }
+        try {
+            if (stopped) return false;
+            serverInfo = h.getServerInfo(true);
+        }
         finally { startupEnd("app-serverinfo"); }
+        if (stopped) return false;
 
         context.serverAppVersion = h.getServerVersion(serverInfo);
         if (context.serverAppVersion == null) {
@@ -262,7 +294,7 @@ public class NvConnection {
         // May be missing for older servers
         context.serverGfeVersion = h.getGfeVersion(serverInfo);
 
-        if (h.getPairState(serverInfo) != PairingManager.PairState.PAIRED) {
+        if (details.pairState != PairingManager.PairState.PAIRED) {
             context.connListener.displayMessage("Device not paired with computer");
             return false;
         }
@@ -281,7 +313,7 @@ public class NvConnection {
 
         // Check for a supported stream resolution
         if ((context.streamConfig.getWidth() > 4096 || context.streamConfig.getHeight() > 4096) &&
-                (h.getServerCodecModeSupport(serverInfo) & 0x200) == 0 && context.isNvidiaServerSoftware) {
+                (context.serverCodecModeSupport & 0x200) == 0 && context.isNvidiaServerSoftware) {
             context.connListener.displayMessage("Your host PC does not support streaming at resolutions above 4K.");
             return false;
         }
@@ -324,11 +356,13 @@ public class NvConnection {
         //
 
         NvApp app = context.streamConfig.getApp();
+        if (stopped) return false;
 
         // If the client did not provide an exact app ID, do a lookup with the applist
         if (!context.streamConfig.getApp().isInitialized()) {
             LimeLog.info("Using deprecated app lookup method - Please specify an app ID in your StreamConfiguration instead");
             app = h.getAppByName(context.streamConfig.getApp().getAppName());
+            if (stopped) return false;
             if (app == null) {
                 context.connListener.displayMessage("The app " + context.streamConfig.getApp().getAppName() + " is not in GFE app list");
                 return false;
@@ -336,10 +370,11 @@ public class NvConnection {
         }
 
         // If there's a game running, resume it
-        if (h.getCurrentGame(serverInfo) != 0 || (h.getCurrentGameUUID(serverInfo) != null && !h.getCurrentGameUUID(serverInfo).isEmpty())) {
+        if (details.runningGameId != 0 || (details.runningGameUUID != null && !details.runningGameUUID.isEmpty())) {
             try {
-                if (h.getCurrentGame(serverInfo) == app.getAppId() || Objects.equals(h.getCurrentGameUUID(serverInfo), app.getAppUUID())) {
+                if (details.runningGameId == app.getAppId() || Objects.equals(details.runningGameUUID, app.getAppUUID())) {
                     if (!launchAppTimed(h, "resume", app, context.negotiatedHdr)) {
+                        if (stopped) return false;
                         context.connListener.displayMessage("Failed to resume existing session");
                         return false;
                     }
@@ -350,6 +385,7 @@ public class NvConnection {
                     return quitAndLaunch(h, context);
                 }
             } catch (HostHttpResponseException e) {
+                if (stopped) return false;
                 if (e.getErrorCode() == 470) {
                     // This is the error you get when you try to resume a session that's not yours.
                     // Because this is fairly common, we'll display a more detailed message.
@@ -377,12 +413,15 @@ public class NvConnection {
 
     protected boolean quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,
             XmlPullParserException {
+        if (stopped) return false;
         try {
             if (!h.quitApp()) {
+                if (stopped) return false;
                 context.connListener.displayMessage("Failed to quit previous session! You must quit it manually");
                 return false;
             }
         } catch (HostHttpResponseException e) {
+            if (stopped) return false;
             if (e.getErrorCode() == 599) {
                 context.connListener.displayMessage("This session wasn't started by this device," +
                         " so it cannot be quit. End streaming on the original " +
@@ -401,6 +440,7 @@ public class NvConnection {
             throws IOException, XmlPullParserException {
         // Launch the app since it's not running
         if (!launchAppTimed(h, "launch", context.streamConfig.getApp(), context.negotiatedHdr)) {
+            if (stopped) return false;
             context.connListener.displayMessage("Failed to launch application");
             return false;
         }
@@ -414,46 +454,50 @@ public class NvConnection {
             throws IOException, XmlPullParserException {
         String key = "resume".equals(action) ? "app-resume" : "app-launch";
         startupBegin(key);
-        try { return http.launchApp(context, action, app.getAppUUID(), app.getAppId(), hdr); }
+        try { return !stopped && http.launchApp(context, action, app.getAppUUID(), app.getAppId(), hdr); }
         finally { startupEnd(key); }
     }
 
     public void start(final AudioRenderer audioRenderer, final VideoDecoderRenderer videoDecoderRenderer, final NvConnectionListener connectionListener)
     {
-        new Thread(new Runnable() {
-            public void run() {
+        Thread worker = new Thread(() -> {
+            String appName = context.streamConfig.getApp().getAppName();
+            try {
+                if (stopped) return;
                 context.connListener = connectionListener;
                 context.videoCapabilities = videoDecoderRenderer.getCapabilities();
-
-                String appName = context.streamConfig.getApp().getAppName();
-
+                if (stopped) return;
                 context.connListener.stageStarting(appName);
 
                 int tryCount = 0;
 
                 do {
+                    if (stopped) return;
                     boolean retry = false;
                     try {
                         boolean appStarted;
                         startupBegin("host-app-start");
-                        try { appStarted = startApp(); }
+                        try { appStarted = !stopped && startApp(); }
                         finally { startupEnd("host-app-start"); }
+                        if (stopped) return;
                         if (!appStarted) {
                             retry = context.connListener.stageFailed(appName, 0, 0);
-                            if (!retry) {
+                            if (!retry || stopped) {
                                 return;
                             }
                         }
                         context.connListener.stageComplete(appName);
                     } catch (HostHttpResponseException e) {
-                        e.printStackTrace();
+                        if (stopped) return;
+                        LimeLog.warning("Media startup rejected, status=" + e.getErrorCode());
                         context.connListener.displayMessage(e.getMessage());
                         retry = context.connListener.stageFailed(appName, 0, e.getErrorCode());
                         if (!retry) {
                             return;
                         }
                     } catch (XmlPullParserException | IOException e) {
-                        e.printStackTrace();
+                        if (stopped) return;
+                        LimeLog.warning("Media startup failed, type=" + e.getClass().getSimpleName());
                         context.connListener.displayMessage(e.getMessage());
                         retry = context.connListener.stageFailed(appName, MoonBridge.ML_PORT_FLAG_TCP_47984 | MoonBridge.ML_PORT_FLAG_TCP_47989, tryCount < 2 ? 0 : -408);
                         if (!retry) {
@@ -461,44 +505,73 @@ public class NvConnection {
                         }
                     }
 
+                    if (stopped) return;
                     if (!retry) break;
                     tryCount += 1;
 
                     try {
                         startupBegin("app-retry-backoff");
-                        sleep(2000);
-                    } catch (InterruptedException e) {
-                        throw new RuntimeException(e);
+                        if (!stopped) sleep(2000);
                     } finally { startupEnd("app-retry-backoff"); }
                 } while (tryCount < 5);
 
+                if (stopped) return;
                 if (tryCount >= 5) {
                     context.connListener.stageFailed(appName, 0, -408);
                     return;
                 }
 
-                ByteBuffer ib = ByteBuffer.allocate(16);
-                ib.putInt(context.riKeyId);
+                startNative(audioRenderer, videoDecoderRenderer, connectionListener);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                if (!stopped) {
+                    connectionListener.displayMessage(e.getMessage());
+                    connectionListener.stageFailed(appName, 0, 0);
+                }
+            } finally {
+                synchronized (lifecycleLock) {
+                    startupThread = null;
+                }
+            }
+        });
+        synchronized (lifecycleLock) {
+            if (stopped || startupThread != null || ownsBridge) return;
+            startupThread = worker;
+            worker.start();
+        }
+    }
 
-                // Acquire the connection semaphore to ensure we only have one
-                // connection going at once.
+    private void startNative(AudioRenderer audioRenderer, VideoDecoderRenderer videoDecoderRenderer,
+                             NvConnectionListener connectionListener) throws InterruptedException {
+        ByteBuffer ib = ByteBuffer.allocate(16);
+        ib.putInt(context.riKeyId);
+
+        boolean pendingPermit = false;
+        try {
+            startupBegin("connection-semaphore");
+            try {
+                if (stopped) return;
+                connectionAllowed.acquire();
+                pendingPermit = true;
+            } finally { startupEnd("connection-semaphore"); }
+            if (stopped) return;
+
+            startupBegin("native-lock-wait");
+            synchronized (MoonBridge.class) {
+                startupEnd("native-lock-wait");
+                if (stopped) return;
+                startupBegin("native-start");
+                boolean started = false;
                 try {
-                    startupBegin("connection-semaphore");
-                    connectionAllowed.acquire();
-                } catch (InterruptedException e) {
-                    context.connListener.displayMessage(e.getMessage());
-                    context.connListener.stageFailed(appName, 0, 0);
-                    return;
-                } finally { startupEnd("connection-semaphore"); }
-
-                // Moonlight-core is not thread-safe with respect to connection start and stop, so
-                // we must not invoke that functionality in parallel.
-                startupBegin("native-lock-wait");
-                synchronized (MoonBridge.class) {
-                    startupEnd("native-lock-wait");
-                    startupBegin("native-start");
-                    MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
-                    int ret = MoonBridge.startConnection(context.serverAddress.address,
+                    synchronized (lifecycleLock) {
+                        if (stopped) return;
+                        // Only the bridge owner may interrupt native startup or release its permit.
+                        ownsBridge = true;
+                        pendingPermit = false;
+                        MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
+                    }
+                    if (stopped) return;
+                    started = MoonBridge.startConnection(context.serverAddress.address,
                             context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
                             context.serverCodecModeSupport,
                             context.negotiatedWidth, context.negotiatedHeight,
@@ -510,18 +583,16 @@ public class NvConnection {
                             context.riKey.getEncoded(), ib.array(),
                             context.videoCapabilities,
                             context.streamConfig.getColorSpace(),
-                            context.streamConfig.getColorRange());
+                            context.streamConfig.getColorRange(), context.streamConfig.isAdaptiveBitrateEnabled()) == 0;
+                } finally {
+                    // LiStartConnection unwinds native state on failure without a caller stop.
+                    if (!started && ownsBridge) releaseBridge();
                     startupEnd("native-start");
-                    if (ret != 0) {
-                        // LiStartConnection() failed, so the caller is not expected
-                        // to stop the connection themselves. We need to release their
-                        // semaphore count for them.
-                        connectionAllowed.release();
-                        return;
-                    }
                 }
             }
-        }).start();
+        } finally {
+            if (pendingPermit) connectionAllowed.release();
+        }
     }
 
     public void sendExecServerCmd(final int cmdId) {

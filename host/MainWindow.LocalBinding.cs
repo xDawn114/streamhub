@@ -40,7 +40,7 @@ public partial class MainWindow
                     }));
             CopyBindingAddressButton.IsEnabled = addresses.Length > 0;
             BindingCodeText.Text = snapshot.Code ?? "生成短码以添加设备";
-            BindingCodeText.FontSize = snapshot.Code is null ? 14 : 26;
+            BindingCodeText.FontSize = snapshot.Code is null ? 14 : 32;
             BindingCodeText.FontWeight = snapshot.Code is null ? FontWeights.Normal : FontWeights.SemiBold;
             BindingCodeText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, snapshot.Code is null ? "Muted" : "TextPrimary");
             var request = snapshot.Request;
@@ -62,7 +62,7 @@ public partial class MainWindow
                 "delivered" => "绑定成功。",
                 "rejected" => "已拒绝该设备。",
                 "expired" => "设备确认已过期，请重新生成短码。",
-                _ => "同一局域网或 USB 共享下，填写对应网络的 IPv4 和短码。"
+                _ => $"同一局域网或 USB 共享下，点「添加电脑」，在附近选择「{_status?.DeviceName ?? "这台电脑"}」并输入短码。"
             };
         }
         catch (OperationCanceledException) { }

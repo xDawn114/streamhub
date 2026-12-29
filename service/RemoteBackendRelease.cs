@@ -205,15 +205,21 @@ internal sealed class RemoteBackendRelease
 
     internal static bool IsFree(string xml)
     {
-        try
-        {
-            var root = XDocument.Parse(xml).Root;
-            var states = root?.Elements("state").ToArray();
-            var games = root?.Elements("currentgame").ToArray();
-            return root?.Name == "root" && root.Attribute("status_code")?.Value == "200" &&
-                states is { Length: 1 } && !states[0].HasElements && states[0].Value == "SUNSHINE_SERVER_FREE" &&
-                games is { Length: 1 } && !games[0].HasElements && games[0].Value == "0";
-        }
+        try { return ReadBusy(XDocument.Parse(xml).Root) == false; }
         catch (XmlException) { return false; }
+    }
+
+    // Sunshine derives both fields from one app id. An inconsistent reply is neither idle nor busy.
+    internal static bool? ReadBusy(XElement? root)
+    {
+        if (root is null || root.Name != "root" || root.Attribute("status_code")?.Value != "200") return null;
+        if (root.Descendants("state").ToArray() is not [var state] || state.Parent != root || state.HasElements ||
+            root.Descendants("currentgame").ToArray() is not [var game] || game.Parent != root || game.HasElements)
+            return null;
+        if (state.Value == "SUNSHINE_SERVER_FREE" && game.Value == "0") return false;
+        if (state.Value == "SUNSHINE_SERVER_BUSY" &&
+            int.TryParse(game.Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0)
+            return true;
+        return null;
     }
 }

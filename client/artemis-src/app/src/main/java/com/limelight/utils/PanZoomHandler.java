@@ -40,19 +40,25 @@ public class PanZoomHandler {
     public void handleTouchEvent(MotionEvent event) { handleTouchEvent(null, event); }
 
     public void handleTouchEvent(View source, MotionEvent event) {
-        if (!dimensions()) return;
-        // Android may already have inverse-transformed an event delivered to the
-        // SurfaceView. Gesture distances/foci must use its parent's stable space.
-        MotionEvent local = MotionEvent.obtain(event);
+        MotionEvent local = obtainParentEvent(source, event);
+        if (local == null) return;
         try {
-            if (source != null && source != parent && source.getParent() == parent) {
-                Matrix matrix = new Matrix(source.getMatrix());
-                matrix.postTranslate(source.getLeft() - parent.getScrollX(), source.getTop() - parent.getScrollY());
-                local.transform(matrix);
-            }
             scaleGestureDetector.onTouchEvent(local);
             gestureDetector.onTouchEvent(local);
         } finally { local.recycle(); }
+    }
+
+    MotionEvent obtainParentEvent(View source, MotionEvent event) {
+        if (!dimensions()) return null;
+        // Android may already have inverse-transformed an event delivered to the
+        // SurfaceView. Gesture distances/foci must use its parent's stable space.
+        MotionEvent local = MotionEvent.obtain(event);
+        if (source != null && source != parent && source.getParent() == parent) {
+            Matrix matrix = new Matrix(source.getMatrix());
+            matrix.postTranslate(source.getLeft() - parent.getScrollX(), source.getTop() - parent.getScrollY());
+            local.transform(matrix);
+        }
+        return local;
     }
 
     public void cancelGesture() {
@@ -94,7 +100,13 @@ public class PanZoomHandler {
         apply();
     }
 
-    private void scaleAt(float desired, float focusX, float focusY, float previousX, float previousY) {
+    void panBy(float dx, float dy) {
+        childX += dx;
+        childY += dy;
+        apply();
+    }
+
+    void scaleAt(float desired, float focusX, float focusY, float previousX, float previousY) {
         float next = Float.isNaN(desired) || Float.isInfinite(desired) ? 1f : Math.max(1f, Math.min(maxScale, desired));
         float ratio = next / scaleFactor;
         childX = focusX - (previousX - childX) * ratio;
@@ -102,6 +114,8 @@ public class PanZoomHandler {
         scaleFactor = next;
         apply();
     }
+
+    void finishScale() { game.updatePipAutoEnter(); }
 
     public void scaleBy(float factor) {
         if (!dimensions() || factor <= 0 || Float.isNaN(factor) || Float.isInfinite(factor)) return;
@@ -125,14 +139,14 @@ public class PanZoomHandler {
             scaleAt(scaleFactor * detector.getScaleFactor(), detector.getFocusX(), detector.getFocusY(), previousX, previousY);
             previousX = detector.getFocusX(); previousY = detector.getFocusY(); return true;
         }
-        @Override public void onScaleEnd(ScaleGestureDetector detector) { game.updatePipAutoEnter(); }
+        @Override public void onScaleEnd(ScaleGestureDetector detector) { finishScale(); }
     }
 
     private class GestureListener extends GestureDetector.SimpleOnGestureListener {
         @Override public boolean onDown(MotionEvent event) { return true; }
         @Override public boolean onScroll(MotionEvent first, MotionEvent event, float dx, float dy) {
             if (scaleGestureDetector.isInProgress() || event.getPointerCount() != 1) return true;
-            childX -= dx; childY -= dy; apply(); return true;
+            panBy(-dx, -dy); return true;
         }
     }
 

@@ -37,7 +37,9 @@ public class HubRetainedFeaturesTest {
             FrameLayout root=new FrameLayout(activity);activity.setContentView(root);List<short[]> sent=new ArrayList<>();
             RtInputToolbar toolbar=new RtInputToolbar(activity,root,new RtInputToolbar.Callbacks(){
                 public void showKeyboard(){}public void showFullKeyboard(){}public void sendText(String s){}public void sendKeys(short[] keys){sent.add(keys);}
-            });layout(root,800,1200);toolbar.show();layout(root,800,1200);text(root,"我的复制").performClick();
+            });layout(root,800,1200);toolbar.show();layout(root,800,1200);
+            text(root,"快捷").performClick();
+            text(root,"我的复制").performClick();
             assertArrayEquals(new short[]{(short)0xA2,0x43},sent.get(0));toolbar.dispose();
         }
     }
@@ -80,7 +82,8 @@ public class HubRetainedFeaturesTest {
             page(activity, 1);
             assertFalse(store.bound());
             assertNull(text(root(activity), "已绑定 · 测试电脑"));
-            assertNotNull(text(root(activity), "尚未绑定"));
+            assertNull(text(root(activity), "尚未绑定"));
+            assertEquals(View.GONE, ((View) field(activity, "bindingSummary")).getVisibility());
         }
     }
     private View root(Activity activity){return ((ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);}
@@ -148,8 +151,8 @@ public class HubRetainedFeaturesTest {
             });
             for(String mode:HubPanelLayout.VALUES){
                 HubPanelLayout.prefs(activity).edit().putString("panel_layout",mode).commit();layout(root,800,1200);toolbar.show();layout(root,800,1200);
-                assertEquals(mode,HubPanelLayout.mode(activity));text(root,"画面").performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();layout(root,800,1200);
-                Button privacy=(Button)text(root,"本机隐私屏");assertNotNull(privacy);
+                assertEquals(mode,HubPanelLayout.mode(activity));text(root,"协同与画面").performClick();Shadows.shadowOf(Looper.getMainLooper()).idle();layout(root,800,1200);
+                Button privacy=(Button)text(root,"InPalm 隐私保护");assertNotNull(privacy);
                 ScrollView scroll=(ScrollView)field(toolbar,"body");privacy.requestRectangleOnScreen(new Rect(0,0,privacy.getWidth(),privacy.getHeight()),true);layout(root,800,1200);
                 Rect visible=new Rect();assertTrue(privacy.getGlobalVisibleRect(visible));snapshot(root,"privacy-"+mode+".png");assertEquals("mode="+mode+", scroll="+scroll.getScrollY()+", body="+scroll.getHeight()+", bounds="+visible,privacy.getHeight(),visible.height());
                 toolbar.setWarning(true,"网络拥塞");layout(root,800,1200);snapshot(root,"controls-"+mode+".png");

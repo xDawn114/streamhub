@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.Context;
 import android.net.IpPrefix;
 import android.net.Network;
 import android.net.VpnService;
@@ -13,6 +14,7 @@ import android.system.OsConstants;
 
 import java.net.InetAddress;
 import java.util.UUID;
+import com.limelight.streamhub.HubBrowserAuthorization;
 
 import libtailscale.IPNService;
 import libtailscale.ParcelFileDescriptor;
@@ -23,11 +25,25 @@ public final class EmbeddedVpnService extends VpnService implements IPNService {
     public static final String ACTION_CONNECT = "com.limelight.streamhub.network.CONNECT";
     public static final String ACTION_LOGIN = "com.limelight.streamhub.network.LOGIN";
     private static final String CHANNEL = "streamhub-network";
+    private static final int LOGIN_READY_ID = 47022;
     private static volatile boolean tunnelActive;
     private final String identity = UUID.randomUUID().toString();
     private boolean closed;
     private EmbeddedNetwork network;
     public static boolean isTunnelActive() { return tunnelActive; }
+    public static void showLoginReady(Context context) {
+        NotificationManager manager = (NotificationManager) context.getSystemService(NOTIFICATION_SERVICE);
+        PendingIntent back = PendingIntent.getActivity(context, 47022, HubBrowserAuthorization.returnIntent(context),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder builder = new Notification.Builder(context, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle("我控制 / InPalm")
+                .setContentText("账号已授权，点按返回我控制").setContentIntent(back).setAutoCancel(true)
+                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_view, "打开我控制", back).build());
+        manager.notify(LOGIN_READY_ID, builder.build());
+    }
+    public static void clearLoginReady(Context context) {
+        ((NotificationManager) context.getSystemService(NOTIFICATION_SERVICE)).cancel(LOGIN_READY_ID);
+    }
     @Override public void onCreate() { super.onCreate(); network = EmbeddedNetwork.get(this); }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         showForeground();

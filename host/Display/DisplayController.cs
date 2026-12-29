@@ -1,7 +1,22 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32;
 using StreamHub.Host.Runtime;
 
 namespace StreamHub.Host.Display;
+
+internal sealed class TabletDisplayClonedException() : InvalidOperationException("副屏处于复制模式，请在电脑显示设置中断开虚拟屏后重试。")
+{
+    internal const int ExitCode = 3;
+}
+
+internal enum TabletDisplayStage
+{
+    FindTarget, ReadDesktop, EnumerateModes, Selected, PlanActivation, ValidateConfig, VerifyBeforeApply,
+    ApplyConfig, VerifyActivation, TestMode, VerifyBeforeMode, ApplyMode, VerifyMode, Rollback, SupportedModes,
+    VerifyPathBeforeMode, VerifyPath, ReadOutput, WriteResult
+}
 
 /// <summary>Operates only on a dedicated extended MTT1337 display in this interactive session.</summary>
 public static partial class DisplayController
@@ -133,9 +148,9 @@ public static partial class DisplayController
         if (candidates.Length == 0) throw new InvalidOperationException("未检测到 MTT 虚拟副屏，请先安装或修复显示驱动。");
         if (candidates.Length != 1) throw new InvalidOperationException("发现多块虚拟屏，请先只保留一块副屏。");
         var tablet = candidates[0];
-        if ((tablet.Device.Flags & Primary) != 0) throw new InvalidOperationException("虚拟屏是主显示器，请先将电脑屏幕设为主屏。");
+        if ((tablet.Device.Flags & Primary) != 0) throw LayoutFailure("虚拟屏是主显示器，请先将电脑屏幕设为主屏。");
         if ((tablet.Device.Flags & Mirroring) != 0 || tablet.Monitors.Any(monitor => !IsTablet(monitor)))
-            throw new InvalidOperationException("副屏与其他屏幕共享显示源或处于复制模式，请先检查系统显示布局。");
+            throw LayoutFailure("副屏与其他屏幕共享显示源或处于复制模式，请先检查系统显示布局。");
         var primaries = sources.Where(source => IsAttached(source) && (source.Device.Flags & Primary) != 0).ToArray();
         if (primaries.Length != 1) throw new InvalidOperationException("尚未找到唯一的电脑主屏，请检查显示设置。");
         var primary = primaries[0];
@@ -146,11 +161,32 @@ public static partial class DisplayController
         {
             var mode = Read(tablet.Device.Name);
             if (!allowTabletOverlap && sources.Where(source => IsAttached(source) && source.Device.Name != tablet.Device.Name).Any(source => Overlaps(mode, Read(source.Device.Name))))
-                throw new InvalidOperationException("副屏处于复制或重叠布局，请先切换到扩展显示。");
+                throw LayoutFailure("副屏处于复制或重叠布局，请先切换到扩展显示。");
         }
         else if (requireActive) throw new InvalidOperationException("虚拟副屏尚未激活，请点击“启用副屏”连接扩展显示。");
         return new(tablet, primary, sources.ToArray());
     }
+    private static InvalidOperationException LayoutFailure(string message)
+    {
+        // Only diagnose an already rejected layout. A primary MTT alone is not a clone.
+        try
+        {
+            const uint onlyActivePaths = 2;
+            var active = ReadConfig(onlyActivePaths).Paths.Select(path =>
+                ((path.Source.Adapter.High, path.Source.Adapter.Low, path.Source.Id), TargetName(path))).ToArray();
+            if (HasTabletClone(active)) return new TabletDisplayClonedException();
+        }
+        catch (InvalidOperationException) { /* Keep the original refusal if CCD cannot confirm identities. */ }
+        return new InvalidOperationException(message);
+    }
+
+    internal static bool HasTabletClone(((int High, uint Low, uint Id) Source, string Target)[] active)
+    {
+        if (active.Any(path => string.IsNullOrEmpty(path.Target) || !path.Target.StartsWith(@"\\?\DISPLAY#", StringComparison.OrdinalIgnoreCase))) return false;
+        var tablet = active.Where(path => path.Target.StartsWith(@"\\?\DISPLAY#MTT1337#", StringComparison.OrdinalIgnoreCase)).ToArray();
+        return tablet.Length == 1 && active.Any(path => path.Source == tablet[0].Source && path != tablet[0]);
+    }
+
     private static bool IsTablet(Device monitor) => monitor.Id.Contains("MTT1337", StringComparison.OrdinalIgnoreCase);
     private static bool IsAttached(DisplaySource source) => (source.Device.Flags & Attached) != 0;
     private static bool Overlaps(Snapshot a, Snapshot b) => a.X < (long)b.X + b.Width && b.X < (long)a.X + a.Width && a.Y < (long)b.Y + b.Height && b.Y < (long)a.Y + a.Height;
@@ -183,7 +219,9 @@ public static partial class DisplayController
             result = QueryDisplayConfig(flags, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
             if (result == 122) continue;
             if (result != 0) throw new InvalidOperationException($"无法读取显示拓扑（{result}）。");
-            return new(paths.Take((int)pathCount).ToArray(), modes.Take((int)modeCount).ToArray());
+            Array.Resize(ref paths, (int)pathCount);
+            Array.Resize(ref modes, (int)modeCount);
+            return new(paths, modes);
         }
         throw new InvalidOperationException("显示设备持续发生变化，请稳定连接后重试。");
     }
@@ -201,7 +239,7 @@ public static partial class DisplayController
         if (result != 0) throw new InvalidOperationException($"无法核对显示源身份（{result}），操作已停止。");
         return name.Name;
     }
-    private static ActivationPlan PlanActivation(DisplayTarget target, Snapshot planned)
+    private static ActivationPlan PlanActivation(DisplayTarget target, Snapshot planned, Action? beforeValidate = null)
     {
         var original = ReadConfig();
         var mtt = original.Paths.Where(path => path.Target.Available != 0 &&
@@ -211,7 +249,7 @@ public static partial class DisplayController
         var candidate = mtt[0];
         var active = original.Paths.Where(path => (path.Flags & 1) != 0).ToArray();
         if ((candidate.Flags & 1) != 0 || active.Any(path => path.Source.Adapter.Equals(candidate.Source.Adapter) && path.Source.Id == candidate.Source.Id))
-            throw new InvalidOperationException("虚拟副屏路径已启用或与其他屏幕共用显示源，请刷新后检查扩展布局。");
+            throw LayoutFailure("虚拟副屏路径已启用或与其他屏幕共用显示源，请刷新后检查扩展布局。");
         var modes = original.Modes.ToList();
         candidate.Source.ModeIndex = (uint)modes.Count;
         modes.Add(new ConfigMode { Type = 1, Id = candidate.Source.Id, Adapter = candidate.Source.Adapter, Width = planned.Width, Height = planned.Height, PixelFormat = 4, X = planned.X, Y = planned.Y });
@@ -221,6 +259,7 @@ public static partial class DisplayController
         // Existing paths and all their mode indices are unchanged. No ALLOW_CHANGES,
         // topology preset, database reset, or global DisplaySwitch fallback is allowed.
         var plan = new ActivationPlan(original, active.Append(candidate).ToArray(), modes.ToArray());
+        beforeValidate?.Invoke();
         ValidateConfig(plan.Paths, plan.Modes);
         return plan;
     }
@@ -237,7 +276,8 @@ public static partial class DisplayController
     }
     private static void VerifyPreservedConfig(ConfigSnapshot original, int expectedActiveCount)
     {
-        var after = ReadConfig();
+        // Only the activation plan needs detached targets. Compare modes by each snapshot's own indices.
+        var after = ReadConfig(2); // QDC_ONLY_ACTIVE_PATHS
         var current = after.Paths.Where(path => (path.Flags & 1) != 0).ToArray();
         if (current.Length != expectedActiveCount) throw new InvalidOperationException("操作后活动显示器数量与请求不一致，请检查显示设置。");
         foreach (var before in original.Paths.Where(path => (path.Flags & 1) != 0))
@@ -420,20 +460,110 @@ public static partial class DisplayController
             throw new InvalidOperationException("副屏仍被其他程序占用，未确认停用成功；请结束副屏连接后重试。");
         }
     }
-    private static bool HasActiveTabletPath(DisplayTarget target) => ReadConfig().Paths.Any(path => (path.Flags & 1) != 0 &&
+    private static bool HasActiveTabletPath(DisplayTarget target) => ReadConfig(2).Paths.Any(path => (path.Flags & 1) != 0 &&
         string.Equals(TargetName(path), target.Tablet.Monitors.Single().Id, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(SourceName(path), target.Tablet.Device.Name, StringComparison.OrdinalIgnoreCase));
 
+    internal static bool MatchesTabletMode(Snapshot? current, TabletDisplayMode expected) =>
+        current is { BitsPerPixel: 32 } && current.Width == expected.Width && current.Height == expected.Height &&
+        current.Frequency == expected.RefreshRate && current.Orientation * 90 == expected.Orientation;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropertyKey { public Guid Format; public uint Id; }
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_Device_Interface_Property(string path, ref PropertyKey key, out uint type, [Out] byte[] bytes, ref uint size, uint flags);
+
+    internal static Guid ReadTabletOutput()
+    {
+        lock (Gate) return ReadTabletOutput(FindTarget(false).Tablet.Monitors.Single().Id);
+    }
+
+    private static Guid ReadTabletOutput(string monitorPath)
+    {
+        // Use DEVPKEY_Device_InstanceId on the exact CCD interface instead of parsing its symbolic link.
+        var key = new PropertyKey { Format = new("78c34fc8-104a-4aca-9ea4-524d52996e57"), Id = 256 };
+        var bytes = new byte[400];
+        var size = (uint)bytes.Length;
+        if (CM_Get_Device_Interface_Property(monitorPath, ref key, out var type, bytes, ref size, 0) != 0 ||
+            type != 18 || size < 4 || size > bytes.Length || size % 2 != 0 || bytes[size - 2] != 0 || bytes[size - 1] != 0)
+            throw new InvalidOperationException("无法读取当前副屏设备实例。");
+        var instance = Encoding.Unicode.GetString(bytes, 0, (int)size - 2);
+        if (!instance.StartsWith(@"DISPLAY\MTT1337\", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("副屏设备实例与显示路径不一致。");
+        using var parameters = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + instance + @"\Device Parameters");
+        if (parameters?.GetValue("EDID") is not byte[] edid || edid.Length < 128)
+            throw new InvalidOperationException("无法读取当前副屏的显示标识。");
+        return TabletOutputId(instance, edid);
+    }
+
+    internal static Guid TabletOutputId(string instance, byte[] edid)
+    {
+        // libdisplaydevice drops the changing counter but keeps SetupAPI's terminating UTF-16 NUL.
+        var first = instance.IndexOf('&');
+        var second = instance.IndexOf('&', first + 1);
+        var third = instance.IndexOf('&', second + 1);
+        if (first < 0 || second < 0 || third < 0) throw new InvalidOperationException("副屏设备实例格式无效。");
+        var stable = instance.Remove(second, third - second).ToUpperInvariant() + "\0";
+        // Match the engine's UUID v5, with the nil namespace and network byte order.
+        var hash = SHA1.HashData((byte[])[..new byte[16], ..edid, ..Encoding.Unicode.GetBytes(stable)]);
+        hash[6] = (byte)((hash[6] & 0x0f) | 0x50);
+        hash[8] = (byte)((hash[8] & 0x3f) | 0x80);
+        return new Guid(hash.AsSpan(0, 16), bigEndian: true);
+    }
+
+    internal static bool VerifyTabletMode(TabletDisplayMode expected, Guid output)
+    {
+        lock (Gate)
+        {
+            var target = FindTarget(true);
+            return HasActiveTabletPath(target) && MatchesTabletMode(Read(target.Tablet.Device.Name), expected) &&
+                ReadTabletOutput(target.Tablet.Monitors.Single().Id) == output;
+        }
+    }
+
     /// <summary>Selects a supported mode and operates on this product's MTT source only.</summary>
-    public static TabletDisplayMode ConfigureDynamic(TabletDisplayRequest request)
+    private static int TabletPixelLimit(Device primary)
+    {
+        // On small VMware SVGA adapters, activating a large MTT surface can stall DWM before encoding starts.
+        const string machine = @"\Registry\Machine\";
+        if (!primary.Id.StartsWith(@"PCI\VEN_15AD&", StringComparison.OrdinalIgnoreCase) ||
+            !primary.Key.StartsWith(machine + @"System\CurrentControlSet\Control\Video\", StringComparison.OrdinalIgnoreCase))
+            return int.MaxValue;
+        using var adapter = Registry.LocalMachine.OpenSubKey(primary.Key[machine.Length..]);
+        return adapter?.GetValue("HardwareInformation.MemorySize") is int bytes && bytes is > 0 and <= 256 * 1024 * 1024
+            ? 1920 * 1080 : int.MaxValue;
+    }
+    public static TabletDisplayMode ConfigureDynamic(TabletDisplayRequest request) => ConfigureDynamic(request, null).Mode;
+
+    internal static TabletDisplayNegotiation ConfigureDynamic(TabletDisplayRequest request, Action<TabletDisplayStage, TabletDisplayMode?>? progress)
     {
         TabletModeSelection.Validate(request);
         lock (Gate)
         {
+            progress?.Invoke(TabletDisplayStage.FindTarget, null);
             var target = FindTarget(false);
+            progress?.Invoke(TabletDisplayStage.ReadDesktop, null);
             var others = OtherModes(target);
             var before = IsAttached(target.Tablet) ? Read(target.Tablet.Device.Name) : null;
-            var selected = TabletModeSelection.Select(request, EnumerateTabletModes(target.Tablet.Device.Name, request.Orientation));
+            progress?.Invoke(TabletDisplayStage.EnumerateModes, null);
+            var limit = TabletPixelLimit(target.Primary.Device);
+            var available = EnumerateTabletModes(target.Tablet.Device.Name, request.Orientation);
+            if (limit != int.MaxValue)
+            {
+                available = available.Where(mode => (long)mode.Width * mode.Height <= limit).ToArray();
+                if (!available.Any(TabletModeSelection.IsStreamable))
+                    throw new InvalidOperationException("虚拟显卡显存不足，请将 VMware 图形内存调至 512 MiB 或为副屏添加 1080p 模式。");
+            }
+            var selected = TabletModeSelection.Select(request, available, (long)request.Width * request.Height > limit);
+            void Stage(TabletDisplayStage stage) => progress?.Invoke(stage, selected);
+            void RequireActivePath(TabletDisplayStage stage)
+            {
+                // Legacy flags and the last mode can outlive the actual MTT path.
+                Stage(stage);
+                if (!HasActiveTabletPath(target))
+                    throw new InvalidOperationException("副屏显示路径已失效，请重新连接副屏。");
+            }
+            Stage(TabletDisplayStage.Selected);
             var primary = others[target.Primary.Device.Name];
             var requested = before is null ? NewMode() : Current(target.Tablet.Device.Name);
             requested.Width = checked((uint)selected.Width); requested.Height = checked((uint)selected.Height);
@@ -455,20 +585,28 @@ public static partial class DisplayController
                     : planned with { Width = planned.Height, Height = planned.Width, Orientation = 0 };
                 if (others.Values.Any(mode => Overlaps(native, mode)))
                     throw new InvalidOperationException("副屏原生模式的启用位置与其他显示器重叠，请先调整扩展布局。");
-                var plan = PlanActivation(target, native);
+                Stage(TabletDisplayStage.PlanActivation);
+                var plan = PlanActivation(target, native, () => Stage(TabletDisplayStage.ValidateConfig));
+                Stage(TabletDisplayStage.VerifyBeforeApply);
                 if (IsAttached(VerifyUnchanged(target, others, false).Tablet))
                     throw new InvalidOperationException("副屏在配置期间被其他程序启用，请重试。");
                 try
                 {
+                    Stage(TabletDisplayStage.ApplyConfig);
                     ApplyConfig(plan.Paths, plan.Modes);
+                    Stage(TabletDisplayStage.VerifyActivation);
                     var active = VerifyUnchanged(target, others, true);
                     VerifyPreservedConfig(plan.Original, plan.Paths.Length);
                     if (Read(active.Tablet.Device.Name) != native)
                         throw new InvalidOperationException("副屏原生模式与请求不一致，连接已停止。");
                     if (native != planned)
                     {
+                        Stage(TabletDisplayStage.TestMode);
                         TestMode(target.Tablet.Device.Name, ref requested, "副屏分辨率和方向");
+                        Stage(TabletDisplayStage.VerifyBeforeMode);
                         VerifyUnchanged(target, others, true);
+                        RequireActivePath(TabletDisplayStage.VerifyPathBeforeMode);
+                        Stage(TabletDisplayStage.ApplyMode);
                         ApplyMode(target.Tablet.Device.Name, ref requested, "副屏方向切换");
                     }
                 }
@@ -477,7 +615,9 @@ public static partial class DisplayController
                     // If rotation fails after attaching a temporary native
                     // desktop, reclaim that path immediately. The runtime's
                     // independent cleanup remains a second line of recovery.
+                    Stage(TabletDisplayStage.Rollback);
                     try { DisableExtended(); }
+                    catch (TabletDisplayClonedException) { throw; }
                     catch (Exception cleanupError)
                     { throw new InvalidOperationException(error.Message + " 副屏回收未完成：" + cleanupError.Message, error); }
                     throw;
@@ -485,30 +625,38 @@ public static partial class DisplayController
             }
             else if (before != planned)
             {
+                Stage(TabletDisplayStage.TestMode);
                 TestMode(target.Tablet.Device.Name, ref requested, "副屏分辨率和方向");
+                Stage(TabletDisplayStage.VerifyBeforeMode);
                 var checkedTarget = VerifyUnchanged(target, others, true);
                 if (Read(checkedTarget.Tablet.Device.Name) != before)
                     throw new InvalidOperationException("副屏模式在检查期间发生变化，请重试。");
+                RequireActivePath(TabletDisplayStage.VerifyPathBeforeMode);
+                Stage(TabletDisplayStage.ApplyMode);
                 ApplyMode(target.Tablet.Device.Name, ref requested, "副屏显示模式切换");
             }
+            // A second enumeration after verification could return modes for a detached or replaced source.
+            Stage(TabletDisplayStage.SupportedModes);
+            var supported = available.Where(TabletModeSelection.IsStreamable)
+                .OrderBy(mode => (long)mode.Width * mode.Height).ThenBy(mode => mode.RefreshRate).ToArray();
+            if (supported.Length > 128)
+            {
+                // Android offers one choice per size. Keep the current mode and distinct sizes before extra rates.
+                var current = selected with { Degraded = false };
+                var keep = supported.OrderByDescending(mode => mode == current)
+                    .DistinctBy(mode => (mode.Width, mode.Height)).Union(supported).Take(128).ToHashSet();
+                supported = supported.Where(keep.Contains).ToArray();
+            }
+            Stage(TabletDisplayStage.VerifyMode);
             var after = Read(VerifyUnchanged(target, others, true).Tablet.Device.Name);
             if (after != planned)
                 throw new InvalidOperationException("Windows 返回的副屏模式与协商结果不一致，连接已停止，请重试。");
-            return selected;
+            RequireActivePath(TabletDisplayStage.VerifyPath);
+            Stage(TabletDisplayStage.ReadOutput);
+            return new(selected, supported, ReadTabletOutput(target.Tablet.Monitors.Single().Id));
         }
     }
-    public static TabletDisplayMode[] SupportedTabletModes(int orientation)
-    {
-        if (orientation is not (0 or 90 or 180 or 270)) throw new ArgumentException("副屏方向无效。");
-        lock (Gate)
-        {
-            return EnumerateTabletModes(FindTarget(false).Tablet.Device.Name, orientation)
-                .Where(mode => mode.Width is >= 320 and <= 7680 && mode.Height is >= 320 and <= 7680 &&
-                    mode.Width % 2 == 0 && mode.Height % 2 == 0 && (long)mode.Width * mode.Height <= 33_177_600)
-                .OrderBy(mode => (long)mode.Width * mode.Height).ThenBy(mode => mode.RefreshRate).Take(128).ToArray();
-        }
-    }
-    private static IEnumerable<TabletDisplayMode> EnumerateTabletModes(string source, int orientation)
+    private static IReadOnlyCollection<TabletDisplayMode> EnumerateTabletModes(string source, int orientation)
     {
         var modes = new HashSet<TabletDisplayMode>();
         foreach (uint flags in new uint[] { 0, 2 })
@@ -533,7 +681,7 @@ public static partial class DisplayController
             if (IsAttached(target.Tablet)) return "虚拟副屏已处于扩展模式，现有分辨率和方向保持不变。";
             var others = OtherModes(target);
             var primary = others[target.Primary.Device.Name];
-            var requested = FindPreferred(target.Tablet.Device.Name);
+            var requested = FindPreferred(target.Tablet.Device.Name, TabletPixelLimit(target.Primary.Device));
             requested.Orientation = 0;
             requested.X = checked(primary.X + (int)primary.Width); requested.Y = primary.Y;
             // Keep the driver's preferred native timing. The receiver's
@@ -637,7 +785,7 @@ public static partial class DisplayController
             throw new InvalidOperationException("副屏当前模式与请求不一致，请重新检查显示设置。");
         return apply ? $"副屏已设置为 {degrees}° · {after.Width} × {after.Height} · {after.Frequency} Hz。重新连接接收端以匹配画面方向。" : "副屏方向检查通过，显示配置未更改。";
     }
-    private static Mode FindPreferred(string source)
+    private static Mode FindPreferred(string source, int pixelLimit = int.MaxValue)
     {
         Mode? preferred = null;
         foreach (uint flags in new uint[] { 0, 2 })
@@ -654,6 +802,7 @@ public static partial class DisplayController
                     mode.Width = width; mode.Height = height; mode.Orientation = 0;
                 }
                 if (mode.Bits != 32 || mode.Frequency is < 24 or > 240 || width is < 200 or > 16384 || height is < 200 or > 16384) continue;
+                if ((long)width * height > pixelLimit) continue;
                 if (preferred is null || (ulong)width * height > (ulong)preferred.Value.Width * preferred.Value.Height ||
                     ((ulong)width * height == (ulong)preferred.Value.Width * preferred.Value.Height && mode.Frequency > preferred.Value.Frequency))
                     preferred = mode;
@@ -665,6 +814,12 @@ public static partial class DisplayController
 /// <summary>Pure negotiation logic, shared by display configuration and regression checks.</summary>
 internal static class TabletModeSelection
 {
+    // Keep negotiation and the returned catalog within Android HubStreamResolution.valid.
+    public static bool IsStreamable(TabletDisplayMode mode) =>
+        mode.Width is >= 320 and <= 7680 && mode.Height is >= 320 and <= 7680 &&
+        mode.Width % 2 == 0 && mode.Height % 2 == 0 && (long)mode.Width * mode.Height <= 33_177_600 &&
+        mode.RefreshRate is >= 24 and <= 240;
+
     public static void Validate(TabletDisplayRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -673,22 +828,25 @@ internal static class TabletModeSelection
             throw new ArgumentException("副屏尺寸须为 200–16384 像素，刷新率须为 24–240 Hz，方向须为 0、90、180 或 270 度。");
     }
 
-    public static TabletDisplayMode Select(TabletDisplayRequest request, IEnumerable<TabletDisplayMode> available)
+    public static TabletDisplayMode Select(TabletDisplayRequest request, IEnumerable<TabletDisplayMode> available, bool exceedsBudget = false)
     {
         Validate(request);
-        // Resolution first: preserve desktop text density whenever an exact
-        // resolution exists. Otherwise protect aspect ratio, then pick the
-        // nearest pixel area. At the same size prefer a supported rate at or
-        // below the receiver's cap before considering a higher rate.
-        var selected = available.Where(mode => mode.Width is >= 200 and <= 16384 && mode.Height is >= 200 and <= 16384 &&
-                mode.RefreshRate is >= 24 and <= 240 && mode.Orientation == request.Orientation)
+        var pixels = (long)request.Width * request.Height;
+        var ranked = available.Where(mode => IsStreamable(mode) && mode.Orientation == request.Orientation)
             .Distinct()
             .OrderBy(mode => Math.Abs(Math.Log(((double)mode.Width * request.Height) / ((double)mode.Height * request.Width))))
-            .ThenBy(mode => Math.Abs(Math.Log(((double)mode.Width * mode.Height) / ((double)request.Width * request.Height))))
+            .ThenBy(mode => Math.Abs(Math.Log(((double)mode.Width * mode.Height) / pixels)))
             .ThenBy(mode => mode.RefreshRate > request.RefreshRate ? 1 : 0)
             .ThenBy(mode => Math.Abs(mode.RefreshRate - request.RefreshRate))
             .ThenBy(mode => mode.Width).ThenBy(mode => mode.Height).ThenBy(mode => mode.RefreshRate)
-            .FirstOrDefault() ?? throw new InvalidOperationException("虚拟显示驱动未提供可用显示模式，请修复显示驱动后重试。");
+            .ToArray();
+        var selected = ranked.FirstOrDefault() ?? throw new InvalidOperationException("虚拟显示驱动未提供可用于串流的副屏模式，请检查显示驱动设置。");
+        // A single native aspect match can otherwise undo every lower preset.
+        // When the request or selection exceeds its limit, minimize the worst proportional change on either axis;
+        // ties keep the aspect and refresh preferences above.
+        if (exceedsBudget || (long)selected.Width * selected.Height > pixels)
+            selected = ranked.MinBy(mode => Math.Max(Math.Abs(Math.Log((double)mode.Width / request.Width)),
+                Math.Abs(Math.Log((double)mode.Height / request.Height))))!;
         return selected with { Degraded = selected.Width != request.Width || selected.Height != request.Height || selected.RefreshRate != request.RefreshRate };
     }
 }

@@ -22,7 +22,7 @@
      <StackPanel>
       <ToggleButton x:Name="HeaderToggle" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" FocusVisualStyle="{x:Null}" HorizontalContentAlignment="Stretch" Content="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" MinHeight="44" Cursor="Hand" AutomationProperties.Name="{Binding Header, RelativeSource={RelativeSource TemplatedParent}}">
        <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-        <Border x:Name="HeaderFrame" Padding="12,10" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="6">
+        <Border x:Name="HeaderFrame" Padding="16,8" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="{StaticResource ControlCorner}">
          <DockPanel LastChildFill="True">
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,0,0,0">
            <TextBlock x:Name="ExpansionLabel" Text="展开" Foreground="{DynamicResource AccentText}" VerticalAlignment="Center" Margin="0,0,10,0"/>
@@ -58,6 +58,11 @@
     <Setter Property="LineHeight" Value="20" />
     <Setter Property="FontSize" Value="12" />
    </Style>
+   <Style x:Key="StatusCaption" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+    <Style.Triggers>
+     <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+    </Style.Triggers>
+   </Style>
    <Style x:Key="Heading" TargetType="TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
     <Setter Property="FontSize" Value="16" />
@@ -72,18 +77,18 @@
     <Setter Property="MinHeight" Value="40" />
     <Setter Property="Padding" Value="16,8" />
     <Setter Property="Background" Value="{DynamicResource GlassFill}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource GlassEdge}" />
-    <Setter Property="Foreground" Value="{DynamicResource AccentText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderDefault}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalAlignment" Value="Left" />
     <Setter Property="Template">
      <Setter.Value>
       <ControlTemplate TargetType="Button">
        <Grid>
-        <Border x:Name="Frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}">
+        <Border x:Name="Frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource ControlCorner}" Padding="{TemplateBinding Padding}">
          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}" />
         </Border>
-        <Border x:Name="FocusRing" Margin="-3" BorderThickness="2" CornerRadius="10" BorderBrush="{DynamicResource Focus}" Visibility="Collapsed" IsHitTestVisible="False"/>
+        <Border x:Name="FocusRing" Margin="-3" BorderThickness="2" CornerRadius="12" BorderBrush="{DynamicResource Focus}" Visibility="Collapsed" IsHitTestVisible="False"/>
        </Grid>
        <ControlTemplate.Triggers>
         <MultiTrigger><MultiTrigger.Conditions><Condition Property="IsKeyboardFocused" Value="True"/><Condition Property="local:FocusInput.KeyboardMode" Value="True"/></MultiTrigger.Conditions>
@@ -92,7 +97,7 @@
         <Trigger Property="IsEnabled" Value="False">
          <Setter Property="Foreground" Value="{DynamicResource DisabledText}"/>
          <Setter TargetName="Frame" Property="Background" Value="{DynamicResource DisabledSurface}"/>
-         <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource ControlBorder}"/>
+         <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource BorderDefault}"/>
         </Trigger>
        </ControlTemplate.Triggers>
       </ControlTemplate>
@@ -107,6 +112,7 @@
     <Setter Property="Background" Value="{DynamicResource Accent}" />
     <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
     <Style.Triggers>
      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource AccentHover}"/></Trigger>
      <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="{DynamicResource AccentPressed}"/><Setter Property="Foreground" Value="{DynamicResource OnAccent}"/></Trigger>
@@ -121,7 +127,7 @@
     <Setter Property="MinHeight" Value="40" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-     <Border x:Name="InputFrame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+     <Border x:Name="InputFrame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource ControlCorner}" Padding="{TemplateBinding Padding}">
       <ScrollViewer x:Name="PART_ContentHost"/>
      </Border>
      <ControlTemplate.Triggers>
@@ -138,7 +144,7 @@
     <Setter Property="MinHeight" Value="40" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="PasswordBox">
-     <Border x:Name="InputFrame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+     <Border x:Name="InputFrame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource ControlCorner}" Padding="{TemplateBinding Padding}">
       <ScrollViewer x:Name="PART_ContentHost"/>
      </Border>
      <ControlTemplate.Triggers>
@@ -193,7 +199,7 @@
      <Setter.Value>
       <ControlTemplate TargetType="ComboBoxItem">
        <Grid>
-        <Border x:Name="ItemFrame" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+        <Border x:Name="ItemFrame" CornerRadius="{StaticResource LabelCorner}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}">
          <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" ContentStringFormat="{TemplateBinding ContentStringFormat}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" TextElement.Foreground="{TemplateBinding Foreground}" />
         </Border>
         <Border x:Name="SelectedMark" Width="3" Margin="0,6" HorizontalAlignment="Left" Background="{DynamicResource AccentText}" Visibility="Collapsed"/>
@@ -246,7 +252,7 @@
     <Setter Property="Padding" Value="10,5" />
     <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
     <Setter Property="Background" Value="{DynamicResource InsetSurface}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource AccentText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlBorder}" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="ItemContainerStyle" Value="{StaticResource ComboBoxItemBase}" />
@@ -254,14 +260,15 @@
      <Setter.Value>
       <ControlTemplate TargetType="ComboBox">
        <Grid SnapsToDevicePixels="True">
-        <Border x:Name="InputFrame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" MinHeight="{TemplateBinding MinHeight}">
+        <Border x:Name="InputFrame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource ControlCorner}" MinHeight="{TemplateBinding MinHeight}">
          <Grid>
           <ToggleButton x:Name="DropDownButton" HorizontalAlignment="Stretch" Background="Transparent" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" Style="{StaticResource ComboBoxToggleButton}" />
+          <TextBlock x:Name="EmptySelection" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" IsHitTestVisible="False" Margin="12,8,40,8" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" Visibility="Collapsed"/>
           <ContentPresenter IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}" Margin="12,8,40,8" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" TextElement.Foreground="{TemplateBinding Foreground}" />
          </Grid>
         </Border>
         <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}" StaysOpen="False" VerticalOffset="3" Opened="ChoicePopup_Opened">
-         <local:OpticalGlass Style="{StaticResource PopoverFrame}" Padding="4" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+         <local:OpticalGlass Style="{StaticResource PopupSurface}" Padding="4" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
           <AdornerDecorator><ScrollViewer Style="{StaticResource ComboBoxScrollViewer}" MaxHeight="320" CanContentScroll="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
            <ItemsPresenter HorizontalAlignment="Stretch"/>
           </ScrollViewer></AdornerDecorator>
@@ -269,6 +276,7 @@
         </Popup>
        </Grid>
        <ControlTemplate.Triggers>
+        <Trigger Property="SelectedIndex" Value="-1"><Setter TargetName="EmptySelection" Property="Visibility" Value="Visible"/></Trigger>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="InputFrame" Property="Background" Value="{DynamicResource ControlHover}"/></Trigger>
         <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="InputFrame" Property="Background" Value="{DynamicResource Selection}"/></Trigger>
         <MultiTrigger><MultiTrigger.Conditions><Condition Property="IsKeyboardFocusWithin" Value="True"/><Condition Property="local:FocusInput.KeyboardMode" Value="True"/></MultiTrigger.Conditions><Setter TargetName="InputFrame" Property="BorderBrush" Value="{DynamicResource Accent}"/></MultiTrigger>
@@ -295,7 +303,7 @@
     <Setter Property="Template">
      <Setter.Value>
       <ControlTemplate TargetType="TabItem">
-       <Border x:Name="TabFrame" Padding="16,8" BorderThickness="2" BorderBrush="Transparent" CornerRadius="8" Background="Transparent" HorizontalAlignment="Stretch" MinHeight="48">
+       <Border x:Name="TabFrame" Padding="16,8" BorderThickness="2" BorderBrush="Transparent" CornerRadius="{StaticResource LabelCorner}" Background="Transparent" HorizontalAlignment="Stretch" MinHeight="48">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
          <TextBlock x:Name="TabIcon" Text="{TemplateBinding Tag}" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="{TemplateBinding Foreground}" Width="22" VerticalAlignment="Center" />
          <TextBlock x:Name="TabLabel" Text="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}" Margin="12,0,0,0" VerticalAlignment="Center" />
@@ -319,15 +327,15 @@
     </Setter>
    </Style>
    <Style x:Key="SettingsCategoryItem" TargetType="TabItem"><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="Focusable" Value="True"/><Setter Property="IsTabStop" Value="True"/><Setter Property="AutomationProperties.Name" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/><Setter Property="AutomationProperties.AutomationId" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/>
-    <Setter Property="MinHeight" Value="42" />
-    <Setter Property="Margin" Value="0,0,24,0" />
+    <Setter Property="MinHeight" Value="40" />
+    <Setter Property="Margin" Value="0,0,8,0" />
     <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
     <Setter Property="Template">
      <Setter.Value>
       <ControlTemplate TargetType="TabItem">
        <Grid>
-        <Border x:Name="HoverFrame" CornerRadius="6" Background="Transparent"/>
-        <Border x:Name="Frame" Padding="2,8" BorderThickness="0,0,0,2" BorderBrush="Transparent">
+        <Border x:Name="HoverFrame" CornerRadius="{StaticResource LabelCorner}" Background="Transparent"/>
+        <Border x:Name="Frame" Padding="12,8" CornerRadius="{StaticResource LabelCorner}" BorderThickness="1" BorderBrush="Transparent">
          <ContentPresenter x:Name="CategoryHeader" ContentSource="Header" RecognizesAccessKey="True" TextElement.Foreground="{DynamicResource Muted}"/>
         </Border>
         <Border x:Name="FocusRing" Margin="-3" BorderThickness="2" CornerRadius="4" BorderBrush="{DynamicResource Focus}" Visibility="Collapsed" IsHitTestVisible="False"/>
@@ -335,8 +343,8 @@
        <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HoverFrame" Property="Background" Value="{DynamicResource ControlHover}"/></Trigger>
         <Trigger Property="IsSelected" Value="True">
-         <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Accent}" />
-         <Setter TargetName="CategoryHeader" Property="TextElement.Foreground" Value="{DynamicResource TextPrimary}" />
+         <Setter TargetName="Frame" Property="Background" Value="{DynamicResource NavigationSelected}" />
+         <Setter TargetName="CategoryHeader" Property="TextElement.Foreground" Value="{DynamicResource NavigationText}" />
          <Setter TargetName="CategoryHeader" Property="TextElement.FontWeight" Value="SemiBold" />
         </Trigger>
         <MultiTrigger><MultiTrigger.Conditions><Condition Property="IsKeyboardFocused" Value="True"/><Condition Property="local:FocusInput.KeyboardMode" Value="True"/></MultiTrigger.Conditions>
@@ -366,29 +374,30 @@
     </Setter>
    </Style>
    <Style x:Key="DeviceCardFrame" TargetType="Border" BasedOn="{StaticResource GlassFrame}">
-    <Setter Property="Padding" Value="14,12"/>
+    <Setter Property="Padding" Value="16"/>
     <Setter Property="Margin" Value="0,0,0,8"/>
     <Style.Triggers><MultiTrigger><MultiTrigger.Conditions><Condition Property="IsMouseOver" Value="True"/><Condition Property="local:ScrollActivity.ReduceMotion" Value="False"/></MultiTrigger.Conditions><Setter Property="Background" Value="{DynamicResource GlassHover}"/></MultiTrigger></Style.Triggers>
    </Style>
    <DataTemplate x:Key="UnifiedDeviceTemplate">
     <local:OpticalGlass Style="{StaticResource DeviceCardFrame}">
-     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <TextBlock Text="{Binding Icon}" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
       <StackPanel Grid.Column="1" Margin="0,0,12,0">
        <Grid HorizontalAlignment="Left">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <TextBlock Text="{Binding Name}" MaxWidth="280" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-        <Border Grid.Column="1" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center"><TextBlock Text="{Binding TypeText}" FontSize="11" Foreground="{DynamicResource Muted}"/></Border>
+        <Border Grid.Column="1" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="{StaticResource LabelCorner}" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center"><TextBlock Text="{Binding TypeText}" FontSize="11" Foreground="{DynamicResource Muted}"/></Border>
        </Grid>
-       <WrapPanel Margin="0,7,0,0">
+       <WrapPanel Margin="0,8,0,0">
         <StackPanel Orientation="Horizontal" Margin="0,0,12,0"><Ellipse Width="6" Height="6" Margin="0,0,6,0" VerticalAlignment="Center"><Ellipse.Style><Style TargetType="Ellipse"><Setter Property="Fill" Value="{DynamicResource Muted}"/><Style.Triggers><DataTrigger Binding="{Binding Online}" Value="True"><Setter Property="Fill" Value="{DynamicResource SuccessText}"/></DataTrigger></Style.Triggers></Style></Ellipse.Style></Ellipse><TextBlock Text="{Binding OnlineText}" Style="{StaticResource Caption}"/></StackPanel>
         <TextBlock Text="{Binding LastContact}" Style="{StaticResource Caption}" TextWrapping="NoWrap"/>
        </WrapPanel>
+       <TextBlock Text="{Binding AccessSummary}" Visibility="{Binding ActionVisibility}" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
        <TextBlock Text="{Binding RequestMessage}" Visibility="{Binding RequestVisibility}" TextWrapping="Wrap" Margin="0,6,0,0"><TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Caption}"><Style.Triggers><DataTrigger Binding="{Binding RequestFailed}" Value="True"><Setter Property="Foreground" Value="{DynamicResource DangerText}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
       </StackPanel>
       <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-       <Button Content="{Binding ConnectLabel}" AutomationProperties.Name="{Binding ConnectLabel}" Style="{StaticResource DeviceQuickAction}" Tag="{Binding}" Click="ConnectListedReceiver_Click" Visibility="{Binding ActionVisibility}" IsEnabled="{Binding CanConnect}" Margin="0,0,4,0"/>
-       <Button Content="发送文件" AutomationProperties.Name="发送文件" Style="{StaticResource DeviceQuickAction}" Tag="{Binding}" Click="OpenListedFiles_Click" Visibility="{Binding ActionVisibility}" IsEnabled="{Binding CanOpenFiles}" Margin="0,0,4,0"/>
+       <Button Content="{Binding ConnectLabel}" AutomationProperties.Name="{Binding ConnectLabel}" AutomationProperties.HelpText="{Binding ConnectReason}" Style="{StaticResource Primary}" Tag="{Binding}" Click="ConnectListedReceiver_Click" Visibility="{Binding ActionVisibility}" IsEnabled="{Binding CanConnect}" Padding="12,8" Margin="0,0,8,0"/>
+       <Button Content="发送文件" AutomationProperties.Name="发送文件" AutomationProperties.HelpText="{Binding FileReason}" Style="{StaticResource DeviceQuickAction}" Tag="{Binding}" Click="OpenListedFiles_Click" Visibility="{Binding ActionVisibility}" IsEnabled="{Binding CanOpenFiles}" Margin="0,0,8,0"/>
        <Button Content="重新绑定" Style="{StaticResource HeaderAction}" Click="OpenDevices_Click" Visibility="{Binding BindingVisibility}"/><Button Content="⋯" Style="{StaticResource HeaderAction}" Tag="{Binding Id}" Click="OpenDeviceMenu_Click" AutomationProperties.Name="设备操作" Visibility="{Binding ManagementVisibility}">
         <Button.ContextMenu><ContextMenu Style="{StaticResource DesktopMenu}" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
          <MenuItem Header="设备详情" Style="{StaticResource DesktopMenuItem}" Tag="{Binding Id}" Click="OpenBoundDeviceDetails_Click"/>
@@ -423,8 +432,10 @@
     <ColumnDefinition Width="Auto" />
     <ColumnDefinition Width="138" />
    </Grid.ColumnDefinitions>
-   <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,16,0">
-    <Image x:Name="SoftwareIcon" Source="Assets/InPalm.png" Width="24" Height="24" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="InPalm图标"/>
+   <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,16,0">
+    <Image x:Name="SoftwareIcon" Source="Assets/InPalm.png" Width="32" Height="32" Margin="0,0,4,0" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="InPalm图标">
+     <Image.Clip><RectangleGeometry Rect="5,4,24,24" RadiusX="8" RadiusY="8"/></Image.Clip>
+    </Image>
     <TextBlock Text="InPalm" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
    </StackPanel>
    <StackPanel x:Name="CaptionButtons" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch" shell:WindowChrome.IsHitTestVisibleInChrome="True">
@@ -439,7 +450,13 @@
     </Button>
    </StackPanel>
    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,12,0" shell:WindowChrome.IsHitTestVisibleInChrome="True" IsEnabled="{Binding IsEnabled, ElementName=Pages}">
-    <Button x:Name="AcceptanceButton" Style="{StaticResource HeaderAction}" Background="{DynamicResource GlassFill}" Click="OpenAcceptance_Click" AutomationProperties.Name="接受连接状态"><StackPanel Orientation="Horizontal"><Ellipse x:Name="AcceptanceDot" Width="7" Height="7" Fill="{DynamicResource Muted}" Margin="0,0,6,0"/><TextBlock x:Name="AcceptanceLabel" Text="读取中" VerticalAlignment="Center" FontSize="12"/><Path Data="M0,0 L4,4 L8,0" Stroke="{DynamicResource Muted}" StrokeThickness="1.5" Width="8" Height="5" Margin="8,0,0,0" VerticalAlignment="Center"/></StackPanel></Button>
+    <Button x:Name="AcceptanceButton" Style="{StaticResource HeaderAction}" Margin="0,0,8,0" Click="OpenAcceptance_Click" AutomationProperties.Name="接受连接状态">
+     <StackPanel Orientation="Horizontal">
+      <Ellipse x:Name="AcceptanceDot" Width="8" Height="8" Fill="{DynamicResource Muted}" Margin="0,0,8,0"/>
+      <TextBlock x:Name="AcceptanceLabel" Text="读取中" VerticalAlignment="Center" FontSize="12"/>
+      <Path Data="M0,0 L4,4 L8,0" Stroke="{DynamicResource Muted}" StrokeThickness="1.5" Width="8" Height="5" Margin="8,0,0,0" VerticalAlignment="Center"/>
+     </StackPanel>
+    </Button>
     <Button x:Name="AccountButton" Style="{StaticResource HeaderIconAction}" Click="OpenAccountPopover_Click" AutomationProperties.Name="网络连接">
      <Grid Width="20" Height="20"><Path Style="{StaticResource HeaderIconPath}" Data="M19,10 A9,9 0 1 1 1,10 A9,9 0 1 1 19,10 M1,10 H19 M10,1 C5,5 5,15 10,19 M10,1 C15,5 15,15 10,19"/></Grid>
     </Button>
@@ -473,22 +490,39 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,8,12">
      <StackPanel x:Name="HomeContent" MaxWidth="960" HorizontalAlignment="Stretch" VerticalAlignment="Top">
       <TextBlock Text="全部设备" Style="{StaticResource PageTitle}" Margin="0,0,0,16"/>
-      <local:OpticalGlass x:Name="HomeDeviceCard" local:MotionState.Reveal="True" Style="{StaticResource DeviceCardFrame}" Margin="0,0,0,20"><Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-       <TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
-       <StackPanel Grid.Column="1" Margin="0,0,12,0">
-        <StackPanel Orientation="Horizontal">
-         <TextBlock x:Name="HomeDeviceNameText" MaxWidth="280" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" VerticalAlignment="Center"/>
-         <Border x:Name="HomeLocalBadge" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center"><TextBlock Text="本机" FontSize="11" Foreground="{DynamicResource Muted}"/></Border>
-        </StackPanel>
-        <TextBlock x:Name="HomeSummaryText" Text="正在读取本机状态…" Style="{StaticResource Caption}" Margin="0,7,0,0" AutomationProperties.LiveSetting="Polite"/>
+      <local:OpticalGlass x:Name="HomeDeviceCard" local:MotionState.Reveal="True" Style="{StaticResource DeviceCardFrame}" Margin="0,0,0,24">
+        <Grid>
+         <Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+         <StackPanel Grid.Column="1" Margin="0,0,16,0">
+          <StackPanel Orientation="Horizontal">
+           <TextBlock x:Name="HomeDeviceNameText" MaxWidth="280" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" VerticalAlignment="Center"/>
+           <Border x:Name="HomeLocalBadge" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="{StaticResource LabelCorner}" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center"><TextBlock Text="本机" FontSize="11" Foreground="{DynamicResource Muted}"/></Border>
+          </StackPanel>
+          <TextBlock x:Name="HomeSummaryText" Text="正在读取本机状态…" Style="{StaticResource Caption}" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="HomePrivacyText" local:MotionState.Reveal="True" Margin="0,8,0,0" Foreground="{DynamicResource WarningText}" Visibility="Collapsed"/>
+         </StackPanel>
+         <StackPanel Grid.Column="2" VerticalAlignment="Center">
+          <Button x:Name="DeviceDetailsButton" Content="本机详情" Style="{StaticResource HeaderAction}" Click="OpenDeviceDetails_Click" AutomationProperties.Name="本机详情"/>
+          <Button x:Name="ReadinessReasonButton" local:MotionState.Reveal="True" Content="查看原因" Click="OpenReadinessReason_Click" Style="{StaticResource HeaderAction}" Visibility="Collapsed"/>
+         </StackPanel>
+        </Grid>
+      </local:OpticalGlass>
+      <Grid Margin="0,0,0,8">
+       <TextBlock Text="我的设备" Style="{StaticResource Heading}" Margin="0" VerticalAlignment="Center"/>
+       <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="RefreshDeviceCardsButton" Content="刷新" Click="RefreshDeviceCards_Click" AutomationProperties.Name="刷新设备" Height="32" MinHeight="32" Padding="16,4" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        <Button x:Name="BindDeviceButton" Content="+ 绑定设备" Style="{StaticResource Primary}" Click="OpenDevices_Click" AutomationProperties.Name="绑定设备" Height="32" MinHeight="32" Padding="16,4" VerticalAlignment="Center"/>
        </StackPanel>
-       <Button x:Name="DeviceDetailsButton" Grid.Column="2" Content="本机详情" Style="{StaticResource HeaderAction}" Click="OpenDeviceDetails_Click" AutomationProperties.Name="本机详情"/>
-      </Grid></local:OpticalGlass>
-      <Button x:Name="ReadinessReasonButton" local:MotionState.Reveal="True" Content="查看原因" Click="OpenReadinessReason_Click" Style="{StaticResource HeaderAction}" Visibility="Collapsed"/>
-      <TextBlock x:Name="HomePrivacyText" local:MotionState.Reveal="True" Text="" TextWrapping="Wrap" Margin="0,0,0,18" Foreground="{DynamicResource WarningText}" Visibility="Collapsed"/>
-      <Grid Margin="0,0,0,10"><TextBlock Text="我的设备" Style="{StaticResource Heading}" Margin="0" VerticalAlignment="Center"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="RefreshDeviceCardsButton" Content="刷新" Click="RefreshDeviceCards_Click" AutomationProperties.Name="刷新设备" Height="32" MinHeight="32" Padding="12,4" VerticalAlignment="Center" Margin="0,0,8,0"/><Button Content="+ 绑定设备" Style="{StaticResource Primary}" Click="OpenDevices_Click" AutomationProperties.Name="绑定设备" Height="32" MinHeight="32" Padding="12,4" VerticalAlignment="Center"/></StackPanel></Grid>
-      <TextBlock x:Name="BoundDevicesEmptyText" local:MotionState.Reveal="True" Text="还没有绑定设备，点右侧“+ 绑定设备”添加" Style="{StaticResource Caption}" Margin="0,8,0,16"/>
+      </Grid>
+      <TextBlock x:Name="BoundDevicesEmptyText" local:MotionState.Reveal="True" Text="正在读取设备…" Style="{StaticResource Caption}" Margin="0,8,0,16"/>
+      <local:OpticalGlass x:Name="FirstDeviceGuide" Style="{StaticResource Card}" Padding="16" Visibility="Collapsed">
+       <StackPanel>
+        <TextBlock Text="1　点「绑定设备」，在手机或平板上添加这台电脑。"/>
+        <TextBlock Text="2　在移动端选择「远程桌面」或「用作副屏」。" Margin="0,8,0,0"/>
+        <TextBlock Text="3　在「文件与传图」中选择设备，拖入文件或图片。" Margin="0,8,0,0"/>
+       </StackPanel>
+      </local:OpticalGlass>
       <ItemsControl x:Name="BoundDevicesList" ItemTemplate="{StaticResource UnifiedDeviceTemplate}" Focusable="False" IsTabStop="False" FocusVisualStyle="{x:Null}"/>
       <Expander x:Name="DeviceHistoryExpander" local:MotionState.Reveal="True" Header="历史设备" Margin="0,12,0,0" Visibility="Collapsed"><ItemsControl x:Name="HistoricalDevicesList" ItemTemplate="{StaticResource UnifiedDeviceTemplate}" Focusable="False" IsTabStop="False" FocusVisualStyle="{x:Null}"/></Expander>
 
@@ -602,29 +636,43 @@
     <Grid x:Name="FilesContent" MaxWidth="1120" HorizontalAlignment="Stretch" TextElement.FontWeight="Normal">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
      <StackPanel>
-      <TextBlock Text="文件" Style="{StaticResource PageTitle}" Margin="0,0,0,18"/>
-      <Border BorderBrush="{DynamicResource Divider}" BorderThickness="0,0,0,1" Padding="0,0,0,14">
-       <StackPanel>
-        <Grid VerticalAlignment="Center" Margin="0,0,0,10">
-         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-         <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
-         <TextBlock Text="接收目录" Style="{StaticResource Caption}"/>
-         <TextBlock x:Name="FileDirectoryText" Text="未选择" FontSize="12" TextWrapping="Wrap"/>
-         </StackPanel>
-         <Button x:Name="FileOpenDirectoryButton" Grid.Column="1" Style="{StaticResource HeaderAction}" Click="ChooseReceiveDirectory_Click" AutomationProperties.Name="选择接收目录"><TextBlock Text="&#xED25;" FontFamily="Segoe MDL2 Assets" FontSize="16"/></Button>
-         <Button Grid.Column="2" Style="{StaticResource HeaderAction}" Content="打开目录" Click="OpenReceiveDirectory_Click" Margin="6,0,0,0" IsEnabled="{Binding IsEnabled, ElementName=OpenReceiveDirectoryButton}"/>
-        </Grid>
-        <WrapPanel VerticalAlignment="Center">
-        <ComboBox x:Name="FileDeviceBox" Width="280" SelectedValuePath="ClientId" SelectionChanged="FileDevice_SelectionChanged" AutomationProperties.Name="文件传输设备" IsSynchronizedWithCurrentItem="False">
+      <TextBlock Text="文件与传图" Style="{StaticResource PageTitle}" Margin="0,0,0,16"/>
+      <Border x:Name="FileDropZone" Style="{StaticResource GlassFrame}" Padding="16"
+              AllowDrop="True" PreviewDragOver="FileDropZone_DragOver" PreviewDrop="FileDropZone_Drop" AutomationProperties.Name="拖入单个文件或图片，确认后发送">
+       <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <ComboBox x:Name="FileDeviceBox" Tag="选择接收设备" Width="280" SelectedValuePath="ClientId" SelectionChanged="FileDevice_SelectionChanged" AutomationProperties.Name="文件传输设备" IsSynchronizedWithCurrentItem="False">
          <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
         </ComboBox>
-        <Button Content="设备权限" Click="OpenFileAccessSettings_Click" Margin="6,0"/>
-        <Button x:Name="SendFileButton" Content="发送文件" Style="{StaticResource Primary}" Click="SendFile_Click" Padding="12,8"/>
-        </WrapPanel>
-       </StackPanel>
+        <TextBlock x:Name="FileDropHint" Grid.Column="1" Text="拖入一个文件或图片，确认后发送" VerticalAlignment="Center" Margin="16,0">
+         <TextBlock.Style>
+          <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+           <Style.Triggers><DataTrigger Binding="{Binding IsEnabled, ElementName=SendFileButton}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+          </Style>
+         </TextBlock.Style>
+        </TextBlock>
+        <Button x:Name="SendFileButton" Grid.Column="2" Content="发送文件" Style="{StaticResource Primary}" Click="SendFile_Click"/>
+       </Grid>
       </Border>
       <TextBlock x:Name="FileStateText" Visibility="Collapsed"/>
-      <TextBlock x:Name="FileInlineStateText" local:MotionState.Reveal="True" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
+      <Grid Margin="0,8,0,0">
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock x:Name="FileInlineStateText" local:MotionState.Reveal="True" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+        <TextBlock x:Name="SharedFoldersText" Style="{StaticResource Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+       </StackPanel>
+       <Button x:Name="ManageFileAccess" Grid.Column="1" Content="设备权限" Style="{StaticResource HeaderAction}" Click="OpenFileAccessSettings_Click" Margin="8,0,0,0" AutomationProperties.Name="查看设备权限和管理共享目录"/>
+      </Grid>
+      <Grid VerticalAlignment="Center">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <TextBlock Text="接收目录" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+       <ScrollViewer Grid.Column="1" Style="{x:Null}" MaxHeight="48" VerticalScrollBarVisibility="Auto" Margin="0,0,8,0" VerticalAlignment="Center" Focusable="False">
+        <TextBlock x:Name="FileDirectoryText" Text="未选择" FontSize="12" TextWrapping="Wrap"/>
+       </ScrollViewer>
+       <Button x:Name="FileOpenDirectoryButton" Grid.Column="2" Style="{StaticResource HeaderAction}" Click="ChooseReceiveDirectory_Click" AutomationProperties.Name="选择接收目录"><TextBlock Text="&#xED25;" FontFamily="Segoe MDL2 Assets" FontSize="16"/></Button>
+       <Button Grid.Column="3" Style="{StaticResource HeaderAction}" Content="打开目录" Click="OpenReceiveDirectory_Click" Margin="8,0,0,0" IsEnabled="{Binding IsEnabled, ElementName=OpenReceiveDirectoryButton}"/>
+      </Grid>
+      <Border Height="1" Background="{DynamicResource Divider}" Margin="0,8,0,0"/>
      </StackPanel>
      <Grid Grid.Row="1" Margin="0,14,0,0">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -644,20 +692,17 @@
            <TextBlock Grid.Column="1" Text="{Binding Size}" Style="{StaticResource Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,0,6,0"/>
            <TextBlock Grid.Column="2" Text="{Binding Direction}" Style="{StaticResource Caption}"/>
            <TextBlock Grid.Column="3" Text="{Binding StateText}" Style="{StaticResource Caption}" TextAlignment="Right"/>
-           <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" local:MotionState.Progress="{Binding Percent}" Maximum="100" Height="4" Margin="0,12,16,0" Foreground="{DynamicResource Accent}" Background="{DynamicResource InsetSurface}" AutomationProperties.Name="传输进度"/>
+           <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" local:MotionState.Progress="{Binding Percent}" Maximum="100" Height="4" Margin="0,12,16,0" Foreground="{DynamicResource Accent}" Background="{DynamicResource Selection}" BorderBrush="{DynamicResource Divider}" AutomationProperties.Name="传输进度"/>
            <TextBlock Grid.Row="1" Grid.Column="3" Text="{Binding Percent, StringFormat={}{0}%}" Style="{StaticResource Caption}" TextAlignment="Right" Margin="0,6,0,0"/>
           </Grid>
          </Border>
         </DataTemplate></ListBox.ItemTemplate>
        </ListBox>
        <StackPanel x:Name="FileTasksEmptyState" local:MotionState.Reveal="True" HorizontalAlignment="Center" VerticalAlignment="Center">
-        <Border Width="54" Height="54" CornerRadius="8" Background="{DynamicResource IconSurface}" HorizontalAlignment="Center" Margin="0,0,0,12" IsHitTestVisible="False">
-         <Path Data="M3,8 H19 L17,19 H5 Z M4,8 L7,3 H15 L18,8 M8,13 H14" Width="22" Height="22" Stretch="Uniform" StrokeThickness="1.5" Stroke="{DynamicResource AccentText}" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Border>
         <TextBlock x:Name="FileTasksEmptyText" Text="暂无传输任务" Style="{StaticResource Caption}" HorizontalAlignment="Center"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
          <Button x:Name="FileInlineAllowButton" local:MotionState.Reveal="True" Content="信任此设备" Click="GrantSelectedFileDevice_Click" Visibility="Collapsed"/>
-         <Button x:Name="FileInlineEnableButton" local:MotionState.Reveal="True" Content="设备权限" Click="OpenFileAccessSettings_Click" Visibility="Collapsed"/>
+         <Button x:Name="FileInlineEnableButton" local:MotionState.Reveal="True" Content="选择接收目录并开启" Click="EnableFiles_Click" Visibility="Collapsed"/>
         </StackPanel>
        </StackPanel>
       </Grid>
@@ -679,7 +724,7 @@
          <local:SettingRow Header="防止电脑自动睡眠" Tag="">
           <ComboBox x:Name="PreventSleepChoice" SelectedIndex="1" SelectionChanged="PreventSleep_Changed" AutomationProperties.Name="防止电脑自动睡眠" Width="224">
            <ComboBoxItem Content="跟随 Windows 电源设置" />
-           <ComboBoxItem Content="仅远控或副屏连接期间" />
+           <ComboBoxItem Content="仅远程桌面或副屏连接期间" />
            <ComboBoxItem Content="插电时持续保持远程在线" />
           </ComboBox>
          </local:SettingRow>
@@ -692,29 +737,42 @@
        </ScrollViewer>
       </TabItem>
       <TabItem x:Name="AppearanceSettingsCategory" Header="外观" Style="{StaticResource SettingsCategoryItem}">
-       <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,24,12">
+       <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,0,16">
         <StackPanel>
-         <local:OpticalGlass Style="{StaticResource Card}" Margin="0"><StackPanel>
-         <local:SettingRow Header="应用主题" Tag="">
-          <ComboBox x:Name="ThemeChoice" Grid.Column="1" AutomationProperties.Name="应用主题" SelectionChanged="Appearance_Changed" Width="224">
-           <ComboBoxItem Content="跟随系统" />
-           <ComboBoxItem Content="浅色" />
-           <ComboBoxItem Content="深色" />
-          </ComboBox>
-         </local:SettingRow>
-         <local:SettingRow Header="减少页面动画" Tag="&#xE7C4;">
-          <CheckBox x:Name="ReduceMotionCheck" Click="Appearance_Changed" MinHeight="40" AutomationProperties.Name="减少页面动画" />
-         </local:SettingRow>
-         </StackPanel></local:OpticalGlass>
-         <local:OpticalGlass Style="{StaticResource Card}" Margin="0,16,0,0"><StackPanel>
-          <local:SettingRow Header="极光玻璃美化" Tag="&#xE790;">
-           <CheckBox x:Name="OpticsEnabled" Click="Optics_Changed" AutomationProperties.Name="极光玻璃美化"/>
+         <StackPanel.Resources>
+          <Style TargetType="local:SettingRow" BasedOn="{StaticResource {x:Type local:SettingRow}}">
+           <Setter Property="MinHeight" Value="64"/>
+          </Style>
+         </StackPanel.Resources>
+         <local:OpticalGlass Style="{StaticResource Card}" Margin="0" Padding="16,8"><StackPanel>
+          <local:SettingRow Header="应用主题" Tag="&#xE790;">
+           <ComboBox x:Name="ThemeChoice" AutomationProperties.Name="应用主题" SelectionChanged="Appearance_Changed" Width="224">
+            <ComboBoxItem Content="跟随系统" />
+            <ComboBoxItem Content="浅色" />
+            <ComboBoxItem Content="深色" />
+           </ComboBox>
           </local:SettingRow>
-          <StackPanel x:Name="OpticsPanel" local:MotionState.Reveal="True">
+          <local:SettingRow Header="背景质感" Tag="&#xE91B;" BorderThickness="0">
+           <ComboBox x:Name="TextureChoice" Width="224" AutomationProperties.Name="背景质感" SelectionChanged="TextureChoice_Changed">
+            <ComboBoxItem Content="纯净" />
+            <ComboBoxItem Content="柔和" />
+            <ComboBoxItem Content="动态" />
+           </ComboBox>
+          </local:SettingRow>
+         </StackPanel></local:OpticalGlass>
+         <Expander x:Name="AppearanceAdvanced" Header="高级外观（可选）" IsExpanded="False" Margin="0,16,0,0" AutomationProperties.Name="高级外观（可选）">
+          <local:OpticalGlass Style="{StaticResource Card}" Margin="0" Padding="16,8" IsVisibleChanged="OpticsDetails_VisibilityChanged"><StackPanel>
+           <local:SettingRow Header="减少动态效果" Tag="&#xE7C4;">
+            <CheckBox x:Name="ReduceMotionCheck" Checked="Appearance_Changed" Unchecked="Appearance_Changed" MinHeight="40" AutomationProperties.Name="减少页面动画" />
+           </local:SettingRow>
+           <local:SettingRow Header="极光玻璃美化" Tag="&#xE790;">
+            <CheckBox x:Name="OpticsEnabled" Checked="Optics_Changed" Unchecked="Optics_Changed" AutomationProperties.Name="极光玻璃美化"/>
+           </local:SettingRow>
+           <StackPanel x:Name="OpticsPanel" local:MotionState.Reveal="True" IsVisibleChanged="OpticsDetails_VisibilityChanged">
            <local:SettingRow Header="背景极光流动"><ComboBox x:Name="OpticsFlow" Width="224" SelectionChanged="Optics_Changed" AutomationProperties.Name="背景极光流动">
             <ComboBoxItem Content="持续柔动"/><ComboBoxItem Content="交互时流动"/><ComboBoxItem Content="静止光场"/>
            </ComboBox></local:SettingRow>
-           <local:SettingRow Header="鼠标随动流光"><CheckBox x:Name="OpticsReveal" Click="Optics_Changed" AutomationProperties.Name="鼠标随动流光"/></local:SettingRow>
+           <local:SettingRow Header="鼠标随动流光"><CheckBox x:Name="OpticsReveal" Checked="Optics_Changed" Unchecked="Optics_Changed" AutomationProperties.Name="鼠标随动流光"/></local:SettingRow>
            <local:SettingRow Header="玻璃磨砂"><ComboBox x:Name="OpticsFrost" Width="224" SelectionChanged="Optics_Changed" AutomationProperties.Name="玻璃磨砂">
             <ComboBoxItem Content="标准磨砂"/><ComboBoxItem Content="高清晰重磨砂"/>
            </ComboBox></local:SettingRow>
@@ -730,7 +788,7 @@
               <Button x:Name="OpticsSecondary" Content="辅光晕" Tag="1" Click="OpticsColor_Click" Margin="0,0,8,4"/>
               <Button x:Name="OpticsHighlight" Content="闪烁高光" Tag="2" Click="OpticsColor_Click" Margin="0,0,0,4"/>
              </WrapPanel>
-             <local:SettingRow Header="柔光闪烁"><CheckBox x:Name="OpticsShimmer" Click="Optics_Changed" AutomationProperties.Name="柔光闪烁"/></local:SettingRow>
+             <local:SettingRow Header="柔光闪烁"><CheckBox x:Name="OpticsShimmer" Checked="Optics_Changed" Unchecked="Optics_Changed" AutomationProperties.Name="柔光闪烁"/></local:SettingRow>
              <local:SettingRow Header="闪烁位置"><ComboBox x:Name="OpticsLocation" Width="224" SelectionChanged="Optics_Changed" AutomationProperties.Name="闪烁位置"/></local:SettingRow>
              <local:AuroraAnchorPreview x:Name="OpticsPreview" Height="104" Margin="0,6" Focusable="True" AnchorChanged="OpticsAnchor_Changed" AutomationProperties.Name="闪烁位置预览"/>
              <local:SettingRow Header="背景浓淡"><Slider x:Name="OpticsIntensity" Width="200" Minimum="0" Maximum="1" LargeChange="0.05" SmallChange="0.02" ValueChanged="Optics_Changed" AutomationProperties.Name="背景浓淡"/></local:SettingRow>
@@ -739,46 +797,32 @@
              <Button Content="恢复默认" HorizontalAlignment="Left" Margin="0,8,0,0" Click="OpticsReset_Click"/>
            </StackPanel>
           </StackPanel>
-         </StackPanel></local:OpticalGlass>
+          </StackPanel></local:OpticalGlass>
+         </Expander>
         </StackPanel>
        </ScrollViewer>
       </TabItem>
       <TabItem x:Name="SecuritySettingsCategory" Header="安全与权限" Style="{StaticResource SettingsCategoryItem}">
        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,24,12">
         <StackPanel>
-         <local:OpticalGlass Style="{StaticResource Card}">
-          <StackPanel>
-           <TextBlock Text="安全与隐私" Style="{StaticResource Heading}" />
-           <local:SettingRow Header="远控隐私保护" Tag="">
-            <CheckBox x:Name="PrivacyModeCheck" Click="PrivacyMode_Click" AutomationProperties.Name="远控隐私保护" />
-           </local:SettingRow>
-           <Button x:Name="PrivacyRecoverButton" Content="立即恢复屏幕" Click="PrivacyRecoverButton_Click" Margin="0,8,0,0" Padding="12,8" AutomationProperties.Name="立即恢复本机屏幕" />
-
-           <Border Height="1" Background="{DynamicResource Divider}" Margin="0,20,0,16" />
-           <Expander x:Name="LoginSettingsSection" Header="锁屏与登录">
-            <ContentControl x:Name="HostPolicySettings" Loaded="HostPolicySettings_Loaded" HorizontalContentAlignment="Stretch" Margin="0,12,0,0" Focusable="False" IsTabStop="False" FocusVisualStyle="{x:Null}" />
-           </Expander>
-          </StackPanel>
+         <local:OpticalGlass Style="{StaticResource Card}" Padding="16" Margin="0,0,0,16">
+          <DockPanel>
+           <Button x:Name="ManageSecurityDevices" DockPanel.Dock="Right" Content="管理权限" VerticalAlignment="Center" Click="OpenDevicePermissions_Click" AutomationProperties.Name="管理设备权限"/>
+           <TextBlock x:Name="SecurityDevicesText" Text="正在读取设备权限…" VerticalAlignment="Center" Margin="0,0,16,0"/>
+          </DockPanel>
          </local:OpticalGlass>
-
-        </StackPanel>
-       </ScrollViewer>
-      </TabItem>
-      <TabItem Header="输入" Style="{StaticResource SettingsCategoryItem}">
-       <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,24,12">
-        <StackPanel>
-         <local:OpticalGlass Style="{StaticResource Card}">
+         <local:OpticalGlass Style="{StaticResource Card}" Padding="16,8">
           <StackPanel>
-           <TextBlock Text="快捷键" Style="{StaticResource Heading}" />
-           <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Border Grid.Row="0" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,20,10"><TextBlock Text="Ctrl + Alt + F12" FontSize="12" FontFamily="{DynamicResource DesktopFont}"/></Border><TextBlock Grid.Row="0" Grid.Column="1" Text="立即恢复隐私屏（本机）" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <Border Grid.Row="1" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,20,10"><TextBlock Text="Alt + Tab" FontSize="12" FontFamily="{DynamicResource DesktopFont}"/></Border><TextBlock Grid.Row="1" Grid.Column="1" Text="切换上一个窗口" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <Border Grid.Row="2" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,20,10"><TextBlock Text="Win + Tab" FontSize="12" FontFamily="{DynamicResource DesktopFont}"/></Border><TextBlock Grid.Row="2" Grid.Column="1" Text="查看 Windows 任务视图" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <Border Grid.Row="3" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,20,10"><TextBlock Text="Win + D" FontSize="12" FontFamily="{DynamicResource DesktopFont}"/></Border><TextBlock Grid.Row="3" Grid.Column="1" Text="显示桌面" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <Border Grid.Row="4" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,20,10"><TextBlock Text="Ctrl + C / V / X" FontSize="12" FontFamily="{DynamicResource DesktopFont}"/></Border><TextBlock Grid.Row="4" Grid.Column="1" Text="复制、粘贴、剪切" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <Border Grid.Row="5" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,20,10"><TextBlock Text="Ctrl + Z" FontSize="12" FontFamily="{DynamicResource DesktopFont}"/></Border><TextBlock Grid.Row="5" Grid.Column="1" Text="撤销" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <Border Grid.Row="6" Background="{DynamicResource InsetSurface}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,20,10"><TextBlock Text="Esc" FontSize="12" FontFamily="{DynamicResource DesktopFont}"/></Border><TextBlock Grid.Row="6" Grid.Column="1" Text="取消当前操作" VerticalAlignment="Center" Margin="0,0,0,10"/>
-           </Grid>
+           <local:SettingRow Header="InPalm 隐私保护" Description="远程桌面显示画面后尝试遮挡本机桌面，不遮挡 Windows 锁屏。" Tag="">
+            <CheckBox x:Name="PrivacyModeCheck" Click="PrivacyMode_Click" AutomationProperties.Name="InPalm 隐私保护" />
+           </local:SettingRow>
+           <DockPanel Margin="0,8,0,8">
+            <Button x:Name="PrivacyRecoverButton" DockPanel.Dock="Right" Content="立即恢复屏幕" Click="PrivacyRecoverButton_Click" Margin="8,0,0,0" Padding="12,8" AutomationProperties.Name="立即恢复本机屏幕"/>
+            <TextBlock Text="本机恢复快捷键：Ctrl+Alt+F12" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="28,0,0,0"/>
+           </DockPanel>
+           <Expander x:Name="LoginSettingsSection" Header="锁屏与登录">
+            <ContentControl x:Name="HostPolicySettings" Loaded="HostPolicySettings_Loaded" HorizontalContentAlignment="Stretch" Margin="0,8,0,0" Focusable="False" IsTabStop="False" FocusVisualStyle="{x:Null}" />
+           </Expander>
           </StackPanel>
          </local:OpticalGlass>
         </StackPanel>
@@ -792,9 +836,9 @@
         <TextBlock x:Name="ConnectionMethodHeading" Text="连接方式" Style="{StaticResource Heading}" />
         <TextBlock x:Name="ProviderSavedText" Text="正在读取连接设置…" Style="{StaticResource Caption}" Margin="0,0,0,8" />
         <ComboBox x:Name="ProviderBox" SelectionChanged="ProviderSelectionChanged" AutomationProperties.Name="连接方式" Width="280" HorizontalAlignment="Left" Margin="0,8,0,12">
-          <ComboBoxItem Content="Tailscale" Tag="tailscale" />
+          <ComboBoxItem Content="异地连接 · Tailscale" Tag="tailscale" />
           <ComboBoxItem Content="自建服务区" Tag="self-hosted" />
-          <ComboBoxItem Content="局域网/USB" Tag="lan" />
+          <ComboBoxItem Content="局域网 / USB" Tag="lan" />
           <ComboBoxItem Content="手动地址" Tag="manual" />
         </ComboBox>
         <StackPanel x:Name="ProviderServerPanel" local:MotionState.Reveal="True" Visibility="Collapsed">
@@ -807,7 +851,7 @@
          <TextBox x:Name="ProviderManualBox" MaxLength="512" TextChanged="ProviderInputChanged" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" AutomationProperties.Name="本机手动发布地址" Width="440" HorizontalAlignment="Left" />
          <TextBlock Text="多个地址用逗号或换行分隔。" Style="{StaticResource Caption}" Margin="0,8,0,16" />
         </StackPanel>
-        <TextBlock x:Name="ProviderMessage" Style="{StaticResource Caption}" Text="选择后自动应用。" />
+        <TextBlock x:Name="ProviderMessage" Style="{StaticResource StatusCaption}" />
         <Button x:Name="ApplyProviderButton" IsEnabled="False" Content="保存地址" Click="SaveProvider_Click" Margin="0,16,0,0" />
        </StackPanel>
       </local:OpticalGlass>
@@ -815,19 +859,21 @@
        <StackPanel>
         <TextBlock x:Name="ConnectionStatusHeading" Text="连接状态" Style="{StaticResource Heading}" />
         <TextBlock x:Name="NetworkStateText" Text="正在检查连接状态" FontSize="14" FontWeight="Normal" Margin="0,4,0,8" />
-        <TextBlock x:Name="NetworkDetailText" Style="{StaticResource Caption}" />
-        <StackPanel x:Name="RemoteNetworkActions" Margin="0,16,0,0">
-         <Button x:Name="NetworkLoginButton" Content="登录账号" Style="{StaticResource Primary}" Click="NetworkLogin_Click" AutomationProperties.Name="登录连接账号"/>
-         <Button x:Name="NetworkCancelButton" Content="取消连接操作" Click="NetworkCancel_Click" Visibility="Collapsed" Margin="0,8,0,0"/>
-         <TextBlock x:Name="NetworkLoginProgressText" Style="{StaticResource Caption}" Visibility="Collapsed" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite"/>
-         <WrapPanel x:Name="NetworkSetupActions" Margin="0,12,0,0">
+        <StackPanel x:Name="RemoteNetworkActions" Margin="0,8,0,0">
+         <TextBlock x:Name="NetworkLoginProgressText" Style="{StaticResource Caption}" Visibility="Collapsed" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite"/>
+         <WrapPanel>
+          <Button x:Name="NetworkLoginButton" Content="登录账号" Style="{StaticResource Primary}" Click="NetworkLogin_Click" AutomationProperties.Name="登录连接账号" Margin="0,0,8,0"/>
+          <Button x:Name="CopyLoginButton" Content="复制授权链接" Click="CopyLogin_Click" Visibility="Collapsed" Margin="0,0,8,0"/>
+          <Button x:Name="NetworkCancelButton" Content="取消等待" Click="NetworkCancel_Click" Visibility="Collapsed"/>
+         </WrapPanel>
+         <TextBlock x:Name="LoginBrowserHint" Style="{StaticResource Caption}" FontSize="12" Text="可复制链接到浏览器授权。请勿转发。" Visibility="Collapsed" Margin="0,8,0,0" />
+         <TextBox x:Name="LoginUrlBox" local:MotionState.Reveal="True" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="80" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Margin="0,8,0,0" AutomationProperties.Name="账号授权地址" />
+         <WrapPanel x:Name="NetworkSetupActions" Margin="0,8,0,0">
           <Button Content="恢复原网络" Click="NetworkRestore_Click" Margin="0,0,8,8" />
           <Button Content="退出连接账号" Click="NetworkLogout_Click" Margin="0,0,8,8"/>
          </WrapPanel>
         </StackPanel>
-        <TextBox x:Name="LoginUrlBox" local:MotionState.Reveal="True" IsReadOnly="True" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,8,0,0" AutomationProperties.Name="账号授权地址" />
-        <Button x:Name="CopyLoginButton" Content="复制授权链接" Click="CopyLogin_Click" Visibility="Collapsed" Margin="0,8,0,0" />
-        <TextBlock x:Name="LoginBrowserHint" Style="{StaticResource Caption}" FontSize="12" Text="通过浏览器完成授权。" Visibility="Collapsed" Margin="0,16,0,0" />
+        <TextBlock x:Name="NetworkDetailText" Style="{StaticResource StatusCaption}" />
        </StackPanel>
       </local:OpticalGlass>
       <local:OpticalGlass Style="{StaticResource Card}">
@@ -871,7 +917,8 @@
 
            <TabItem x:Name="TabletSettingsCategory" Header="副屏" Style="{StaticResource SettingsCategoryItem}"><ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,24,12"><StackPanel>
        <local:OpticalGlass Style="{StaticResource Card}"><StackPanel>
-       <TextBlock Text="电脑发起副屏" Style="{StaticResource Heading}"/>
+       <TextBlock Text="从电脑发起副屏邀请" Style="{StaticResource Heading}"/>
+       <TextBlock Text="请先在手机或平板上开启接收副屏请求。" Style="{StaticResource Caption}"/>
         <Grid Margin="0,12,0,0">
          <Grid.ColumnDefinitions>
           <ColumnDefinition />
@@ -879,7 +926,7 @@
           <ColumnDefinition />
          </Grid.ColumnDefinitions>
          <StackPanel>
-          <TextBlock Text="电脑发起时的方向" Margin="0,0,0,8" />
+          <TextBlock Text="显示方向" Margin="0,0,0,8" />
           <ComboBox x:Name="OrientationBox" SelectedIndex="0" SelectionChanged="TabletPreference_Changed" AutomationProperties.Name="电脑发起副屏时的方向">
            <ComboBoxItem Content="横屏 · 0°" Tag="0" />
            <ComboBoxItem Content="竖屏 · 90°" Tag="90" />
@@ -955,7 +1002,6 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,8,16">
      <StackPanel>
       <TextBlock Text="诊断与维护" Style="{StaticResource PageTitle}" />
-      <TextBlock Text="检查本机连接状态，或导出不含密钥的诊断摘要" Style="{StaticResource Caption}" />
       <StackPanel Margin="0,16,0,0">
        <local:OpticalGlass Style="{StaticResource Card}">
         <StackPanel>
@@ -989,15 +1035,15 @@
     <StackPanel Margin="0,18,0,0">
      <RadioButton x:Name="HomeNavigation" Content="全部设备" Tag="" Style="{StaticResource NavigationItem}" IsChecked="{Binding IsSelected, ElementName=HomePage, Mode=TwoWay}" />
      <RadioButton x:Name="AssistanceNavigation" Content="远程协助" Tag="assistance-eye" Visibility="Collapsed" Style="{StaticResource NavigationItem}" IsChecked="{Binding IsSelected, ElementName=AssistancePage, Mode=TwoWay}" />
-     <RadioButton x:Name="FilesNavigation" Content="文件" Tag="" Style="{StaticResource NavigationItem}" IsChecked="{Binding IsSelected, ElementName=FilesPage, Mode=TwoWay}" />
+    <RadioButton x:Name="FilesNavigation" Content="文件与传图" Tag="" Style="{StaticResource NavigationItem}" IsChecked="{Binding IsSelected, ElementName=FilesPage, Mode=TwoWay}" />
     </StackPanel>
     <RadioButton x:Name="SettingsNavigation" Grid.Row="2" Content="设置" Tag="" Style="{StaticResource NavigationItem}" Margin="10,10,10,14" IsChecked="{Binding IsSelected, ElementName=SettingsPage, Mode=TwoWay}" />
-    <Border x:Name="SidebarIndicator" Grid.RowSpan="3" Width="3" Height="20" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="11,0,0,0" Background="{DynamicResource Accent}" IsHitTestVisible="False" Visibility="Hidden" />
+    <Border x:Name="SidebarIndicator" Grid.RowSpan="3" Width="3" Height="20" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="16,0,0,0" Background="{DynamicResource NavigationText}" IsHitTestVisible="False" Visibility="Hidden" />
    </Grid>
   </local:OpticalGlass>
   </Grid>
   <Popup x:Name="DeviceDetailsPopover" PlacementTarget="{Binding ElementName=DeviceDetailsButton}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" VerticalOffset="8" Opened="TransientPopover_Opened" PreviewKeyDown="TransientPopover_KeyDown">
-   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopoverFrame}" Width="440" Focusable="True" KeyboardNavigation.TabNavigation="Cycle">
+   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopupSurface}" Width="440" Focusable="True" KeyboardNavigation.TabNavigation="Cycle">
     <StackPanel>
      <TextBlock x:Name="ComputerNameText" Style="{StaticResource Heading}"/>
      <StackPanel Orientation="Horizontal" Margin="0,0,0,10"><Ellipse x:Name="DeviceStateDot" Width="6" Height="6" Fill="{DynamicResource Muted}" Margin="0,0,7,0"/><TextBlock x:Name="DeviceStateLabel" Text="正在读取" Style="{StaticResource Caption}"/></StackPanel>
@@ -1009,7 +1055,7 @@
    </local:OpticalGlass>
   </Popup>
   <Popup x:Name="BoundDeviceDetailsPopover" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" VerticalOffset="6" Opened="TransientPopover_Opened" PreviewKeyDown="TransientPopover_KeyDown">
-   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopoverFrame}" Width="344" Focusable="True" KeyboardNavigation.TabNavigation="Cycle"><StackPanel>
+   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopupSurface}" Width="344" Focusable="True" KeyboardNavigation.TabNavigation="Cycle"><StackPanel>
     <TextBlock x:Name="BoundDeviceNameText" Style="{StaticResource Heading}"/>
     <TextBlock x:Name="BoundDeviceDetailText" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
    </StackPanel></local:OpticalGlass>
@@ -1027,7 +1073,7 @@
    </Grid>
   </local:OpticalGlass>
   <Popup x:Name="FeedbackHistoryPopover" PlacementTarget="{Binding ElementName=HeaderMenuButton}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" VerticalOffset="8" HorizontalOffset="-320" Opened="TransientPopover_Opened" PreviewKeyDown="TransientPopover_KeyDown">
-   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopoverFrame}" Width="420" Focusable="True" KeyboardNavigation.TabNavigation="Cycle">
+   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopupSurface}" Width="420" Focusable="True" KeyboardNavigation.TabNavigation="Cycle">
     <StackPanel>
      <TextBlock Text="最近提示" Style="{StaticResource Heading}" />
      <TextBlock x:Name="FeedbackHistoryEmptyText" Text="暂时没有提示" Style="{StaticResource Caption}" />
@@ -1056,23 +1102,21 @@
   <Grid x:Name="BindingDialog" local:MotionState.Modal="True" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource ModalScrim}" Visibility="Collapsed" Panel.ZIndex="60" PreviewKeyDown="BindingDialog_KeyDown" KeyboardNavigation.TabNavigation="Cycle">
    <local:OpticalGlass Style="{StaticResource PopoverFrame}" Padding="24" MaxWidth="620" Margin="24" VerticalAlignment="Center"><Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
     <DockPanel Margin="0,0,0,12"><Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource HeaderAction}" Click="CloseBinding_Click"/><TextBlock Text="绑定设备" FontSize="20" FontWeight="SemiBold"/></DockPanel>
-    <ScrollViewer Grid.Row="1" MaxHeight="480" VerticalScrollBarVisibility="Auto"><StackPanel>
-     <TextBlock x:Name="BindingRequestText" Text="同一局域网或 USB 共享下，填写对应网络的 IPv4 和短码。" Style="{StaticResource Caption}" Margin="0,0,0,16" AutomationProperties.LiveSetting="Polite"/>
+    <ScrollViewer x:Name="BindingScroller" Grid.Row="1" MaxHeight="480" VerticalScrollBarVisibility="Auto"><StackPanel>
+     <TextBlock x:Name="BindingRequestText" Text="正在准备绑定…" Margin="0,0,0,16" AutomationProperties.LiveSetting="Polite"/>
      <StackPanel x:Name="BindingEntryPanel">
-      <TextBlock Text="电脑 IPv4" Style="{StaticResource Caption}"/>
-      <Grid Margin="0,6,0,16"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-       <TextBlock x:Name="BindingAddressText" Text="正在读取…" FontSize="18" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.Name="绑定用电脑 IPv4"/>
-       <Button x:Name="CopyBindingAddressButton" Grid.Column="1" Click="CopyBindingAddress_Click" Style="{StaticResource HeaderAction}" Margin="12,0,0,0" AutomationProperties.Name="复制绑定用 IPv4 地址"><TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets"/></Button>
-      </Grid>
-      <TextBlock Text="六位短码" Style="{StaticResource Caption}"/>
-      <TextBlock x:Name="BindingCodeText" Text="正在生成…" FontSize="26" FontFamily="Consolas" FontWeight="SemiBold" Margin="0,6,0,8" AutomationProperties.Name="绑定短码"/>
-      <TextBlock x:Name="BindingCountdownText" Text="" Style="{StaticResource Caption}"/>
+      <StackPanel HorizontalAlignment="Center">
+       <TextBlock Text="6 位短码" HorizontalAlignment="Center" Style="{StaticResource Caption}"/>
+       <TextBlock x:Name="BindingCodeText" Text="正在生成…" FontSize="32" FontFamily="Consolas" FontWeight="SemiBold" Margin="0,8" HorizontalAlignment="Center" AutomationProperties.Name="绑定短码"/>
+       <TextBlock x:Name="BindingCountdownText" HorizontalAlignment="Center" Style="{StaticResource Caption}" Margin="0,0,0,8"/>
+      </StackPanel>
      </StackPanel>
      <StackPanel x:Name="BindingComparisonPanel" Visibility="Collapsed" Margin="0,0,0,16">
       <TextBlock Text="两端校验码" Style="{StaticResource Caption}"/>
       <TextBlock x:Name="BindingComparisonText" FontSize="28" FontFamily="Consolas" FontWeight="SemiBold" Margin="0,6,0,8" AutomationProperties.Name="两端绑定校验码"/>
-      <TextBlock Text="与设备显示一致后，允许绑定。" Style="{StaticResource Caption}"/>
+      <TextBlock Text="请核对两端校验码，不一致请拒绝。" Style="{StaticResource Caption}"/>
      </StackPanel>
+     <TextBlock Text="默认授权远程桌面、副屏、文件和剪贴板，可撤销。文件访问受共享设置限制。" Style="{StaticResource Caption}" Margin="0,8,0,8"/>
      <WrapPanel>
       <Button x:Name="BindingApproveButton" Content="允许绑定" Style="{StaticResource Primary}" Click="ApproveLocalBinding_Click" Visibility="Collapsed" Margin="0,0,8,8"/>
       <Button x:Name="BindingRejectButton" Content="拒绝" Click="RejectLocalBinding_Click" Visibility="Collapsed" Margin="0,0,8,8"/>
@@ -1083,15 +1127,23 @@
      </WrapPanel>
      <TextBlock x:Name="ControlApiStateText" Style="{StaticResource Caption}" Margin="0,8,0,0" Visibility="Collapsed"/>
 
-     <Button Content="复制完整绑定码" Click="CopyDeviceBinding_Click" HorizontalAlignment="Left" Margin="0,14,0,12"/>
-     <Expander x:Name="LegacyPairingDetails" Header="接收端手动配对" Margin="0,0,0,20">
+     <Expander x:Name="ManualBinding" Header="手动方式" Margin="0,8,0,0" IsExpanded="False" Visibility="{Binding Visibility, ElementName=BindingEntryPanel}">
+      <StackPanel Margin="0,8,0,0">
+       <TextBlock Text="在移动端输入这里的 IPv4 地址和短码。" Style="{StaticResource Caption}"/>
+       <Grid Margin="0,8,0,16"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="BindingAddressText" Text="正在读取…" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.Name="绑定用电脑 IPv4"/>
+        <Button x:Name="CopyBindingAddressButton" Grid.Column="1" Click="CopyBindingAddress_Click" Style="{StaticResource HeaderAction}" Margin="8,0,0,0" AutomationProperties.Name="复制绑定用 IPv4 地址" Content="复制地址"/>
+       </Grid>
+       <TextBlock Text="旧版完整绑定码无法按设备撤销，请勿转发。" Style="{StaticResource Caption}"/>
+       <Button x:Name="CopyFullBindingButton" Content="复制完整绑定码" IsEnabled="False" Click="CopyDeviceBinding_Click" HorizontalAlignment="Left" Margin="0,8,0,8"/>
+       <Expander x:Name="LegacyPairingDetails" Header="接收端手动配对">
        <StackPanel>
         <TextBlock Text="接收端配对" Style="{StaticResource Heading}" />
         <TextBlock Style="{StaticResource Caption}" Text="填写接收端显示的四位配对码。" Margin="0,0,0,24" />
         <local:SettingRow Header="连接模式" Tag="">
          <ComboBox x:Name="PairMode" SelectedIndex="0" AutomationProperties.Name="连接模式" Width="224">
-          <ComboBoxItem Content="远程主屏" Tag="remote" />
-          <ComboBoxItem Content="平板副屏" Tag="tablet" />
+          <ComboBoxItem Content="远程桌面" Tag="remote" />
+          <ComboBoxItem Content="无线副屏" Tag="tablet" />
          </ComboBox>
         </local:SettingRow>
         <local:SettingRow Header="设备名称" Tag="">
@@ -1102,7 +1154,9 @@
         </local:SettingRow>
         <Button Content="确认配对" Style="{StaticResource Primary}" Margin="0,24,0,0" Click="Pair_Click" />
        </StackPanel>
-      </Expander>
+       </Expander>
+      </StackPanel>
+     </Expander>
     </StackPanel></ScrollViewer>
    </Grid></local:OpticalGlass>
   </Grid>
@@ -1112,19 +1166,21 @@
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <TextBlock Text="设备权限" Style="{StaticResource Heading}" Margin="0,0,0,16"/>
      <ScrollViewer x:Name="DevicePermissionsScroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="0,0,16,12">
-      <StackPanel><local:OpticalGlass x:Name="FileAccessSettingsCard" Style="{StaticResource Card}">
+      <Grid>
+       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+       <local:OpticalGlass x:Name="FileAccessSettingsCard" Style="{StaticResource Card}" KeyboardNavigation.TabNavigation="Local">
           <StackPanel>
-           <TextBlock Text="文件权限" Style="{StaticResource Heading}" />
+           <TextBlock Text="文件与共享" Style="{StaticResource Heading}" />
 
-           <StackPanel x:Name="FileAccessDetails" Margin="0,12,0,0">
-             <TextBlock Text="电脑接收目录" FontWeight="SemiBold" Margin="0,12,0,4" />
+           <StackPanel x:Name="FileAccessDetails">
+             <TextBlock Text="电脑接收目录" FontWeight="SemiBold" Margin="0,0,0,4" />
              <TextBlock x:Name="ReceiveDirectoryText" Text="尚未选择" Style="{StaticResource Caption}" TextWrapping="Wrap" />
              <WrapPanel Margin="0,12,0,0">
               <Button x:Name="OpenReceiveDirectoryButton" Content="打开接收目录" Click="OpenReceiveDirectory_Click" IsEnabled="False" Margin="0,0,8,8" />
-              <Button Content="选择接收目录" Click="EnableFiles_Click" Margin="0,0,8,8" />
+              <Button Content="选择接收目录并开启" Click="EnableFiles_Click" Margin="0,0,8,8" />
               <Button Content="关闭文件传输" Click="DisableFiles_Click" Margin="0,0,8,8" />
              </WrapPanel>
-             <local:SettingRow Header="允许浏览与下载" Tag="">
+             <local:SettingRow Header="允许浏览与下载" Description="所有获文件授权的设备均可访问下列目录。" Tag="">
               <CheckBox x:Name="BrowseFilesCheck" Click="BrowseFiles_Click" MinHeight="40" AutomationProperties.Name="允许浏览与下载" />
              </local:SettingRow>
 
@@ -1158,7 +1214,7 @@
              </WrapPanel>
              <TextBlock Text="设备授权" FontWeight="SemiBold" Margin="0,8,0,8" />
 
-             <ComboBox x:Name="SettingsFileDeviceBox" SelectedValuePath="ClientId" SelectionChanged="FileDevice_SelectionChanged" Margin="0,8,0,8" AutomationProperties.Name="管理文件设备权限" Width="440" HorizontalAlignment="Left" IsSynchronizedWithCurrentItem="False">
+             <ComboBox x:Name="SettingsFileDeviceBox" Tag="选择文件设备" SelectedValuePath="ClientId" SelectionChanged="FileDevice_SelectionChanged" Margin="0,0,0,8" AutomationProperties.Name="管理文件设备权限" Width="440" HorizontalAlignment="Left" IsSynchronizedWithCurrentItem="False">
               <ComboBox.ItemTemplate>
                <DataTemplate>
                 <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
@@ -1170,22 +1226,22 @@
               <Button x:Name="FileRevokeButton" Content="撤销文件信任" Tag="deny" Click="GrantFiles_Click" Margin="0,0,8,8" />
               <Button x:Name="FileRemoveButton" Content="移除文件设备" Click="RemoveFileDevice_Click" Margin="0,0,8,8" />
              </WrapPanel>
-             <TextBlock x:Name="FileTrustStatus" Style="{StaticResource Caption}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+             <TextBlock x:Name="FileTrustStatus" Style="{StaticResource StatusCaption}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
              <local:SettingRow Header="允许上传文件" Tag="">
               <CheckBox x:Name="FileUploadAllowed" MinHeight="40" Click="FilePermission_Changed" AutomationProperties.Name="允许上传文件" />
              </local:SettingRow>
              <local:SettingRow Header="允许移到回收站" Tag="">
               <CheckBox x:Name="FileDeleteAllowed" MinHeight="40" Click="FilePermission_Changed" AutomationProperties.Name="允许移到回收站" />
              </local:SettingRow>
-             <TextBlock x:Name="FilePermissionStatus" Style="{StaticResource Caption}" Text="请先选择设备" AutomationProperties.LiveSetting="Polite" />
+             <TextBlock x:Name="FilePermissionStatus" Style="{StaticResource StatusCaption}" AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
           </StackPanel>
          </local:OpticalGlass>
-         <local:OpticalGlass Style="{StaticResource Card}" Loaded="ControlDevices_Loaded">
+         <local:OpticalGlass x:Name="ControlDeviceCard" Grid.Row="1" Style="{StaticResource Card}" KeyboardNavigation.TabNavigation="Local" Loaded="ControlDevices_Loaded">
           <StackPanel>
-           <TextBlock Text="已绑定设备与权限" Style="{StaticResource Heading}" />
+           <TextBlock Text="已绑定设备" Style="{StaticResource Heading}" />
            <TextBlock x:Name="ControlDeviceStateText" Text="正在读取设备授权…" Style="{StaticResource Caption}" TextWrapping="Wrap" />
-           <ComboBox x:Name="ControlDeviceBox" SelectedValuePath="Id" SelectionChanged="ControlDevice_Changed" Margin="0,12,0,8" AutomationProperties.Name="独立授权设备" Width="440" HorizontalAlignment="Left">
+           <ComboBox x:Name="ControlDeviceBox" Tag="选择已绑定设备" SelectedValuePath="Id" SelectionChanged="ControlDevice_Changed" Margin="0,12,0,8" AutomationProperties.Name="独立授权设备" Width="440" HorizontalAlignment="Left">
             <ComboBox.ItemTemplate>
              <DataTemplate>
               <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
@@ -1194,10 +1250,10 @@
            </ComboBox>
            <StackPanel x:Name="ControlScopePanel" IsEnabled="False">
             <StackPanel>
-             <local:SettingRow Header="远程主屏" Tag="">
+             <local:SettingRow Header="远程桌面" Tag="">
               <CheckBox x:Name="ControlRemoteCheck" Click="SaveControlScope_Click" AutomationProperties.Name="远程主屏" />
              </local:SettingRow>
-             <local:SettingRow Header="副屏" Tag="">
+             <local:SettingRow Header="无线副屏" Tag="">
               <CheckBox x:Name="ControlTabletCheck" Click="SaveControlScope_Click" AutomationProperties.Name="副屏" />
              </local:SettingRow>
              <local:SettingRow Header="文件" Tag="">
@@ -1217,7 +1273,9 @@
            </local:SettingRow>
 
           </StackPanel>
-         </local:OpticalGlass></StackPanel></ScrollViewer>
+         </local:OpticalGlass>
+      </Grid>
+     </ScrollViewer>
      <Border x:Name="DevicePermissionsFooter" Grid.Row="2" BorderBrush="{DynamicResource Divider}" BorderThickness="0,1,0,0" Padding="0,16,0,0">
       <Button x:Name="DevicePermissionsDoneButton" Content="完成" Click="CloseDevicePermissions_Click" HorizontalAlignment="Right" MinWidth="88"/>
      </Border>
@@ -1236,13 +1294,13 @@
   </Grid>
   <Grid x:Name="AliasDialog" local:MotionState.Modal="True" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource ModalScrim}" Visibility="Collapsed" Panel.ZIndex="65" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="AliasDialog_KeyDown"><local:OpticalGlass Style="{StaticResource PopoverFrame}" Padding="24" Width="400" VerticalAlignment="Center"><StackPanel><TextBlock Text="设备备注" Style="{StaticResource Heading}"/><TextBlock x:Name="AliasDeviceText" Style="{StaticResource Caption}"/><TextBox x:Name="DeviceAliasBox" MaxLength="40" Margin="0,14,0,8" AutomationProperties.Name="设备备注"/><TextBlock Text="备注只保存在这台电脑；留空恢复设备原名。" Style="{StaticResource Caption}"/><WrapPanel Margin="0,18,0,0"><Button Content="保存" Style="{StaticResource Primary}" Click="SaveDeviceAlias_Click" Margin="0,0,8,0"/><Button Content="取消" Click="CloseDeviceAlias_Click"/></WrapPanel></StackPanel></local:OpticalGlass></Grid>
   <Popup x:Name="AcceptancePopover" PlacementTarget="{Binding ElementName=AcceptanceButton}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" Opened="TransientPopover_Opened" PreviewKeyDown="TransientPopover_KeyDown">
-   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopoverFrame}" Width="208" Padding="4" KeyboardNavigation.TabNavigation="Cycle"><StackPanel>
+   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopupSurface}" Width="208" Padding="4" KeyboardNavigation.TabNavigation="Cycle"><StackPanel>
     <Button x:Name="DisconnectActiveButton" local:MotionState.Reveal="True" Content="断开本次连接" Click="DisconnectActive_Click" Style="{StaticResource PopoverMenuAction}" Visibility="Collapsed"/>
     <Button x:Name="PauseConnectionsButton" Content="暂停接受连接" Click="PauseConnections_Click" Style="{StaticResource PopoverMenuAction}"/>
    </StackPanel></local:OpticalGlass>
   </Popup>
   <Popup x:Name="AccountPopover" PlacementTarget="{Binding ElementName=AccountButton}" Placement="Bottom" HorizontalOffset="-264" StaysOpen="False" AllowsTransparency="True" Opened="TransientPopover_Opened" PreviewKeyDown="TransientPopover_KeyDown">
-   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopoverFrame}" Width="304" Padding="16" KeyboardNavigation.TabNavigation="Cycle"><StackPanel>
+   <local:OpticalGlass local:FocusInput.Track="True" Style="{StaticResource PopupSurface}" Width="304" Padding="16" KeyboardNavigation.TabNavigation="Cycle"><StackPanel>
     <TextBlock Text="网络连接" Style="{StaticResource Heading}"/>
     <TextBlock x:Name="AccountConnectionText" Text="正在读取" TextWrapping="Wrap"/>
     <TextBlock x:Name="AccountConnectionDetailText" local:MotionState.Reveal="True" Style="{StaticResource Caption}" Visibility="Collapsed" Margin="0,8,0,0"/>

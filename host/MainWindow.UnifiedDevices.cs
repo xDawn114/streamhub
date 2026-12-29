@@ -26,14 +26,14 @@ public partial class MainWindow
     private static string LastContact(ControlDeviceSummary d) => d.LastSeen is { } seen
         ? "最后联系 " + seen.ToLocalTime().ToString("MM-dd HH:mm") : "尚无联系记录";
     private static string ScopeText(ControlDeviceSummary d) => string.Join("、", new[] {
-        (d.Scope & ControlScope.Remote) != 0 ? "远程控制" : null,
-        (d.Scope & ControlScope.Tablet) != 0 ? "副屏" : null,
+        (d.Scope & ControlScope.Remote) != 0 ? "远程桌面" : null,
+        (d.Scope & ControlScope.Tablet) != 0 ? "无线副屏" : null,
         (d.Scope & ControlScope.Files) != 0 ? "文件" : null,
         (d.Scope & ControlScope.Clipboard) != 0 ? "剪贴板" : null }.Where(x => x is not null));
 
     private bool DeviceIsOnline(ControlDeviceSummary device)
     {
-        if (device.Revoked) return false;
+        if (_status is null || device.Revoked) return false;
         bool live = _status?.Remote.Streaming == true || _status?.Tablet.Streaming == true;
         if (live && _status?.Controller is { IndividuallyAuthenticated: true } controller && controller.CredentialId == device.Id) return true;
         // Last authenticated contact alone is not evidence of an online receiver.
@@ -58,16 +58,18 @@ public partial class MainWindow
             "offered" => "临时协助 · 等待请求", "pending" => "临时协助 · 待确认",
             "starting" => "临时协助 · 准备画面", _ => "临时协助 · 正在清理" };
         AppMotion.SetRevealed(ReadinessReasonButton, _readiness.TimedOut && !assistanceReserved);
-        AcceptanceLabel.Text = _readiness.TimedOut && !assistanceReserved ? "远控未就绪" : state;
+        AcceptanceLabel.Text = _readiness.TimedOut && !assistanceReserved ? "远程桌面未就绪" : state;
         AcceptanceDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
             live || ending ? "WarningText" : _status?.Remote.Healthy == true && !_status.ConnectionsPaused ? "SuccessText" : "Muted");
-        HomeDeviceNameText.Text = _status?.DeviceName ?? Environment.MachineName;
-        HomeSummaryText.Text = state + " · " +
-            (live ? (assistance ? _status!.Assistance!.Name : _status!.Controller?.Name ?? "已连接设备") + " 正在连接" : "当前无设备连接");
-        if (_status is null) HomeSummaryText.Text = "后台服务未连接，暂时无法确认被控状态";
+        HomeDeviceNameText.Text = _status?.DeviceName ?? "这台电脑";
+        HomeSummaryText.SetResourceReference(TextBlock.ForegroundProperty, _status is null || _readiness.TimedOut ? "WarningText" : "Muted");
+        HomeSummaryText.Text = _status is null ? "后台服务未连接，请右键托盘启动服务或修复安装"
+            : live ? state + " · " + (assistance ? _status.Assistance!.Name : _status.Controller?.Name ?? "设备已连接")
+            : _status.ConnectionsPaused ? "已暂停，点顶部状态恢复"
+            : _status.Remote.Healthy && !ending && !assistanceReserved ? "当前无设备连接" : state;
         AppMotion.SetRevealed(HomePrivacyText, _status?.PrivacyScreenActive == true);
         HomePrivacyText.Text = _status?.PrivacyScreenActive == true
-            ? _status.PrivacyScreenMessage + " · Ctrl+Alt+F12 可恢复本机画面" : "";
+            ? PrivacyStatusText(_status.PrivacyScreenMessage) + " · Ctrl+Alt+F12 可恢复本机画面" : "";
         DeviceStateLabel.Text = _status is null ? "状态未知" : state;
         PauseConnectionsButton.Content = _status?.ConnectionsPaused == true ? "恢复接受连接"
             : live || ending ? "断开并暂停连接" : "暂停接受连接";
@@ -102,7 +104,7 @@ public partial class MainWindow
             return new(false, "已有副屏邀请或连接，请先取消或断开");
         if (_receiverSnapshot is null) return new(false, "接收状态暂不可用，请刷新后重试");
         if (!_receiverSnapshot.Receivers.Any(r => r.ClientId == clientId && ReceiverIsFresh(r)))
-            return new(false, "未收到响应：无法区分离线、网络不通或接收开关关闭");
+            return new(false, "未收到响应：请确认两端网络互通，并在手机或平板开启“接收电脑副屏请求”");
         if (_busy && !duringAction) return new(false, "正在处理其他操作");
         return new(true, "向此设备发送副屏邀请");
     }
@@ -129,8 +131,17 @@ public partial class MainWindow
             rows.Add(MakeDeviceCard("", request.ClientId, "当前副屏设备", "设备", "\uE772", null, false, "接收状态待确认"));
         SetDeviceItems(BoundDevicesList, rows.Where(d => !d.Revoked).ToArray());
         SetDeviceItems(HistoricalDevicesList, rows.Where(d => d.Revoked).ToArray());
-        BoundDevicesEmptyText.Text = _controlDeviceList is null ? "设备列表暂不可用，请稍后刷新" : "还没有设备，点右侧“+ 绑定设备”添加";
-        AppMotion.SetRevealed(BoundDevicesEmptyText, !rows.Any(d => !d.Revoked));
+        bool empty = !rows.Any(d => !d.Revoked);
+        bool known = _status is not null && _controlDeviceList is not null;
+        BoundDevicesEmptyText.Text = "设备列表暂不可用，请稍后刷新";
+        AppMotion.SetRevealed(BoundDevicesEmptyText, empty && !known);
+        FirstDeviceGuide.Visibility = empty && known ? Visibility.Visible : Visibility.Collapsed;
+        BindDeviceButton.IsEnabled = _status is not null && !_busy;
+        SecurityDevicesText.Text = !known ? "设备权限暂不可用，请在「全部设备」刷新"
+            : $"已绑定 {devices.Count(d => !d.Revoked)} 台设备" + (_controlDeviceList!.LegacyAllowed
+                ? " · 共享码设备无法单独管理" : "");
+        ManageSecurityDevices.IsEnabled = known && !_busy;
+        CopyFullBindingButton.IsEnabled = known && _controlDeviceList!.LegacyAllowed;
         DeviceHistoryExpander.Header = $"历史设备（{rows.Count(d => d.Revoked)}）";
         AppMotion.SetRevealed(DeviceHistoryExpander, rows.Any(d => d.Revoked));
     }
@@ -185,18 +196,21 @@ public partial class MainWindow
         bool revoked = device?.Revoked == true;
         bool compatible = device is null && _controlDeviceList?.LegacyAllowed == true &&
             !_controlDeviceList.Devices.Any(d => d.ClientId == clientId);
-        var request = !revoked && _tabletRequest?.ClientId == clientId ? _tabletRequest : null;
+        var request = _status is not null && !revoked && _tabletRequest?.ClientId == clientId ? _tabletRequest : null;
         bool active = request is not null && TabletRequestRegistry.Active(request.State);
         var action = GetReceiverAction(clientId, !revoked && (device is not null
             ? (device.Scope & ControlScope.Tablet) != 0 : compatible));
         bool files = !revoked && _status is not null && !_busy && (device is not null ||
             compatible && _fileSnapshot?.Devices.Any(d => d.ClientId == clientId) == true);
+        online &= _status is not null;
         return new(id, clientId, name, type, icon, device is not null, revoked, online,
             revoked ? "已撤销" : active ? request!.State == "connected" ? "副屏已连接" : "等待设备确认" : online ? "在线" : "未确认在线",
             lastContact, active ? !_busy && _status is not null : action.CanConnect,
             active ? request!.State == "connected" ? "结束此设备的副屏连接" : "取消此设备的副屏邀请" : action.Reason,
             files, device is not null ? "前往此设备的文件页" : "需要此兼容设备先连接文件服务，或使用短码重新绑定",
-            active ? request!.Id : null, request?.State ?? "", request?.Message ?? "");
+            active ? request!.Id : null, request?.State ?? "", request?.Message ?? "",
+            _status is null ? "权限状态待刷新" : compatible ? "共享绑定 · 无法单独管理权限"
+            : device is null ? "授权状态待确认" : device.Scope == ControlScope.None ? "暂未授予权限" : "已授权：" + ScopeText(device));
     }
 
     private void OpenAcceptance_Click(object sender, RoutedEventArgs e)
@@ -304,6 +318,8 @@ public partial class MainWindow
     private async Task OpenBindingAsync()
     {
         CloseTransientPopovers();
+        ManualBinding.IsExpanded = LegacyPairingDetails.IsExpanded = false;
+        BindingScroller.ScrollToTop();
         AppMotion.SetModalOpen(BindingDialog, true, _uiPreferences.ReduceMotion);
         if (!_bindingCountdownStarted)
         {
@@ -376,13 +392,17 @@ public partial class MainWindow
         if (FileInlineStateText is null) return;
         var selected = _fileSnapshot?.Devices.FirstOrDefault(d => d.ClientId == FileDeviceBox.SelectedValue as string);
         bool enabled = _fileSnapshot?.Settings.Enabled == true;
-        SendFileButton.IsEnabled = enabled && selected?.Allowed == true;
-        string reason = _fileSnapshot is null ? "文件状态暂不可用" : !enabled ? "文件传输未开启，请在设备权限中开启"
-            : selected is null ? "请选择传输设备" : selected.Allowed ? "" : selected.UsesDevicePermissions ? "此设备的文件权限未开启" : "所选设备待允许，请核对文件授权";
+        SendFileButton.IsEnabled = enabled && selected?.Allowed == true && _status is not null;
+        SharedFoldersText.Text = _status is null ? "共享目录状态暂不可用" : SharedFolderSummary(selected);
+        string reason = _fileSnapshot is null ? "文件状态暂不可用" : !enabled ? "文件传输未开启"
+            : _status is null ? "后台服务未连接，请稍后刷新"
+            : selected is null ? "找不到设备？请在手机或平板的文件页连接电脑。"
+            : selected.Allowed ? "" : selected.UsesDevicePermissions ? "此设备的文件权限未开启" : "所选设备待允许，请核对文件授权";
         if (reason.Length > 0) FileInlineStateText.Text = reason;
         AppMotion.SetRevealed(FileInlineStateText, reason.Length > 0);
-        AppMotion.SetRevealed(FileInlineEnableButton, !enabled);
-        AppMotion.SetRevealed(FileInlineAllowButton, enabled && selected is { Allowed: false });
+        SharedFoldersText.Visibility = reason.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        AppMotion.SetRevealed(FileInlineEnableButton, _status is not null && _fileSnapshot is not null && !enabled);
+        AppMotion.SetRevealed(FileInlineAllowButton, _status is not null && enabled && selected is { Allowed: false });
         bool tasks = _fileSnapshot?.Items.Length > 0;
         AppMotion.SetRevealed(FileTasksEmptyState, !tasks);
         AppMotion.SetRevealed(FileTaskList, tasks);

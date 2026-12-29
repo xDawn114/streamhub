@@ -7,7 +7,7 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 
-/** Runs read-only presence checks away from the connection and UI threads. */
+/** Runs presence checks and deferred session cleanup off the connection and UI threads. */
 final class HubPresenceProbe {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
@@ -21,8 +21,10 @@ final class HubPresenceProbe {
                     JSONObject info = null;
                     try {
                         info = checker.check();
+                        checker.retryDeferredEnd();
                     } catch (Exception ignored) {
-                        // Unavailable hosts and probe failures both clear the current presence.
+                        // A missing end receipt must not discard a verified presence.
+                        if (info != null) android.util.Log.w("HubConnection", "remote-end pending after presence");
                     }
                     JSONObject checked = info;
                     main.post(() -> callback.accept(checked));

@@ -348,7 +348,7 @@ public final class HubAurora extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (reduced || powerSaver || !optics.enabled) {
-            canvas.drawColor(HubTheme.background(getContext()));
+            canvas.drawColor(basis);
             return;
         }
         if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated()) {
@@ -392,7 +392,7 @@ public final class HubAurora extends View {
             canvas.drawRect(0, 0, width, height, paint);
             if (!optics.enabled || width == 0 || height == 0) return;
             if (optics != configured) {
-                tracks.at(0, dark, optics.intensity);
+                tracks.at(0, dark, optics.fieldIntensity());
                 for (int i = 0; i < 3; i++) {
                     float[] t = tracks.shape[i];
                     clouds[i] = cloud(t[0], t[1], t[2], t[3], tracks.angle[i],
@@ -474,7 +474,7 @@ public final class HubAurora extends View {
             shader.setColorUniform("pointerColor", HubOptics.fieldTint(base, dark, HubOptics.mist(optics.swatch(1), optics.swatch(0), .27f)));
             shader.setFloatUniform("sparkleAnchor", optics.anchorX(), optics.anchorY());
             shader.setFloatUniform("sparkleStrength", optics.enabled && optics.shimmer ? optics.strength * (dark ? .31f : .18f) : 0f);
-            intensity = optics.enabled ? optics.intensity : 0f;
+            intensity = optics.enabled ? optics.fieldIntensity() : 0f;
             this.dark = dark;
             shader.setFloatUniform("dual", optics.location == 5 ? 1f : 0f);
             pointerGain = optics.enabled && optics.reveal ? dark ? .44f : .24f : 0f;

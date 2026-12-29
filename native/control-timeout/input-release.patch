@@ -1,0 +1,89 @@
+diff --git a/src/input.cpp b/src/input.cpp
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -164,7 +164,7 @@
+ 
+   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
+   static std::unordered_map<key_press_id_t, bool> key_press {};
+-  static std::array<std::uint8_t, 5> mouse_press {};
++  static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
+ 
+   static platf::input_t platf_input;
+ #ifdef SUNSHINE_TESTS
+@@ -707,6 +707,17 @@
+     }
+   }
+ 
++  void flush_left_release(const std::shared_ptr<input_t> &input) {
++    // The logical button is already up, but the platform has not received the delayed release yet.
++    auto &pending = input->mouse_left_button_timeout;
++    if (pending != ENABLE_LEFT_BUTTON_DELAY && pending != DISABLE_LEFT_BUTTON_DELAY && task_pool.cancel(pending)) {
++      pending = ENABLE_LEFT_BUTTON_DELAY;
++      if (!mouse_press[BUTTON_LEFT]) {
++        platf::button_mouse(platf_input, BUTTON_LEFT, true);
++      }
++    }
++  }
++
+   /**
+    * @brief Forward a client input packet directly to the platform backend.
+    *
+@@ -718,6 +729,7 @@
+       return;
+     }
+ 
++    flush_left_release(input);
+     input->mouse_left_button_timeout = DISABLE_LEFT_BUTTON_DELAY;
+     platf::move_mouse(platf_input, util::endian::big(packet->deltaX), util::endian::big(packet->deltaY));
+   }
+@@ -887,6 +899,9 @@
+         return;
+       }
+ 
++      if (button == BUTTON_LEFT && !release) {
++        flush_left_release(input);
++      }
+       mouse_press[button] = !release;
+     }
+     /**
+@@ -905,15 +920,10 @@
+      */
+     if (button == BUTTON_LEFT && release && !input->mouse_left_button_timeout) {
+       auto f = [=]() {
+-        auto left_released = mouse_press[BUTTON_LEFT];
+-        if (left_released) {
+-          // Already released left button
+-          return;
++        input->mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
++        if (!mouse_press[BUTTON_LEFT]) {
++          platf::button_mouse(platf_input, BUTTON_LEFT, true);
+         }
+-        platf::button_mouse(platf_input, BUTTON_LEFT, release);
+-
+-        mouse_press[BUTTON_LEFT] = false;
+-        input->mouse_left_button_timeout = nullptr;
+       };
+ 
+       input->mouse_left_button_timeout = task_pool.pushDelayed(std::move(f), 10ms).task_id;
+@@ -2200,6 +2210,10 @@
+    * @param input Retained stream input state to reset.
+    */
+   void reset_input_state(const std::shared_ptr<input_t> &input) {
++    // Cancel on the same worker as packet processing, after any queued button or repeat setup.
++    task_pool.cancel(key_press_repeat_id);
++    key_press_repeat_id = nullptr;
++    flush_left_release(input);
+     reset_mouse_buttons();
+     reset_keyboard_keys();
+     reset_gamepads(input);
+@@ -2209,10 +2223,6 @@
+    * @brief Reset the object to its initial empty state.
+    */
+   void reset(std::shared_ptr<input_t> &input) {
+-    task_pool.cancel(key_press_repeat_id);
+-    task_pool.cancel(input->mouse_left_button_timeout);
+-
+-    // Ensure input is synchronous, by using the task_pool
+     task_pool.push(reset_input_state, input);
+   }
+ 

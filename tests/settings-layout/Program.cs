@@ -59,8 +59,9 @@ internal static class Program
                         window.Width = size.Item1; window.Height = size.Item2; categories.SelectedItem = security; Pump();
                         var viewer = (ScrollViewer)security.Content;
                         Check(!Descendants<TextBlock>(viewer).Any(label => label.Text.Contains("仅遮挡已登录的桌面")) &&
-                            System.Windows.Automation.AutomationProperties.GetName(N<CheckBox>("PrivacyModeCheck")) == "远控隐私保护",
-                            "privacy switch remains named without the explanatory label");
+                            System.Windows.Automation.AutomationProperties.GetName(N<CheckBox>("PrivacyModeCheck")) == "InPalm 隐私保护" &&
+                            Descendants<TextBlock>(viewer).Any(label => label.Text.Contains("Ctrl+Alt+F12")),
+                            "privacy switch is named and the local recovery shortcut is always visible");
                         double? initialX = null, initialWidth = null; bool overflow = false;
                         foreach (bool expanded in new[] { false, true, false, true, false })
                         {

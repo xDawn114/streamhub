@@ -39,7 +39,7 @@ public partial class MainWindow
             panel.Children.Add(new SettingRow { Header = text, Tag = icon, Content = choice }); return choice;
         }
 
-        _hostPolicyLock = Choice("退出远控后锁屏", "主动退出时锁定；旋转和内部重连不触发", "\uE72E",
+        _hostPolicyLock = Choice("退出远程桌面后锁屏", "主动退出时锁定；旋转和内部重连不触发", "\uE72E",
             value => new("host-policy-save", LockOnExit: value));
 
         _hostPolicyLogin = Choice("连接后自动填写凭据", "仅使用本机加密保存的 Windows 密码或 PIN", "\uE8D7",
@@ -135,7 +135,7 @@ public partial class MainWindow
     private async Task SaveHostPolicySettingsAsync(RuntimeRequest request)
     {
         if (request.AutomaticLoginEnabled == true && _hostPolicySnapshot?.AutomaticLoginEnabled != true &&
-            System.Windows.MessageBox.Show(this, "允许已授权远控的设备在连接锁屏时，使用这台电脑保存的密码或 PIN 自动填写 Windows 登录框？请仅授权你信任的设备。",
+            System.Windows.MessageBox.Show(this, "允许已获远程桌面权限的设备在连接锁屏时，使用这台电脑保存的密码或 PIN 自动填写 Windows 登录框？请仅授权你信任的设备。",
                 "开启自动填写？", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { RefreshHostPolicySettings(_hostPolicySnapshot); return; }
         await SendHostPolicySettingsAsync(request);
     }

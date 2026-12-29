@@ -10,10 +10,13 @@ import java.util.Locale;
 /** No SSID/location permission: only the attached non-tunnel IPv4 interfaces. */
 public final class HubNetworkStamp {
     private HubNetworkStamp() { }
-    public static String current() {
+    public static String current() { return current(HubRoutes.snapshot()); }
+    static String current(HubRoutes routes) {
         ArrayList<String> parts = new ArrayList<>();
+        java.util.List<NetworkInterface> interfaces = routes.interfaces();
+        if (interfaces == null) return "unknown";
         try {
-            for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+            for (NetworkInterface nic : interfaces) {
                 String name = nic.getName().toLowerCase(Locale.ROOT);
                 if (!nic.isUp() || nic.isLoopback() || name.startsWith("tun") || name.startsWith("wg") || name.contains("tailscale") ||
                     name.contains("rndis") || name.contains("usb") || name.contains("ncm")) continue;

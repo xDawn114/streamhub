@@ -65,9 +65,15 @@ static void VideoPingThreadProc(void* context) {
     // on the read-side in ReceiveThreadProc(). This avoids potential
     // issues related to receiving ICMP port unreachable messages due
     // to sending a packet prior to the host PC binding to that port.
-    int pingCount = 0;
+    // Retry negotiated pings while the host is binding, keeping the 500 ms heartbeat on schedule.
+    static const int startupDelaysMs[] = { 100, 150, 250 };
+    uint32_t pingCount = 0;
     while (!PltIsThreadInterrupted(&udpPingThread)) {
+        int delayMs = 500;
         if (VideoPingPayload.payload[0] != 0) {
+            if (pingCount < sizeof(startupDelaysMs) / sizeof(startupDelaysMs[0])) {
+                delayMs = startupDelaysMs[pingCount];
+            }
             pingCount++;
             VideoPingPayload.sequenceNumber = BE32(pingCount);
 
@@ -77,7 +83,7 @@ static void VideoPingThreadProc(void* context) {
             sendto(rtpSocket, legacyPingData, sizeof(legacyPingData), 0, (struct sockaddr*)&saddr, AddrLen);
         }
 
-        PltSleepMsInterruptible(&udpPingThread, 500);
+        PltSleepMsInterruptible(&udpPingThread, delayMs);
     }
 }
 
@@ -143,8 +149,12 @@ static void VideoReceiveThreadProc(void* context) {
             ListenerCallbacks.connectionTerminated(LastSocketFail());
             break;
         }
-        else if  (err == 0) {
-            if (!receivedDataFromPeer) {
+        if (err == 0 && PltIsThreadInterrupted(&receiveThread)) {
+            break;
+        }
+
+        if (!receivedDataFromPeer) {
+            if (err == 0) {
                 // If we wait many seconds without ever receiving a video packet,
                 // assume something is broken and terminate the connection.
                 waitingForVideoMs += UDP_RECV_POLL_TIMEOUT_MS;
@@ -153,13 +163,9 @@ static void VideoReceiveThreadProc(void* context) {
                     ListenerCallbacks.connectionTerminated(ML_ERROR_NO_VIDEO_TRAFFIC);
                     break;
                 }
+                continue;
             }
-            
-            // Receive timed out; try again
-            continue;
-        }
 
-        if (!receivedDataFromPeer) {
             receivedDataFromPeer = true;
             Limelog("Received first video packet after %d ms\n", waitingForVideoMs);
 
@@ -167,6 +173,7 @@ static void VideoReceiveThreadProc(void* context) {
         }
 
 #ifndef LC_FUZZING
+        // After a partial first frame, check the deadline even on silent UDP polls.
         if (!receivedFullFrame) {
             uint64_t now = PltGetMillis();
 
@@ -179,7 +186,7 @@ static void VideoReceiveThreadProc(void* context) {
 #endif
 
         if (err < minSize) {
-            // Runt packet
+            // Receive timeout or runt packet
             continue;
         }
 

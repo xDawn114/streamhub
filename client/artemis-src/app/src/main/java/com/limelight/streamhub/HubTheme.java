@@ -11,6 +11,9 @@ public final class HubTheme {
     public static final int SYSTEM = 0;
     public static final int LIGHT = 1;
     public static final int DARK = 2;
+    static final int CARD_RADIUS = 16;
+    static final int CONTROL_RADIUS = 10;
+    static final int TAG_RADIUS = 8;
     private static final String PREFS = "streamhub-ui";
     private static final String KEY_MODE = "themeMode";
 
@@ -33,7 +36,7 @@ public final class HubTheme {
     }
 
     static boolean decorativeMotion(Context context) {
-        return optics(context).enabled
+        return optics(context).material() == HubOptics.DYNAMIC
                 && !HubMotion.reduced(context)
                 && !HubAurora.powerSaver(context)
                 && !HubAurora.videoVisible();
@@ -88,6 +91,7 @@ public final class HubTheme {
     }
 
     public static int border(Context context) {
+        if (HubMotion.highContrast(context)) return controlBorder(context);
         return color(
                 context, R.color.hub_border, R.color.hub_border_light, R.color.hub_border_dark);
     }
@@ -97,6 +101,7 @@ public final class HubTheme {
     }
 
     public static int muted(Context context) {
+        if (HubMotion.highContrast(context)) return text(context);
         return color(context, R.color.hub_muted, R.color.hub_muted_light, R.color.hub_muted_dark);
     }
 

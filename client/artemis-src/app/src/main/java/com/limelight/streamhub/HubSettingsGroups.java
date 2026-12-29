@@ -16,7 +16,7 @@ import com.limelight.R;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
-/** Settings groups that render the existing appearance, tablet and audio preferences. */
+/** Top-level settings sections on the mobile settings page. */
 final class HubSettingsGroups {
     private HubSettingsGroups() {}
 
@@ -24,7 +24,7 @@ final class HubSettingsGroups {
         LinearLayout appearance = activity.card("外观");
         activity.choiceSetting(
                 appearance,
-                "应用主题",
+                "主题",
                 new String[] {
                     activity.getString(R.string.hub_theme_system),
                     activity.getString(R.string.hub_theme_light),
@@ -33,6 +33,19 @@ final class HubSettingsGroups {
                 HubTheme.mode(activity),
                 position -> {
                     if (position != HubTheme.mode(activity)) switchTheme.accept(position);
+                });
+        android.content.SharedPreferences controls = activity.getSharedPreferences(
+                "streamhub_controls", android.content.Context.MODE_PRIVATE);
+        activity.choiceSetting(
+                appearance,
+                "横屏 Dock 位置",
+                new String[] {"底部", "左侧", "右侧"},
+                "left".equals(controls.getString("landscape_quick_bar_position", "left")) ? 1
+                        : "right".equals(controls.getString("landscape_quick_bar_position", "left")) ? 2 : 0,
+                choice -> {
+                    controls.edit().putString("landscape_quick_bar_position",
+                            choice == 1 ? "left" : choice == 2 ? "right" : "bottom").apply();
+                    activity.getWindow().getDecorView().post(activity::rebuildLayout);
                 });
         HubOpticsPanel.add(activity, appearance);
     }
@@ -94,7 +107,7 @@ final class HubSettingsGroups {
                         receiver,
                         "副屏画质",
                         tabletQualityLabel(store),
-                        v ->
+                        v -> HubPresetMotion.show(
                                 HubStreamUi.hubDialog(activity)
                                         .setTitle("副屏画质 · 下次连接生效")
                                         .setSingleChoiceItems(
@@ -110,8 +123,7 @@ final class HubSettingsGroups {
                                                             .setText(tabletQualityLabel(store));
                                                     dialog.dismiss();
                                                 })
-                                        .setNegativeButton("取消", null)
-                                        .show());
+                                        .setNegativeButton("取消", null), false));
         activity.settingLink(
                 receiver,
                 "USB 网络共享设置",
@@ -147,6 +159,39 @@ final class HubSettingsGroups {
                             .apply();
                 },
                 "仅平板输出会临时接管电脑音频；其余选项保留电脑当前设备。下次连接生效。");
+        quickBar(activity);
+    }
+
+    private static void quickBar(HubActivity activity) {
+        LinearLayout bar = activity.card("快捷栏");
+        View edit = activity.settingLink(bar, "编辑快捷栏", "", v ->
+                HubQuickBarEditor.showSettings(activity, () -> describeQuickBar(activity, v)));
+        describeQuickBar(activity, edit);
+        // The settings page can outlive a stream that changes the active group.
+        edit.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            private final SharedPreferences.OnSharedPreferenceChangeListener changed = (prefs, key) -> {
+                if (HubQuickBarModel.PREF.equals(key)) describeQuickBar(activity, edit);
+            };
+
+            @Override public void onViewAttachedToWindow(View row) {
+                HubQuickBarModel.prefs(activity).registerOnSharedPreferenceChangeListener(changed);
+                describeQuickBar(activity, row);
+            }
+
+            @Override public void onViewDetachedFromWindow(View row) {
+                HubQuickBarModel.prefs(activity).unregisterOnSharedPreferenceChangeListener(changed);
+            }
+        });
+        activity.settingLink(bar, "导入与导出快捷键", "", v -> activity.startActivity(
+                new Intent(activity, HubKeyboardLayoutsActivity.class)
+                        .putExtra(HubKeyboardLayoutsActivity.SHORTCUT_FILES, true)));
+    }
+
+    private static void describeQuickBar(HubActivity activity, View row) {
+        HubQuickBarModel model = HubQuickBarModel.load(activity);
+        HubQuickBarModel.Group active = model.activeGroup();
+        activity.settingValue(row, active.name + " · " + active.items.size() + " 个按钮 · 共 "
+                + model.groups.size() + " 组");
     }
 
     private static String tabletQualityLabel(HubStore store) {

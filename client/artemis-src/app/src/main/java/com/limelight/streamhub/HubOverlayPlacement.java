@@ -14,6 +14,48 @@ public final class HubOverlayPlacement {
         width=Math.min(width,safe.width); height=Math.min(height,safe.height);
         return new Box(clamp(x,safe.x,safe.x+safe.width-width),clamp(y,safe.y,safe.y+safe.height-height),width,height);
     }
+    // Only a preferred coordinate or the edge of an occupied control can minimize a displacement.
+    static Box avoid(Box preferred, Box safe, Box... occupied) {
+        if (clear(preferred.x, preferred.y, preferred, occupied)) return preferred;
+        int[] xs = new int[1 + 2 * occupied.length], ys = new int[xs.length];
+        xs[0] = preferred.x;
+        ys[0] = preferred.y;
+        int count = 1;
+        for (Box other : occupied) {
+            if (other == null) continue;
+            xs[count] = other.x - preferred.width;
+            ys[count++] = other.y - preferred.height;
+            xs[count] = other.x + other.width;
+            ys[count++] = other.y + other.height;
+        }
+        long best = Long.MAX_VALUE;
+        int left = 0, top = 0;
+        for (int i = 0; i < count; i++) {
+            int x = xs[i];
+            if (x < safe.x || x + preferred.width > safe.x + safe.width) continue;
+            for (int j = 0; j < count; j++) {
+                int y = ys[j];
+                if (y < safe.y || y + preferred.height > safe.y + safe.height) continue;
+                long dx = x - preferred.x, dy = y - preferred.y;
+                long distance = dx * dx + dy * dy;
+                if (distance < best && clear(x, y, preferred, occupied)) {
+                    best = distance;
+                    left = x;
+                    top = y;
+                }
+            }
+        }
+        return best == Long.MAX_VALUE ? null : new Box(left, top, preferred.width, preferred.height);
+    }
+
+    private static boolean clear(int x, int y, Box box, Box[] occupied) {
+        for (Box other : occupied) {
+            if (other != null && x < other.x + other.width && x + box.width > other.x
+                    && y < other.y + other.height && y + box.height > other.y) return false;
+        }
+        return true;
+    }
+
     public static Box menu(Box anchor,int width,int height,Box safe,int gap,boolean adaptive) {
         width=Math.min(width,safe.width); height=Math.min(height,safe.height);
         if(!adaptive)return anchor(safe.x+(safe.width-width)/2,safe.y,width,height,safe);

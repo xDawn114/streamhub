@@ -14,6 +14,7 @@ internal static class Program
 {
  [STAThread] static void Main(string[] args)
  {
+  if(args is ["--sidebar-only"]){SidebarLayoutChecks.Run();return;}
   string root=Path.GetFullPath(args.Single());Directory.CreateDirectory(root);
   var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};var checks=new List<string>();var calls=new List<RuntimeRequest>();var typography=new List<object>();var scrollClearance=new List<object>();
   bool paused=false,available=true,responding=false,receiverAvailable=true,streaming=false,ending=false;var now=DateTimeOffset.UtcNow;
@@ -22,8 +23,8 @@ internal static class Program
   var transport=new TransportSettings("lan");bool takeoverAllowed=true;
   var binding=new LocalBindingSnapshot(null,null,null);
   TabletReceiver[] extraReceivers=[]; TabletConnectionRequest? tabletRequest=null;
-  var bound=new ControlDeviceList(false,[new("active-device-123456","fixture-client","PA2573",ControlScope.Remote|ControlScope.Tablet,false,now,"宿舍平板","tablet",now),new("revoked-device-654321","fixture-old-client","PA2573",ControlScope.All,true,now.AddDays(-1)),new("phone-device-112233","fixture-phone","PA2573",ControlScope.Remote,false,now,null,"phone")]);
-  var files=new TransferSnapshot(new(),[new("fixture-client","PA2573",new string('A',64))],[]);
+  var bound=new ControlDeviceList(false,[new("active-device-123456","fixture-client","TAB001",ControlScope.Remote|ControlScope.Tablet,false,now,"宿舍平板","tablet",now),new("revoked-device-654321","fixture-old-client","TAB001",ControlScope.All,true,now.AddDays(-1)),new("phone-device-112233","fixture-phone","TAB001",ControlScope.Remote,false,now,null,"phone")]);
+  var files=new TransferSnapshot(new(),[new("fixture-client","TAB001",new string('A',64))],[]);
   var engine=new EngineStatus("remote",true,true,null,48989,true,"等待设备连接");
   var preferences=Path.Combine(root,"preferences.json");File.WriteAllText(preferences,"{\"Theme\":\"light\",\"ReduceMotion\":true}");
   var runtime=new RuntimeClient((r,_)=>{
@@ -44,7 +45,7 @@ internal static class Program
     "control-device-list" or "control-device-rename"=>JsonSerializer.Serialize(bound,RuntimeProtocol.JsonOptions),
     "binding-start" or "binding-cancel" or "binding-status"=>JsonSerializer.Serialize(binding,RuntimeProtocol.JsonOptions),
     "host-policy-status"=>JsonSerializer.Serialize(new HostPolicySnapshot(),RuntimeProtocol.JsonOptions),
-    "receiver-list" or "tablet-request"=>JsonSerializer.Serialize(new ReceiverSnapshot((responding?new TabletReceiver[]{new("fixture-client","PA2573",2560,1600,60,[0,90],now)}:[]).Concat(extraReceivers).ToArray(),tabletRequest),RuntimeProtocol.JsonOptions),_=>null};
+    "receiver-list" or "tablet-request"=>JsonSerializer.Serialize(new ReceiverSnapshot((responding?new TabletReceiver[]{new("fixture-client","TAB001",2560,1600,60,[0,90],now)}:[]).Concat(extraReceivers).ToArray(),tabletRequest),RuntimeProtocol.JsonOptions),_=>null};
    return Task.FromResult(new RuntimeResponse(true,"隔离状态已更新",new RuntimeStatus("fixture-id","我的电脑",engine with{Running=!paused,Healthy=!paused,Desired=!paused,Streaming=streaming,BackendReleasePending=ending},engine with{Profile="tablet",Running=false,Desired=false,Healthy=false},network,"fixture",root,now,ConnectionsPaused:paused),payload));
   });
   var w=new MainWindow(runtime,preferences){Left=-20000,Top=-20000,ShowActivated=false,ShowInTaskbar=false,Width=940,Height=660};
@@ -53,6 +54,29 @@ internal static class Program
   void Async(string m){typeof(MainWindow).GetMethod(m,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(w,null);Pump();}
   void Refresh(){Invoke("RefreshButton_Click");Pump();}
   void Check(bool b,string label){if(!b)throw new Exception(label);checks.Add(label);}
+  FrameworkElement PopupRoot(FrameworkElement element)=>(FrameworkElement)PresentationSource.FromVisual(element)!.RootVisual;
+  void AuditShadow(FrameworkElement surface,FrameworkElement anchor,string name,double x,double y){
+   var popupRoot=PopupRoot(surface);
+   popupRoot.UpdateLayout();
+   var offset=surface.TranslatePoint(new Point(),popupRoot);
+   var gap=surface.PointToScreen(new Point())-anchor.PointToScreen(new Point(0,anchor.ActualHeight));
+   var dpi=VisualTreeHelper.GetDpi(surface);
+   Check(Math.Abs(gap.X-x*dpi.DpiScaleX)<=1 && Math.Abs(gap.Y-y*dpi.DpiScaleY)<=1,
+         $"{name}: opening and reopening preserve the anchor (pixel offset {gap})");
+   int width=(int)Math.Ceiling(popupRoot.ActualWidth*dpi.DpiScaleX),height=(int)Math.Ceiling(popupRoot.ActualHeight*dpi.DpiScaleY);
+   var bitmap=new RenderTargetBitmap(width,height,dpi.PixelsPerInchX,dpi.PixelsPerInchY,PixelFormats.Pbgra32);
+   bitmap.Render(popupRoot);
+   var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+   using(var file=File.Create(Path.Combine(root,$"popup-{name}.png")))encoder.Save(file);
+   var pixels=new byte[width*height*4];bitmap.CopyPixels(pixels,width*4,0);
+   int Alpha(int x,int y)=>pixels[4*(y*width+x)+3];
+   Check(Alpha(width/2,height/2)>128 && Enumerable.Range(0,width).All(i=>Alpha(i,0)==0&&Alpha(i,height-1)==0)&&
+         Enumerable.Range(0,height).All(i=>Alpha(0,i)==0&&Alpha(width-1,i)==0),$"{name}: visible popup with four transparent edges");
+   if(!ScrollActivity.GetReduceMotion(surface)){
+    int Below(int distance)=>Alpha(width/2,(int)((offset.Y+surface.ActualHeight+distance)*dpi.DpiScaleY));
+    Check(Below(2)>Below(8)&&Below(8)>Below(16),$"{name}: visible shadow falls off smoothly");
+   }
+  }
   void AuditScrollClearance(ScrollViewer viewer,string label){
    viewer.UpdateLayout();
    var bar=(ScrollBar)viewer.Template.FindName("PART_VerticalScrollBar",viewer);
@@ -72,7 +96,7 @@ internal static class Program
   void AuditTypography(DependencyObject container,string label){
    var expected=((FontFamily)w.FindResource("DesktopFont")).Source;
    string Color(Brush brush)=>((SolidColorBrush)brush).Color.ToString();
-   var palette=new[]{"TextPrimary","Muted","OnAccent","AccentText","SuccessText","DangerText","WarningText","FeedbackTextBrush"}.Select(k=>Color((Brush)w.FindResource(k))).ToHashSet();
+   var palette=new[]{"TextPrimary","Muted","OnAccent","NavigationText","AccentText","SuccessText","DangerText","WarningText","FeedbackTextBrush"}.Select(k=>Color((Brush)w.FindResource(k))).ToHashSet();
    var texts=Descendants(container).OfType<TextBlock>().Where(t=>t.IsVisible&&!string.IsNullOrWhiteSpace(t.Text)).ToArray();
    var headings=texts.Where(t=>t.Style==w.FindResource("PageTitle")||t.Style==w.FindResource("Heading")).ToArray();
    var wrongFonts=texts.Where(t=>t.FontFamily.Source!=expected&&t.FontFamily.Source is not ("Segoe MDL2 Assets" or "Consolas")).Select(t=>$"{t.Text} [{t.FontFamily.Source}]").ToArray();
@@ -94,9 +118,9 @@ internal static class Program
     Check(readiness.Observe(waiting with{Remote=waiting.Remote with{ProcessId=999}}).Contains("引擎未启动"),"process retry does not restart timeout");
     Check(readiness.Observe(waiting with{Remote=engine})=="接受连接"&&!readiness.TimedOut,"healthy engine clears timeout");
     Check(readiness.Observe(waiting with{Remote=engine with{BackendReleasePending=true}})=="正在结束连接"&&!readiness.TimedOut,"unconfirmed cleanup never claims readiness or startup timeout");
-    Check(readiness.Observe(waiting with{Remote=engine with{BackendReleasePending=true},Tablet=engine with{Streaming=true}})=="正在被控","ending remote cleanup does not hide an active secondary stream");
+    Check(readiness.Observe(waiting with{Remote=engine with{BackendReleasePending=true},Tablet=engine with{Streaming=true}})=="无线副屏已连接","ending remote cleanup does not hide an active secondary stream");
     readiness.Observe(waiting);tick+=TimeSpan.FromSeconds(45);readiness.Observe(waiting);
-    Check(readiness.Observe(waiting with{ConnectionsPaused=true})=="已暂停被控"&&!readiness.TimedOut,"pause clears startup wait");
+    Check(readiness.Observe(waiting with{ConnectionsPaused=true})=="已暂停接受连接"&&!readiness.TimedOut,"pause clears startup wait");
     Check(readiness.Observe(waiting)=="准备中","resume starts a fresh wait");
     tick+=TimeSpan.FromSeconds(45);readiness.Observe(waiting);
     Check(readiness.Observe(waiting with{StartedAt=now.AddMinutes(1)})=="准备中","new service starts a fresh wait");
@@ -109,12 +133,14 @@ internal static class Program
     var deviceList=N<ItemsControl>("BoundDevicesList");
     Check(!deviceList.Focusable&&!deviceList.IsTabStop&&deviceList.FocusVisualStyle is null,"device list itself is not a Tab stop or dotted focus target");
     var homeContent=N<StackPanel>("HomeContent");
-    var homeTitle=Descendants(homeContent).OfType<TextBlock>().Single(t=>t.Text=="全部设备");
+    var homeTitle=Descendants(homeContent).OfType<TextBlock>().Single(t=>t.Style==w.FindResource("PageTitle"));
+    Check(homeTitle.Text=="全部设备" && !Descendants(homeContent).OfType<TextBlock>().Any(t=>t.Text.Contains("让电脑随身而行")),
+        "home uses the actual page name without a marketing headline");
     var myDevicesTitle=Descendants(homeContent).OfType<TextBlock>().Single(t=>t.Text=="我的设备");
     var deviceHeader=(Grid)myDevicesTitle.Parent;
     var headerButtons=Descendants(deviceHeader).OfType<Button>().ToArray();
-    Check(homeTitle.Margin.Bottom==16&&N<Border>("HomeDeviceCard").Margin.Bottom==20&&deviceHeader.Margin.Bottom==10&&myDevicesTitle.Margin==new Thickness(0),
-        "homepage groups use 16/20/10 DIP spacing without an extra heading margin");
+    Check(homeTitle.Margin.Bottom==16&&N<Border>("HomeDeviceCard").Margin.Bottom==24&&deviceHeader.Margin.Bottom==8&&myDevicesTitle.Margin==new Thickness(0),
+        "homepage groups use 16/24/8 DIP spacing without an extra heading margin");
     Check(headerButtons.Length==2&&headerButtons.All(b=>b.Height==32&&b.MinHeight==32&&b.VerticalAlignment==VerticalAlignment.Center)&&myDevicesTitle.VerticalAlignment==VerticalAlignment.Center,
         "my devices title and 32-DIP actions align vertically");
     var sendFileButton=Descendants(deviceList).OfType<Button>().First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="发送文件");
@@ -139,10 +165,10 @@ internal static class Program
     Invoke("OpenAcceptance_Click");Pump();var acceptance=N<Popup>("AcceptancePopover");
     Check(N<Button>("PauseConnectionsButton").Content.ToString()=="暂停接受连接"&&N<Button>("DisconnectActiveButton").Visibility==Visibility.Collapsed,"idle menu does not claim to disconnect an existing session");
     Check(((FrameworkElement)acceptance.Child).ActualHeight<=48&&N<Button>("PauseConnectionsButton").HorizontalContentAlignment==HorizontalAlignment.Left,"idle pause is a compact left-aligned menu row");
-    Save((FrameworkElement)acceptance.Child,Path.Combine(root,"acceptance-idle.png"));acceptance.IsOpen=false;
+    Save(PopupRoot((FrameworkElement)acceptance.Child),Path.Combine(root,"acceptance-idle.png"));acceptance.IsOpen=false;
     streaming=true;Refresh();Invoke("OpenAcceptance_Click");Pump();
     Check(N<Button>("PauseConnectionsButton").Content.ToString()=="断开并暂停连接"&&N<Button>("DisconnectActiveButton").IsVisible,"active menu distinguishes disconnect once from persistent pause");
-    Save((FrameworkElement)acceptance.Child,Path.Combine(root,"acceptance-active.png"));acceptance.IsOpen=false;streaming=false;Refresh();
+    Save(PopupRoot((FrameworkElement)acceptance.Child),Path.Combine(root,"acceptance-active.png"));acceptance.IsOpen=false;streaming=false;Refresh();
     ending=true;Refresh();Invoke("OpenAcceptance_Click");Pump();
     Check(N<TextBlock>("AcceptanceLabel").Text=="正在结束连接"&&N<Button>("DisconnectActiveButton").IsVisible&&N<Button>("PauseConnectionsButton").Content.ToString()=="断开并暂停连接","unconfirmed cleanup retains explicit local recovery actions");
     acceptance.IsOpen=false;ending=false;Refresh();
@@ -158,8 +184,7 @@ internal static class Program
     Invoke("OpenDeviceMenu_Click",deviceMore);Pump();var deviceMenu=deviceMore.ContextMenu!;
     Check(deviceMenu.Items.OfType<MenuItem>().Single(m=>m.Header.ToString()=="删除历史记录").Visibility==Visibility.Collapsed,"active device menu does not offer history deletion");
     var placementSize=new Size(deviceMenu.ActualWidth,deviceMenu.ActualHeight);
-    var placement=deviceMenu.CustomPopupPlacementCallback!(placementSize,new Size(deviceMore.ActualWidth,deviceMore.ActualHeight),new Point()).Single().Point;
-    var localMenu=deviceMore.TranslatePoint(placement,w);
+    var localMenu=w.PointFromScreen(deviceMenu.PointToScreen(new Point()));
     Check(localMenu.X>=7.9&&localMenu.Y>=7.9&&localMenu.X+placementSize.Width<=w.ActualWidth-7.9&&localMenu.Y+placementSize.Height<=w.ActualHeight-7.9,"device menu placement stays inside the owning window");deviceMenu.IsOpen=false;
     N<Expander>("DeviceHistoryExpander").IsExpanded=true;Pump();
     var historyMore=Descendants(N<ItemsControl>("HistoricalDevicesList")).OfType<Button>().Single(b=>b.ContextMenu is not null);
@@ -168,10 +193,12 @@ internal static class Program
     Check(historyMore.ContextMenu.Items.OfType<MenuItem>().Single(m=>m.Header.ToString()=="设备权限").Visibility==Visibility.Collapsed,"revoked history no longer offers active permission editing");historyMore.ContextMenu.IsOpen=false;N<Expander>("DeviceHistoryExpander").IsExpanded=false;
     var row=N<ItemsControl>("BoundDevicesList").Items.Cast<object>().Single(r=>(string)P(r,"Id")=="active-device-123456");
     Check((string)P(row,"Name")=="宿舍平板"&&((string)P(row,"LastContact")).Contains("最后联系")&&(string)P(row,"TypeText")=="平板","alias, type and genuine contact shown");
+    Check((string)P(row,"AccessSummary")=="已授权：远程桌面、无线副屏","home shows only granted scopes, excluding files and clipboard");
     Check(!(bool)P(row,"CanConnect")&&(bool)P(row,"CanOpenFiles"),"file shortcut remains reachable while receiver is unconfirmed");
     Check(w.FindName("BrandVersion")==null&&w.Title=="InPalm","titlebar retains just the product name");
     Check(w.FindName("FileEmptySendButton")==null,"empty state does not duplicate the primary send button");
-    Check(N<TextBlock>("HomeSummaryText").Text.Contains("接受连接")&&N<TextBlock>("HomePrivacyText").Visibility==Visibility.Collapsed,"home exposes acceptance without false privacy claim");
+    Check(N<TextBlock>("AcceptanceLabel").Text=="接受连接" && N<TextBlock>("HomeSummaryText").Text=="当前无设备连接" &&
+        N<TextBlock>("HomePrivacyText").Visibility==Visibility.Collapsed,"home distinguishes connection readiness from an active session without a false privacy claim");
     Check(!N<Button>("SendFileButton").IsEnabled&&N<TextBlock>("FileTasksEmptyText").Visibility==Visibility.Visible&&N<ListBox>("FileTaskList").Visibility==Visibility.Collapsed,"disabled transfers show empty state and disable sending");
     Check(N<Button>("FileInlineAllowButton").Visibility==Visibility.Collapsed,"file page keeps permissions in device dialog");
     Invoke("OpenFileAccessSettings_Click");Pump();
@@ -198,7 +225,7 @@ internal static class Program
     Check(N<Expander>("DeviceHistoryExpander").Header.ToString()=="历史设备（1）"&&(string)P(row,"ShortId")=="123456","history count and short id are labeled");
     files=files with{Settings=new(true)};Async("RefreshFilesAsync");
     var fileChoice=N<ComboBox>("FileDeviceBox").Items.Cast<object>().Single();
-    Check((string)P(fileChoice,"Label")=="PA2573","legacy file selector shows a name without permission or pending suffixes");
+    Check((string)P(fileChoice,"Label")=="TAB001","legacy file selector shows a name without permission or pending suffixes");
     Check(N<TextBlock>("FileTasksEmptyText").Text.Contains("暂无传输任务")&&!N<Button>("SendFileButton").IsEnabled,"enabling transfer does not grant device access");
     object Device(string id)=>N<ItemsControl>("BoundDevicesList").Items.Cast<object>().Single(r=>(string)P(r,"Id")==id);
     row=Device("active-device-123456");
@@ -260,18 +287,25 @@ internal static class Program
     Invoke("PauseConnections_Click");Pump();Check(!paused,"same topbar entry resumes acceptance");
     Invoke("OpenDevices_Click");Pump();
     Check(N<Grid>("BindingDialog").Visibility==Visibility.Visible&&N<TextBlock>("BindingCodeText").Text=="123456"&&N<TextBlock>("BindingCountdownText").Text.Contains("有效期剩余"),"binding modal preserves six-digit code and countdown");
-    typeof(MainWindow).GetField("_addresses",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(w,new[]{"192.168.1.8","100.89.1.2","172.20.10.3"});
+    Check(!N<Expander>("ManualBinding").IsExpanded && !N<TextBlock>("BindingAddressText").IsVisible &&
+        !N<Button>("CopyFullBindingButton").IsVisible && !N<Expander>("LegacyPairingDetails").IsVisible &&
+        N<TextBlock>("BindingRequestText").Text.Contains("附近"), "nearby binding starts with all manual methods collapsed");
+    N<Expander>("ManualBinding").IsExpanded=true; Pump();
+    Check(N<TextBlock>("BindingAddressText").IsVisible && !N<Button>("CopyFullBindingButton").IsEnabled &&
+        N<Expander>("LegacyPairingDetails").IsVisible,"manual mode exposes the address and legacy controls without enabling a disabled shared binding");
+    typeof(MainWindow).GetField("_addresses",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(w,new[]{"192.168.1.8","100.89.1.2","172.19.12.3"});
     // The fixture completes synchronously. Do not pump the live refresh timer between injection and assertion.
     ((Task)typeof(MainWindow).GetMethod("RefreshLocalBindingAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
         .Invoke(w, null)!).GetAwaiter().GetResult();
     var bindingAddresses = N<TextBlock>("BindingAddressText").Text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
         .Select(line => line.Split('：', 2)).ToArray();
     Check(bindingAddresses.Length == 2 && bindingAddresses.All(parts => parts.Length == 2 && !string.IsNullOrWhiteSpace(parts[0])) &&
-        bindingAddresses.Select(parts => parts[1]).ToHashSet().SetEquals(new[] { "192.168.1.8", "172.20.10.3" }),
+        bindingAddresses.Select(parts => parts[1]).ToHashSet().SetEquals(new[] { "192.168.1.8", "172.19.12.3" }),
         "binding shows a network label and each eligible IPv4, excluding the tunnel address");
     Save((FrameworkElement)w.Content,Path.Combine(root,"binding-address.png"));
-    binding=binding with{Request=new("fixture-binding","fixture-client","PA2573","246 802","pending",now.AddMinutes(1))};Refresh();
+    binding=binding with{Request=new("fixture-binding","fixture-client","TAB001","246 802","pending",now.AddMinutes(1))};Refresh();
     Check(N<StackPanel>("BindingComparisonPanel").Visibility==Visibility.Visible&&N<TextBlock>("BindingComparisonText").Text=="246 802","comparison remains visible before approval");
+    Check(!N<Expander>("ManualBinding").IsVisible,"manual methods are hidden during code comparison");
     Check(N<StackPanel>("BindingEntryPanel").Visibility==Visibility.Collapsed&&N<Button>("BindingGenerateButton").Visibility==Visibility.Collapsed&&N<Button>("BindingApproveButton").Style==w.FindResource("Primary"),"pending approval hides the spent code and regeneration and highlights allow binding");
     Save((FrameworkElement)w.Content,Path.Combine(root,"binding-dialog.png"));Invoke("CloseBinding_Click");Pump();
     Check(binding.Code==null&&N<Grid>("BindingDialog").Visibility==Visibility.Collapsed&&calls.Any(c=>c.Command=="binding-cancel"),"closing dialog invalidates invitation without changing grants");
@@ -283,12 +317,13 @@ internal static class Program
     Check(pages.SelectedItem==N<TabItem>("SettingsPage")&&N<TabControl>("SettingsCategories").SelectedItem==N<TabItem>("NetworkSettingsCategory")&&!calls.Any(c=>c.Command=="network-takeover"),"network entry opens settings without enabling a connection");
     pages.SelectedItem=N<TabItem>("HomePage");Invoke("OpenAccountPopover_Click");Pump();
     Check(N<TextBlock>("AccountConnectionDetailText").Visibility==Visibility.Collapsed,"normal disabled network has no repeated explanatory paragraph");
-    Save((FrameworkElement)N<Popup>("AccountPopover").Child,Path.Combine(root,"account-popover.png"));N<Popup>("AccountPopover").IsOpen=false;
+    Save(PopupRoot((FrameworkElement)N<Popup>("AccountPopover").Child),Path.Combine(root,"account-popover.png"));N<Popup>("AccountPopover").IsOpen=false;
     network=new(false,true,null,"测试：异地进程未启动");Refresh();Invoke("OpenAccountPopover_Click");Pump();
     Check(N<TextBlock>("AccountConnectionText").Text.Contains("异常")&&N<TextBlock>("AccountConnectionDetailText").IsVisible&&N<TextBlock>("AccountConnectionDetailText").Text==network.Message,"simplifying network text retains genuine failure reasons");
-    Save((FrameworkElement)N<Popup>("AccountPopover").Child,Path.Combine(root,"network-error.png"));N<Popup>("AccountPopover").IsOpen=false;network=new(false,false,null,"未启用");Refresh();
+    Save(PopupRoot((FrameworkElement)N<Popup>("AccountPopover").Child),Path.Combine(root,"network-error.png"));N<Popup>("AccountPopover").IsOpen=false;network=new(false,false,null,"未启用");Refresh();
     network=new(true,true,null,"内核已运行");networkDetails=new NetworkStatus{Available=true,Error="测试：连接服务不可达"};Async("RefreshDetailsAsync");Refresh();Invoke("OpenAccountPopover_Click");Pump();
     Check(N<TextBlock>("AccountConnectionDetailText").IsVisible&&N<TextBlock>("AccountConnectionDetailText").Text==networkDetails.Error,"running network retains a genuine detailed error");N<Popup>("AccountPopover").IsOpen=false;
+    Check(N<TextBlock>("NetworkDetailText").Text.Contains(networkDetails.Error),"settings keeps a specific network error");
     network=new(false,false,null,"未启用");Refresh();Invoke("OpenAccountPopover_Click");Pump();
     Check(N<TextBlock>("AccountConnectionDetailText").Visibility==Visibility.Collapsed,"stopped network hides generic or cached backend error");N<Popup>("AccountPopover").IsOpen=false;
     transport=new("tailscale");networkDetails=new NetworkStatus{Available=true,State="NeedsLogin"};int loginBefore=calls.Count(c=>c.Command=="network-login");
@@ -323,6 +358,8 @@ internal static class Program
        var content=(FrameworkElement)N<TabItem>(page).Content;
        Check(new[]{"连接方式","连接状态","账号内设备"}.All(title=>Descendants(content).OfType<TextBlock>().Count(t=>t.Text==title&&t.IsVisible)==1),$"{theme}/account: section titles are unique and distinct");
        Check(N<TextBlock>("NetworkStateText").FontSize<N<TextBlock>("ConnectionStatusHeading").FontSize&&N<TextBlock>("ProviderSavedText").Visibility==Visibility.Collapsed,$"{theme}/account: state and saved selection do not become duplicate headings");
+       Check(!N<TextBlock>("ProviderMessage").IsVisible && !N<TextBlock>("NetworkDetailText").IsVisible &&
+           N<TextBlock>("NetworkLoginProgressText").IsVisible,$"{theme}/account: disabled network doesn't repeat status or suppress the actual login failure");
        Save((FrameworkElement)w.Content,Path.Combine(root,$"account-page-{theme}.png"));
       }
      }
@@ -338,7 +375,7 @@ internal static class Program
      foreach(int dpi in new[]{96,120,144}){var e=N<Grid>("HelpDialog");var bitmap=new RenderTargetBitmap((int)Math.Ceiling(e.ActualWidth*dpi/96),(int)Math.Ceiling(e.ActualHeight*dpi/96),dpi,dpi,PixelFormats.Pbgra32);bitmap.Render(e);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bitmap));using var f=File.Create(Path.Combine(root,$"help-{theme}-{dpi}dpi.png"));enc.Save(f);}
      Invoke("CloseHelp_Click");
      pages.SelectedItem=N<TabItem>("HomePage");Pump();
-     Invoke("OpenAcceptance_Click");Pump();AuditTypography(N<Popup>("AcceptancePopover").Child,$"{theme}/acceptance");Save((FrameworkElement)N<Popup>("AcceptancePopover").Child,Path.Combine(root,$"acceptance-{theme}.png"));N<Popup>("AcceptancePopover").IsOpen=false;
+     Invoke("OpenAcceptance_Click");Pump();AuditTypography(N<Popup>("AcceptancePopover").Child,$"{theme}/acceptance");Save(PopupRoot((FrameworkElement)N<Popup>("AcceptancePopover").Child),Path.Combine(root,$"acceptance-{theme}.png"));N<Popup>("AcceptancePopover").IsOpen=false;
      foreach(string opener in new[]{"OpenAccountPopover_Click","OpenDeviceDetails_Click"}){
       Invoke(opener);Pump();
       string popupName=opener=="OpenAccountPopover_Click"?"AccountPopover":"DeviceDetailsPopover";
@@ -349,11 +386,151 @@ internal static class Program
      Check(themedMenu.FontFamily.Source==((FontFamily)w.FindResource("DesktopFont")).Source,$"{theme}/menu: popup font matches the main window");
      themedMenu.IsOpen=false;
     }
+    N<CheckBox>("ReduceMotionCheck").IsChecked=false;
+    foreach(string mode in new[]{"light","dark"}){
+     N<ComboBox>("ThemeChoice").SelectedIndex=mode=="light"?1:2;Pump(250);
+     foreach(string id in new[]{"Acceptance","Account"}){
+      var popup=N<Popup>(id+"Popover");popup.IsOpen=true;Pump(250);
+      AuditShadow((FrameworkElement)popup.Child,N<Button>(id+"Button"),$"{mode}-{id}",popup.HorizontalOffset,popup.VerticalOffset);popup.IsOpen=false;
+     }
+     var header=N<Button>("HeaderMenuButton");Invoke("OpenHeaderMenu_Click",header);Pump(250);
+     var menu=header.ContextMenu!;
+     AuditShadow((FrameworkElement)menu.Template.FindName("MenuSurface",menu),header,$"{mode}-menu",header.ActualWidth-menu.ActualWidth,8);menu.IsOpen=false;
+     pages.SelectedItem=N<TabItem>("FilesPage");Pump(250);
+     var box=N<ComboBox>("FileDeviceBox");box.IsDropDownOpen=true;Pump(250);
+     var choice=(Popup)box.Template.FindName("PART_Popup",box);
+     AuditShadow((FrameworkElement)choice.Child,box,$"{mode}-devices",0,3);box.IsDropDownOpen=false;
+     pages.SelectedItem=N<TabItem>("HomePage");Pump(250);
+    }
+    N<CheckBox>("ReduceMotionCheck").IsChecked=true;
     w.Width=1800;w.Height=1000;pages.SelectedItem=N<TabItem>("HomePage");Pump();w.UpdateLayout();
     Check(N<StackPanel>("HomeContent").ActualWidth<=960.1&&N<StackPanel>("HomeContent").TranslatePoint(new Point(),w).Y<100,"large desktop home is width-limited and top aligned");
     Save((FrameworkElement)w.Content,Path.Combine(root,"home-large.png"));
     pages.SelectedItem=N<TabItem>("SettingsPage");Pump();w.UpdateLayout();
     Check(N<Grid>("SettingsContent").ActualWidth<=960.1,"settings also keep a readable width");
+    w.Width=1080; w.Height=760;
+    void Capture(string name)
+    {
+     Pump(); w.UpdateLayout();
+     Save((FrameworkElement)w.Content,Path.Combine(root,name+".png"));
+    }
+    foreach (string theme in new[]{"light","dark","high-contrast"})
+    {
+     if (theme=="high-contrast")
+     {
+      var contrast=new ResourceDictionary {
+       Source=new Uri($"/{typeof(MainWindow).Assembly.GetName().Name};component/Theme.HighContrast.xaml",UriKind.Relative)};
+      w.Resources.MergedDictionaries[0]=contrast;
+      // As in ApplyDesktopTheme, clear local frost overrides after swapping dictionaries.
+      const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+      var optics=typeof(MainWindow).GetProperty("Optics",members)!.GetValue(w);
+      typeof(MainWindow).GetMethod("ApplyMist",members)!.Invoke(w,[contrast,optics,true]);
+      Check(new[]{"GlassFill","GlassSidebar","InsetSurface","Surface"}.All(k=>
+          ((SolidColorBrush)w.FindResource(k)).Color==SystemColors.WindowColor),"high contrast retains no dark surface overrides");
+     }
+     else N<ComboBox>("ThemeChoice").SelectedIndex=theme=="light"?1:2;
+     pages.SelectedItem=N<TabItem>("HomePage");
+     now=DateTimeOffset.UtcNow;
+     available=true; responding=false; bound=new(false,[]);
+     files=new(new(),[],[]);
+     Refresh(); Async("RefreshDetailsAsync"); Async("DismissFeedback");
+     Check(N<Border>("FirstDeviceGuide").IsVisible && !N<TextBlock>("BoundDevicesEmptyText").IsVisible &&
+         Descendants(N<Border>("FirstDeviceGuide")).OfType<TextBlock>().Count(t=>t.Text.StartsWith("1　")||t.Text.StartsWith("2　")||t.Text.StartsWith("3　"))==3,
+         $"{theme}: the three-step guide appears only after a successful empty list");
+     Check(Descendants(N<Border>("FirstDeviceGuide")).OfType<TextBlock>().Count()==3,
+         $"{theme}: guide has just one line per step without a second set of headings");
+     Capture($"home-empty-{theme}");
+     pages.SelectedItem=N<TabItem>("FilesPage"); Pump();
+     var filePicker=N<ComboBox>("FileDeviceBox");
+     var emptySelection=(TextBlock)filePicker.Template.FindName("EmptySelection",filePicker);
+     Check(!filePicker.HasItems && emptySelection.IsVisible && emptySelection.Text=="选择接收设备" && !N<TextBlock>("FileDropHint").IsVisible &&
+         !N<Button>("SendFileButton").IsEnabled && !N<TextBlock>("SharedFoldersText").IsVisible,
+         $"{theme}: no blank selector or duplicate folder message without a file device");
+     Capture($"files-empty-{theme}");
+     pages.SelectedItem=N<TabItem>("HomePage"); Pump();
+     var activeNav=N<RadioButton>("HomeNavigation");
+     var selectedFrame=(Border)activeNav.Template.FindName("Frame",activeNav);
+     Check(selectedFrame.Background==w.FindResource("NavigationSelected") && activeNav.Foreground==w.FindResource("NavigationText")
+         && N<Border>("SidebarIndicator").Background==activeNav.Foreground,
+        $"{theme}: selected navigation has a separate selection surface, legible text and matching marker");
+     Check(N<Border>("HomeDeviceCard").Background is SolidColorBrush && N<Border>("FileDropZone").Background is SolidColorBrush
+         && N<Border>("HomeDeviceCard").Child is Grid, $"{theme}: no decorative gradient or nested panel over the card");
+     Invoke("OpenDevices_Click"); Pump();
+     Async("DismissFeedback");
+     Check(N<TextBlock>("BindingCodeText").IsVisible && !N<Expander>("ManualBinding").IsExpanded,
+         $"{theme}: reopening starts at nearby pairing, not the previously expanded manual method");
+     Check(N<TextBlock>("BindingCodeText").Foreground==w.FindResource("TextPrimary"),
+         $"{theme}: a displayed short code uses the primary reading color rather than the action color");
+     // The isolated Application has a simulated binding endpoint, but no installed App.ControlApi.
+     N<TextBlock>("ControlApiStateText").Visibility=Visibility.Collapsed;
+     Check(N<TextBlock>("BindingRequestText").Text.Contains("添加电脑") &&
+         N<TextBlock>("BindingRequestText").Text.Contains("输入短码") &&
+         Descendants(N<Grid>("BindingDialog")).OfType<TextBlock>().Any(t=>t.IsVisible && t.Text.Contains("默认授权") && t.Text.Contains("共享设置")),
+         $"{theme}: nearby pairing retains input instructions and grant limits");
+     Capture($"binding-{theme}");
+     binding=binding with{Request=new("example-request","fixture-client","阅读平板","246 802","pending",now.AddMinutes(1))};
+     Async("RefreshLocalBindingAsync");
+     Check(!N<TextBlock>("BindingCodeText").IsVisible && N<TextBlock>("BindingComparisonText").IsVisible &&
+         Descendants(N<Grid>("BindingDialog")).OfType<TextBlock>().Any(t=>t.IsVisible && t.Text.Contains("不一致请拒绝")),
+         $"{theme}: confirmation keeps the refusal warning without duplicate entry instructions");
+     Capture($"binding-compare-{theme}");
+     Invoke("CloseBinding_Click"); Pump();
+     Async("DismissFeedback");
+     bound=new(false,[
+       new("active-device-123456","fixture-client","阅读平板",ControlScope.All,false,now,null,"tablet",now),
+       new("phone-device-112233","fixture-phone","工作手机",ControlScope.Remote|ControlScope.Files,false,now.AddDays(-1),null,"phone")]);
+     responding=true;
+     files=new(new(true,@"D:\收件箱",true,[new("one","文档",@"D:\文档",""),new("two","照片",@"D:\照片","")]),
+       [new("fixture-client","阅读平板","",true,UsesDevicePermissions:true)],
+       [new("receive","fixture-client","upload","海边日落.jpg",4194304,"",3145728,State:"receiving"),
+        new("sent","fixture-client","download","旅行计划.pdf",262144,"",262144,State:"completed")]);
+     Async("RefreshDetailsAsync");
+     Async("DismissFeedback");
+     Check(!N<Border>("FirstDeviceGuide").IsVisible && (bool)P(Device("active-device-123456"),"CanConnect") &&
+         (string)P(Device("active-device-123456"),"AccessSummary")=="已授权：远程桌面、无线副屏、文件、剪贴板",
+         $"{theme}: connected receiver shows authorized device actions, not the empty guide");
+     Capture($"home-bound-{theme}");
+     pages.SelectedItem=N<TabItem>("FilesPage");
+     N<ComboBox>("FileDeviceBox").SelectedValue="fixture-client";
+     Check(N<TextBlock>("SharedFoldersText").Text.Contains("文档、照片") && N<Button>("SendFileButton").IsEnabled,
+         $"{theme}: selected file device shows both shared folders");
+     Capture($"files-{theme}");
+     Check(!((TextBlock)filePicker.Template.FindName("EmptySelection",filePicker)).IsVisible && N<TextBlock>("FileDropHint").IsVisible &&
+         N<TextBlock>("SharedFoldersText").IsVisible, $"{theme}: selected device replaces the placeholder with its actual folders");
+     pages.SelectedItem=N<TabItem>("SettingsPage");
+     N<TabControl>("SettingsCategories").SelectedItem=N<TabItem>("SecuritySettingsCategory"); Pump();
+     Check(N<TextBlock>("SecurityDevicesText").Text.Contains("已绑定 2 台") && N<Button>("ManageSecurityDevices").IsEnabled,
+         $"{theme}: security summary counts the two active bindings");
+     Check(Descendants((ScrollViewer)N<TabItem>("SecuritySettingsCategory").Content).OfType<TextBlock>()
+         .Any(t=>t.IsVisible && t.Text.Contains("不遮挡 Windows 锁屏")), $"{theme}: local privacy limitation remains visible");
+     Capture($"security-{theme}");
+     N<Button>("ManageSecurityDevices").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump();
+     Check(N<Grid>("DevicePermissionsDialog").IsVisible,$"{theme}: security summary opens the real permission editor");
+     var scroller=N<ScrollViewer>("DevicePermissionsScroller");
+     var selectDevice=N<ComboBox>("ControlDeviceBox");
+     double top=selectDevice.TranslatePoint(new Point(),scroller).Y;
+     Check(top>=0 && top+selectDevice.ActualHeight<=scroller.ActualHeight,$"{theme}: manage permissions opens at the device selector");
+     Check(scroller.VerticalOffset==0 && Grid.GetRow(N<Border>("ControlDeviceCard"))==0 && selectDevice.IsKeyboardFocusWithin &&
+         System.Windows.Input.KeyboardNavigation.GetTabIndex(N<Border>("ControlDeviceCard"))==0,
+         $"{theme}: device permissions start at the first card and first tab group");
+     Capture($"permissions-device-{theme}");
+     Invoke("CloseDevicePermissions_Click"); Pump();
+     pages.SelectedItem=N<TabItem>("FilesPage"); Pump();
+     N<Button>("ManageFileAccess").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump();
+     Check(scroller.VerticalOffset==0 && selectDevice.SelectedValue as string=="active-device-123456",
+         $"{theme}: file permission entry returns to shared folders for the selected binding");
+     Check(N<Border>("FileAccessSettingsCard").IsKeyboardFocusWithin && Grid.GetRow(N<Border>("FileAccessSettingsCard"))==0 &&
+         System.Windows.Input.KeyboardNavigation.GetTabIndex(N<Border>("FileAccessSettingsCard"))==0 &&
+         !N<TextBlock>("FilePermissionStatus").IsVisible && N<TextBlock>("FileTrustStatus").Text.Contains("无需逐次确认"),
+         $"{theme}: file permissions start with the sharing card and don't claim a save on open");
+     Capture($"permissions-files-{theme}");
+     Invoke("CloseDevicePermissions_Click"); Pump();
+     pages.SelectedItem=N<TabItem>("HomePage"); available=false; Refresh();
+     Check(!N<Border>("FirstDeviceGuide").IsVisible && N<TextBlock>("HomeSummaryText").Text.Contains("后台服务未连接") &&
+         !N<Button>("BindDeviceButton").IsEnabled && !(bool)P(Device("active-device-123456"),"Online") &&
+         !(bool)P(Device("active-device-123456"),"CanConnect"),$"{theme}: backend failure is distinct from unbound state and stale online state");
+     Capture($"home-error-{theme}");
+    }
     available=false;Refresh();Check(!N<Button>("PauseConnectionsButton").IsEnabled&&N<TextBlock>("AcceptanceLabel").Text.Contains("未连接"),"backend failure disables readiness actions");
     Check(!calls.Any(c=>c.Command is "control-device-scope" or "control-device-revoke" or "files-allow" or "host-policy-save" or "network-provider"),"presentation never silently mutates permissions or transport");
     File.WriteAllText(Path.Combine(root,"typography.json"),JsonSerializer.Serialize(typography,new JsonSerializerOptions{WriteIndented=true}));

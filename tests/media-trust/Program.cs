@@ -248,8 +248,9 @@ Check((await HttpJson("/v1/session/privacy", new {mode="remote",leaseId="lease-o
 var privacyResult=await HttpJson("/v1/session/privacy",privacyBody);
 using(var json=JsonDocument.Parse(privacyResult.Body)) Check(privacyResult.Status==200 && json.RootElement.GetProperty("active").GetBoolean(),"privacy UI reads actual host activation state");
 // Reconfiguration preserves a running lease but must re-authorize its exact owner before bypassing BUSY.
+var resizeDesktop = new HostDisplayMode(2560,1600,90);
 await using(var resizeApi=new ControlApiServer(ipc,(_,_,_)=>throw new Exception("Remote resize must not reconfigure VDD"),null!,X509KeyStorageFlags.DefaultKeySet,
-    _=>Task.FromResult(new HostDisplayMode(2560,1600,90))))
+    _=>Task.FromResult(resizeDesktop)))
 {
     typeof(ControlApiServer).GetField("_token",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(resizeApi,bearer);
     var requests=new List<string>();
@@ -260,11 +261,11 @@ await using(var resizeApi=new ControlApiServer(ipc,(_,_,_)=>throw new Exception(
         return Task.FromResult(request.Command is "remote-reconfigure" or "remote-release" && (request.LeaseId!="lease-owner" || request.ClientId!="client-owner")
             ?new RuntimeResponse(false,"not owner",ErrorStatus:409):new RuntimeResponse(true,"ok",sessionStatus));
     };
-    async Task<(int Status,string Body)> Resize(string lease) {
+    async Task<(int Status,string Body)> Resize(string lease, int width=1280, int height=800) {
         var context=new DefaultHttpContext(); context.Connection.RemoteIpAddress=IPAddress.Parse("192.0.2.69");
         context.Request.Method="POST";context.Request.Path="/v1/prepare";context.Request.ContentType="application/json";
         context.Request.Headers.Authorization="Bearer "+Convert.ToHexString(bearer);
-        var body=JsonSerializer.SerializeToUtf8Bytes(new{mode="remote",leaseId=lease,clientId="client-owner",width=1280,height=800,refreshRate=60,streamSizeOverride=true});
+        var body=JsonSerializer.SerializeToUtf8Bytes(new{mode="remote",leaseId=lease,clientId="client-owner",width,height,refreshRate=60,streamSizeOverride=true});
         context.Request.ContentLength=body.Length;context.Request.Body=new MemoryStream(body);context.Response.Body=new MemoryStream();
         await (Task)handler.Invoke(resizeApi,[context])!;
         return(context.Response.StatusCode,Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()));
@@ -276,6 +277,19 @@ await using(var resizeApi=new ControlApiServer(ipc,(_,_,_)=>throw new Exception(
     using(var json=JsonDocument.Parse(resized.Body)) Check(resized.Status==200 && json.RootElement.GetProperty("width").GetInt32()==1280 && json.RootElement.GetProperty("nativeWidth").GetInt32()==2560,
         "immediate stream size is negotiated separately from physical desktop size");
     Check(!requests.Contains("stop") && !requests.Contains("restart"),"resolution reconfiguration preserves the healthy engine");
+    resizeDesktop = new HostDisplayMode(2258,1360,60);
+    foreach (var (width, height) in new[] { (1280,770), (1920,1156), (1280,770) })
+    {
+        requests.Clear();
+        var response = await Resize("lease-owner", width, height);
+        using var document = JsonDocument.Parse(response.Body);
+        var ready = document.RootElement;
+        Check(response.Status == 200 && ready.GetProperty("width").GetInt32() == width && ready.GetProperty("height").GetInt32() == height &&
+            ready.GetProperty("nativeWidth").GetInt32() == 2258 && ready.GetProperty("nativeHeight").GetInt32() == 1360 &&
+            ready.GetProperty("fps").GetInt32() == 60 && !ready.GetProperty("degraded").GetBoolean() &&
+            requests.SequenceEqual(new[] { "remote-reconfigure", "remote-prepare" }),
+            $"remote {width}x{height} at 60 fps keeps desktop 2258x1360 and running engine");
+    }
     var tabletStatus=sessionStatus with { Remote=sessionStatus.Remote with { Streaming=false },
         Tablet=sessionStatus.Tablet with { Running=true, Healthy=true } };
     ipc.Dispatch=(request,_)=>Task.FromResult(new RuntimeResponse(true,"ok",tabletStatus,
