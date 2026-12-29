@@ -501,7 +501,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             int preparedHeight = getIntent().getIntExtra("HubPreparedHeight", 0);
             if (preparedWidth <= 0 || preparedHeight <= 0) {
                 try {
-                    org.json.JSONObject panel = HubDisplayCapabilities.describe(this, preparedOrientation);
+                    org.json.JSONObject panel = HubDisplayCapabilities.describeTablet(this, preparedOrientation, hubRouteType());
                     preparedWidth = panel.optInt("width", 1920); preparedHeight = panel.optInt("height", 1080);
                 } catch (Exception ignored) { preparedWidth = portrait ? 1080 : 1920; preparedHeight = portrait ? 1920 : 1080; }
             }
@@ -813,7 +813,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                     com.limelight.streamhub.HubDevicePreview.capture(Game.this, streamView, hubPreviewDeviceId);
             }, 1500));
             android.util.Log.i("HubConnection", "stream-first-frame elapsedMs=" + firstFrameMs);
-            if (getIntent().getBooleanExtra("HubCustomResolution", false) && getIntent().getBooleanExtra("HubPreparedDegraded", false))
+            if (isHubManagedTablet() && getIntent().getBooleanExtra("HubTabletAspectMismatch", false))
+                runOnUiThread(() -> Toast.makeText(this, "当前副屏比例不同，有黑边可在「协同与画面 → 当前分辨率」查看可用尺寸。", Toast.LENGTH_LONG).show());
+            else if (getIntent().getBooleanExtra("HubCustomResolution", false) && getIntent().getBooleanExtra("HubPreparedDegraded", false))
                 runOnUiThread(() -> Toast.makeText(this, "电脑未采用全部请求参数，实际画面：" + displayWidth + " × " + displayHeight + " / " + Math.round(prefConfig.fps) + " FPS", Toast.LENGTH_LONG).show());
         });
         if (hubSessionLease != null) decoderRenderer.setHubTimelineListeners(
@@ -911,7 +913,7 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
             }
         }
 
-        if (prefConfig.framePacingWarpFactor > 0) {
+        if (prefConfig.framePacingWarpFactor > 0 && !isHubManagedTablet()) {
             chosenFrameRate *= prefConfig.framePacingWarpFactor;
         }
 
@@ -1194,7 +1196,9 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                 @Override public View warningSettings() { return hubWarnings.inline(Game.this, Game.this::updateHubManagedNetworkWarning); }
                 @Override public void showLockSettings(HubStreamPage page) { if(hubLiveControls!=null)hubLiveControls.showLockSettings(page); }
                 @Override public void showDisplaySettings(HubStreamPage page) {
-                    com.limelight.streamhub.HubQualitySettings.show(Game.this, page);
+                    if (isHubManagedTablet() && !"usb".equals(hubRouteType()))
+                        com.limelight.streamhub.HubQualitySettings.showWirelessTablet(Game.this, page);
+                    else com.limelight.streamhub.HubQualitySettings.show(Game.this, page);
                 }
                 @Override public void showResolutionSettings(HubStreamPage page) { Game.this.showHubResolution(page); }
                 @Override public boolean privacyAvailable() { return "remote".equals(streamHubMode) && isHubManagedSession(); }
@@ -1235,8 +1239,14 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
     private void reconnectHubStream(StopSource source, int degrees, int width, int height, int fps, boolean automatic) {
         if (isFinishing() || connectionStopRequested || hubReconnect != null || hubSessionLease == null
                 || (hubPicker != null && hubPicker.pending())) return;
-        hubReconnect = hubSessionLease.offerReconnect(hubStartupTrace);
+        boolean wirelessSelection = source == StopSource.RESOLUTION && isHubManagedTablet()
+                && HubTransportPolicy.wireless(hubRouteType());
+        hubReconnect = hubSessionLease.offerReconnect(hubStartupTrace, wirelessSelection ? fps : 0);
         if (hubReconnect == null) return;
+        // A rate-only change must not pin a legacy driver's fallback size as a manual override.
+        if (wirelessSelection && width == displayWidth && height == displayHeight) {
+            width = height = fps = 0;
+        }
         launchHubReconnect(source, degrees, width, height, fps, automatic);
     }
 
@@ -1570,14 +1580,19 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
 
     private void applyHubTabletTransportCaps(boolean metered) {
         String route = hubRouteType();
-        int maxKbps = HubTransportPolicy.bitrateCap(new HubStore(this).get("tabletQuality", "stable"), route, metered);
+        HubStore store = new HubStore(this);
+        int maxKbps = HubTransportPolicy.bitrateCap(store.get("tabletQuality", "stable"), route, metered);
         android.content.SharedPreferences prefs = ProfilesManager.getInstance().getOverlayingSharedPreferences(this);
-        if ("advanced".equals(new HubStore(this).get("qualityPreset", "advanced")) && !prefs.contains("seekbar_bitrate_kbps") && !prefs.contains("seekbar_bitrate") && !prefs.contains("edit_diy_bitrate"))
+        if ("advanced".equals(store.get("qualityPreset", "advanced")) && !prefs.contains("seekbar_bitrate_kbps") && !prefs.contains("seekbar_bitrate") && !prefs.contains("edit_diy_bitrate"))
             prefConfig.bitrate = maxKbps;
         // Kbps throughout; explicit lower quality settings remain in force.
         prefConfig.bitrate = Math.min(prefConfig.bitrate, maxKbps);
         prefConfig.meteredBitrate = Math.min(prefConfig.meteredBitrate, maxKbps);
-        prefConfig.fps = HubTransportPolicy.limitFps(prefConfig.fps, route);
+        int requestedFps = getIntent().getIntExtra("HubTabletRequestedFps", 60);
+        int limit = getIntent().getIntExtra("HubTabletFpsLimit", 0);
+        float target = Math.min(prefConfig.fps, requestedFps);
+        prefConfig.fps = HubTransportPolicy.wireless(route) && (limit == 60 || limit == 90)
+                ? Math.min(target, limit) : HubTransportPolicy.limitFps(target, route, store);
     }
 
     private void setHubConnectionState(String text) {

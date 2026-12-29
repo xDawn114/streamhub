@@ -841,12 +841,26 @@ internal static class TabletModeSelection
             .ThenBy(mode => mode.Width).ThenBy(mode => mode.Height).ThenBy(mode => mode.RefreshRate)
             .ToArray();
         var selected = ranked.FirstOrDefault() ?? throw new InvalidOperationException("虚拟显示驱动未提供可用于串流的副屏模式，请检查显示驱动设置。");
-        // A single native aspect match can otherwise undo every lower preset.
-        // When the request or selection exceeds its limit, minimize the worst proportional change on either axis;
-        // ties keep the aspect and refresh preferences above.
-        if (exceedsBudget || (long)selected.Width * selected.Height > pixels)
-            selected = ranked.MinBy(mode => Math.Max(Math.Abs(Math.Log((double)mode.Width / request.Width)),
-                Math.Abs(Math.Log((double)mode.Height / request.Height))))!;
+        // Prefer a smaller matching mode to an oversized native one. Avoid jumping all the
+        // way down to a legacy 800x600 mode just because its ratio happens to match.
+        var selectedPixels = (long)selected.Width * selected.Height;
+        var longest = Math.Max(request.Width, request.Height);
+        if (exceedsBudget || selectedPixels > pixels || selectedPixels * 2 < pixels
+            || Math.Max(selected.Width, selected.Height) > longest)
+        {
+            var budget = Math.Min(pixels, ranked.Max(mode => (long)mode.Width * mode.Height));
+            selected = ranked.FirstOrDefault(mode =>
+                {
+                    var area = (long)mode.Width * mode.Height;
+                    long x = (long)mode.Width * request.Height, y = (long)mode.Height * request.Width;
+                    // The same 1% tolerance as Android's "接近", invariant under rotation.
+                    return area <= budget && area * 2 >= budget && Math.Max(mode.Width, mode.Height) <= longest
+                        && Math.Abs(x - y) * 100 <= Math.Max(x, y);
+                })
+                // Score against the requested size: +33% is costlier than -25%, not a tie.
+                ?? ranked.MinBy(mode => Math.Max(Math.Abs((double)mode.Width / request.Width - 1),
+                    Math.Abs((double)mode.Height / request.Height - 1)))!;
+        }
         return selected with { Degraded = selected.Width != request.Width || selected.Height != request.Height || selected.RefreshRate != request.RefreshRate };
     }
 }

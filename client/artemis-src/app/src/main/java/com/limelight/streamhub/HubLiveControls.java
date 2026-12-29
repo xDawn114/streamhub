@@ -1,6 +1,8 @@
 package com.limelight.streamhub;
 
 import android.app.Activity;
+import android.view.View;
+import android.widget.RadioGroup;
 import android.widget.Toast;
 import org.json.JSONObject;
 import org.json.JSONArray;
@@ -252,31 +254,77 @@ public final class HubLiveControls implements AutoCloseable {
                 supportedModes == null
                         ? HubStreamResolution.choices(nativeWidth, nativeHeight)
                         : HubStreamResolution.supportedChoices(available);
+        boolean wireless = supportedModes != null
+                && HubTransportPolicy.wireless(activity.getIntent().getStringExtra("HubRouteType"));
         if (choices.isEmpty()) {
             page.message("电脑未提供可切换的副屏模式，请更新电脑端后重新连接。");
-            return;
+            if (!wireless) return;
         }
+        int currentCap = wireless ? activity.getIntent().getIntExtra("HubTabletFpsLimit", 60) : fps;
+        int[] limit = {currentCap};
+        page.message("当前 " + width + " × " + height + " · 请求 " + fps + " FPS");
+        if (wireless) {
+            page.message("无线副屏帧率上限");
+            RadioGroup rates = HubStreamPage.choiceList(page.getContext(), new String[]{"60 FPS", "90 FPS"},
+                    currentCap == 90 ? 1 : 0, index -> limit[0] = index == 1 ? 90 : 60);
+            rates.setOrientation(RadioGroup.HORIZONTAL);
+            for (int i = 0; i < rates.getChildCount(); i++)
+                rates.getChildAt(i).setLayoutParams(new RadioGroup.LayoutParams(0, -2, 1f));
+            page.add(rates);
+        }
+        // Prioritize actual driver modes for this panel; other aspect ratios stay available.
+        if (supportedModes != null)
+            choices.sort(java.util.Comparator.comparingInt((int[] size) -> size[0] == width && size[1] == height
+                    ? 0 : HubStreamResolution.matchesPanel(size[0], size[1], nativeWidth, nativeHeight) ? 1
+                    : HubStreamResolution.nearPanel(size[0], size[1], nativeWidth, nativeHeight) ? 2 : 3)
+                    .thenComparingDouble(size -> Math.abs(Math.log(((double)size[0] * nativeHeight)
+                            / ((double)size[1] * nativeWidth))))
+                    .thenComparingInt(size -> Math.abs(Math.max(size[0], size[1]) - 1920)));
         String[] labels = new String[choices.size()];
-        final int[] selected = {0};
+        final int[] selected = {-1};
+        boolean anyMatch = false;
+        int primaryCount = 0;
         for (int i = 0; i < choices.size(); i++) {
             int[] size = choices.get(i);
             boolean current = size[0] == width && size[1] == height;
-            labels[i] = size[0] + " × " + size[1] + (current ? " · 当前" : "");
+            boolean matches = supportedModes != null
+                    && HubStreamResolution.matchesPanel(size[0], size[1], nativeWidth, nativeHeight);
+            boolean near = supportedModes != null
+                    && HubStreamResolution.nearPanel(size[0], size[1], nativeWidth, nativeHeight);
+            anyMatch |= near;
+            if (current || near) primaryCount++;
+            labels[i] = size[0] + " × " + size[1] + (current ? " · 当前" : "")
+                    + (matches ? " · 匹配" : near ? " · 接近" : "");
             if (current) selected[0] = i;
         }
-        page.message("当前 " + width + " × " + height + " · " + fps + " FPS。应用时会短暂重连。");
-        page.choices(labels, selected[0], which -> selected[0] = which);
+        if (supportedModes != null && !choices.isEmpty() && !anyMatch)
+            page.message("电脑没有提供匹配本机比例的尺寸，画面边缘会留黑。");
+        RadioGroup sizes = HubStreamPage.choiceList(page.getContext(), labels, selected[0], which -> selected[0] = which);
+        page.add(sizes);
+        int visible = Math.max(3, primaryCount);
+        if (supportedModes != null && labels.length > visible) {
+            for (int i = visible; i < labels.length; i++) sizes.getChildAt(i).setVisibility(View.GONE);
+            page.action("其他分辨率", button -> {
+                for (int i = visible; i < labels.length; i++) sizes.getChildAt(i).setVisibility(View.VISIBLE);
+                button.setVisibility(View.GONE);
+            });
+        }
         page.action(
                 "立即应用",
                 () -> {
-                    int[] size = choices.get(selected[0]);
-                    if (size[0] == width && size[1] == height) return;
+                    int[] size = selected[0] < 0 ? new int[]{width, height} : choices.get(selected[0]);
+                    if (size[0] == width && size[1] == height && limit[0] == currentCap) return;
+                    int newLimit = limit[0];
                     page.confirm(
-                            "应用新分辨率？",
-                            size[0] + " × " + size[1] + "\n画面会短暂中断并自动恢复；原有电脑绑定和连接通道保留。",
+                            wireless ? "应用副屏设置？" : "应用新分辨率？",
+                            size[0] + " × " + size[1] + (wireless
+                                    ? " · 上限 " + newLimit + " FPS\n出画后记住设置，实际帧率见诊断。"
+                                    : supportedModes == null
+                                    ? "\n画面会短暂中断并自动恢复；原有电脑绑定和连接通道保留。"
+                                    : "\n画面会短暂中断。新尺寸出画后记住，下次连接这台电脑时使用。"),
                             "应用并重连",
                             false,
-                            () -> callback.apply(size[0], size[1], fps));
+                            () -> callback.apply(size[0], size[1], newLimit));
                 });
     }
 

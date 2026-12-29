@@ -222,7 +222,7 @@ public class HubUi38RegressionTest {
             value.setText("72");
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             assertFalse(dialog.isShowing());
-            assertNotNull(find(root, "72 FPS"));
+            assertNotNull(find(root, "72 FPS · 无线副屏请在「设置 → 副屏」单独调整"));
             assertEquals("72", HubAdvancedPreferences.active(app).getString("list_fps", ""));
             assertEquals("72", HubAdvancedPreferences.active(app).getString("custom_refresh_rate", ""));
             open(root, "帧率");

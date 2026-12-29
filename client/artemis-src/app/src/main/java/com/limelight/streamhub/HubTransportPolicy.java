@@ -54,8 +54,18 @@ public final class HubTransportPolicy {
         return prefs.contains(LEGACY_BITRATE) || prefs.contains(LEGACY_CUSTOM_BITRATE);
     }
 
-    public static float limitFps(float requested, String route) {
-        return Math.min(requested, "usb".equals(route) ? 90 : 60);
+    static int wirelessTabletFps(HubStore store) {
+        return "90".equals(store.get("tabletWirelessFps", "60")) ? 90 : 60;
+    }
+    public static boolean wireless(String route) {
+        return "lan".equals(route) || "remote".equals(route);
+    }
+    static int tabletFpsLimit(HubStore store, String route) {
+        if ("usb".equals(route)) return 90;
+        return wireless(route) ? wirelessTabletFps(store) : 60;
+    }
+    public static float limitFps(float requested, String route, HubStore store) {
+        return Math.min(requested, tabletFpsLimit(store, route));
     }
     public static int bitrateCap(String quality, String route, boolean metered) {
         boolean clear = "clear".equals(quality);

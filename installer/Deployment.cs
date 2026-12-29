@@ -409,16 +409,94 @@ internal sealed partial class Deployment
 
     private static void CopyDriverDefaults(string source, string shared)
     {
-        // This directory is shared with other applications. Only extend a fresh copy of our stock profile.
         if (Directory.Exists(shared)) return;
         CopyTree(source, shared);
         var path = Path.Combine(shared, "vdd_settings.xml");
+        if (StockDisplayProfile(path) is { } profile) AddPanelModes(profile).Save(path);
+    }
+
+    private static byte[]? StockDisplayProfile(string path)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Length > 65536 || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
         var bytes = File.ReadAllBytes(path);
-        if (Convert.ToHexString(SHA256.HashData(bytes)) != "5AE84FE0CB8CC7AF5D0F36BF0727920AF4F1C17139DD91A8282923FB79D83023") return;
-        var settings = XDocument.Load(new MemoryStream(bytes));
-        settings.Root!.Element("resolutions")!.Add(new XElement("resolution",
-            new XElement("width", 1600), new XElement("height", 720), new XElement("refresh_rate", 30)));
-        settings.Save(path);
+        // Only the shipped template and the unedited InPalm template with the single 1600x720 addition.
+        return Convert.ToHexString(SHA256.HashData(bytes)) is
+            "5AE84FE0CB8CC7AF5D0F36BF0727920AF4F1C17139DD91A8282923FB79D83023" or
+            "94A1FAD84D4F3FAAE492265C75B945494B3313AD1CAD540E7CC43A176C58AA1A" ? bytes : null;
+    }
+
+    // Interactive setup only, after the installation transaction. Neither refresh nor reinstall a shared driver.
+    internal static string? OfferPanelModes(string shared, Func<bool> confirm)
+    {
+        var path = Path.Combine(shared, "vdd_settings.xml");
+        byte[]? ReadDefault()
+        {
+            var folder = new DirectoryInfo(shared);
+            if (!folder.Exists || folder.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+            var dll = new FileInfo(Path.Combine(shared, "MttVDD.dll"));
+            if (!dll.Exists || dll.Length != 251640 || dll.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+            using var input = dll.OpenRead();
+            return Convert.ToHexString(SHA256.HashData(input)) == "C9CA837F57A98FBD43BC416A7F535A95843626E7759EAF85CF0CD7CE334DBB05"
+                ? StockDisplayProfile(path) : null;
+        }
+        var profile = ReadDefault();
+        if (profile is null || !confirm()) return null;
+        var id = Guid.NewGuid().ToString("N");
+        var staged = path + "." + id + ".tmp";
+        var backup = path + ".inpalm-" + id + ".bak";
+        void RequireUnchanged()
+        {
+            if (ReadDefault() is not { } current || !profile.SequenceEqual(current))
+                throw new IOException("副屏配置已变化，未添加分辨率。");
+        }
+        RequireUnchanged();
+        bool created = false;
+        try
+        {
+            using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                AddPanelModes(profile).Save(output);
+                output.Flush(true);
+            }
+            RequireUnchanged();
+            File.Replace(staged, path, backup);
+            created = false;
+            return backup;
+        }
+        finally { if (created) File.Delete(staged); }
+    }
+
+    private static XDocument AddPanelModes(byte[] profile)
+    {
+        var settings = XDocument.Load(new MemoryStream(profile));
+        // Landscape sizes only: the display controller rotates the negotiated mode.
+        var resolutions = settings.Root!.Element("resolutions")!;
+        foreach (var (width, height) in new[]
+        {
+            (1200, 800), (1248, 832), (1728, 1152), (1920, 1280), (2400, 1600), // 3:2
+            (1280, 800), (1600, 1000), (1920, 1200), (2560, 1600),  // 16:10
+            (1280, 960), (1600, 1200), (1920, 1440), (2560, 1920),  // 4:3
+            (1680, 1200), (1904, 1360), (2520, 1800),              // 7:5
+            (1280, 768), (1920, 1152), (1280, 720), (1600, 900),   // 5:3, 16:9
+            (1800, 1152), (1820, 1196), (2380, 1564), (1920, 1320), // 25:16, 35:23, 16:11
+            (1872, 1324), (2480, 1752),                             // near sqrt(2)
+            (1440, 1440), (1552, 1440), (1600, 1440), (1624, 1440), // folding inner panels
+            (1664, 1456), (1680, 1440), (1680, 1400), (1600, 1280),
+            (1440, 720), (1920, 960), (1776, 864), (1900, 900),     // 18:9, 18.5:9, 19:9
+            (1872, 864), (2496, 1152),                              // 19.5:9
+            (1848, 840), (2464, 1120),                             // 19.8:9
+            (1600, 720), (1920, 864), (2560, 1152),                 // 20:9
+            (1640, 720), (1904, 816), (1760, 720),                  // 20.5:9, 21:9, 22:9
+            (1840, 720), (1872, 688)                                // folding cover panels
+        })
+        {
+            if (resolutions.Elements("resolution").Any(r => (int?)r.Element("width") == width && (int?)r.Element("height") == height)) continue;
+            resolutions.Add(new XElement("resolution",
+                new XElement("width", width), new XElement("height", height), new XElement("refresh_rate", 30)));
+        }
+        return settings;
     }
 
     private static void Extract(Stream stream, string destination)

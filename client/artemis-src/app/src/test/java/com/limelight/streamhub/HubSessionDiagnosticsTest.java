@@ -172,10 +172,27 @@ public class HubSessionDiagnosticsTest {
         assertFalse(HubSessionDiagnostics.timeline(context).toString().contains("副屏"));
     }
 
+    @Test public void tabletFpsHistoryKeepsTheConnectedRouteNotTheLatestSetting() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        HubStore store = new HubStore(context);
+        store.put("tabletWirelessFps", "90");
+        HubSessionDiagnostics.begin(context, "tablet");
+        HubSessionDiagnostics.route(context, "remote", 120);
+        HubStartupTrace video = new HubStartupTrace(context, 0);
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(6));
+        video.performance(60, 120, 60, 7, 2, 60, 59, 58, 12, 4, 0, 100);
+        store.put("tabletWirelessFps", "60");
+        JSONObject summary = HubSessionDiagnostics.performanceSummary(context);
+        assertEquals("异地 · 90 FPS", metric(summary, "副屏帧率上限"));
+        assertEquals("60.0 FPS", metric(summary, "请求帧率"));
+        assertEquals("58.0 FPS", metric(summary, "实际渲染"));
+    }
+
     @Test public void boundedSamplesRetainRealSeparateRatesWithoutBindingSecrets() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         new HubStore(context).put("invitation", "fixture-binding-secret");
         HubSessionDiagnostics.begin(context, "tablet", "usb");
+        HubSessionDiagnostics.route(context, "usb", 0);
         HubSessionDiagnostics.phase(context, "host-ready", 1234);
         HubSessionDiagnostics.phase(context, "prepare-job-created", 200);
         HubSessionDiagnostics.phase(context, "serverinfo-200", 10000);
@@ -212,6 +229,7 @@ public class HubSessionDiagnosticsTest {
         assertTrue(HubSessionDiagnostics.summary(context).contains("副屏 · 局域网/USB"));
         assertFalse(HubSessionDiagnostics.summary(context).contains("90.0 FPS"));
         JSONObject performance = HubSessionDiagnostics.performanceSummary(context);
+        assertEquals("USB · 90 FPS", metric(performance,"副屏帧率上限"));
         assertEquals("35.0 FPS（中位数）", metric(performance,"实际渲染"));
         assertEquals("35.9 FPS", metric(performance,"渲染均值"));
         assertEquals("144.0 Hz", metric(performance,"屏幕刷新率"));

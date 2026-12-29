@@ -199,6 +199,58 @@ public class HubPresenceAfterDisconnectTest {
     }
 
     @Test @Config(shadows=ShadowMoonBridge.class)
+    public void onlyTheConfirmedWirelessChangeSurvivesFirstFrameAndRotation() throws Exception {
+        Game game = game(mock(NvConnection.class));
+        HubSessionLease lease = streaming(game, "tablet");
+        HubStore store = new HubStore(game);
+        JSONObject size = new JSONObject().put("width", 1920).put("height", 1280).put("fps", 60).put("refreshRate", 60);
+        try {
+            assertNull(lease.offerReconnect(lease.startupTrace(), 90));
+            lease.prepareTabletMode(size, size, false, 0);
+            assertTrue(lease.firstFrame(lease.startupTrace()) >= 0);
+            assertNull(lease.offerReconnect(lease.startupTrace(), 120));
+            HubSessionLease.Reconnect next = lease.offerReconnect(lease.startupTrace(), 90);
+            assertEquals(90, next.wirelessCap());
+            assertEquals(60, next.tabletFps());
+            lease.beginConnection(200);
+            size.put("refreshRate", 90);
+            lease.prepareTabletMode(size, size, false, next.wirelessCap());
+            assertEquals(60, HubTransportPolicy.wirelessTabletFps(store));
+            assertTrue(lease.firstFrame(lease.startupTrace()) >= 0);
+            assertEquals(90, HubTransportPolicy.wirelessTabletFps(store));
+            assertEquals("auto", store.tabletSize());
+            assertEquals(60, next.tabletFps());
+        } finally { lease.end(); }
+    }
+
+    @Test @Config(shadows=ShadowMoonBridge.class)
+    public void onlyAConfirmedFirstFrameCanRememberTheExactTabletSize() throws Exception {
+        Game game = game(mock(NvConnection.class));
+        HubSessionLease lease = streaming(game, "tablet");
+        HubStore store = new HubStore(game);
+        JSONObject high = new JSONObject().put("width", 1600).put("height", 2400).put("fps", 60).put("refreshRate", 90);
+        JSONObject low = new JSONObject().put("width", 1080).put("height", 1920).put("fps", 60);
+        try {
+            lease.prepareTabletMode(high, high, true, 0);
+            assertEquals("", store.tabletSize());
+            assertTrue(lease.firstFrame(lease.startupTrace()) >= 0);
+            assertEquals("2400x1600", store.tabletSize());
+            lease.beginConnection(200);
+            lease.prepareTabletMode(high, high, false, 90);
+            HubStartupTrace abandoned = lease.startupTrace();
+            assertEquals("auto", store.tabletSize());
+            lease.beginConnection(300);
+            assertEquals(-1, lease.firstFrame(abandoned));
+            assertEquals("auto", store.tabletSize());
+            assertEquals(60, HubTransportPolicy.wirelessTabletFps(store));
+            lease.prepareTabletMode(high, low, true, 0);
+            assertTrue(lease.firstFrame(lease.startupTrace()) >= 0);
+            assertEquals("auto", store.tabletSize());
+            assertEquals(60, lease.offerReconnect(lease.startupTrace()).tabletFps());
+        } finally { lease.end(); }
+    }
+
+    @Test @Config(shadows=ShadowMoonBridge.class)
     public void queuedDecoderStatsCannotReplaceFirstSampleOfNewConnection() throws Exception {
         Game game = game(mock(NvConnection.class));
         HubSessionLease lease = streaming(game, "tablet");

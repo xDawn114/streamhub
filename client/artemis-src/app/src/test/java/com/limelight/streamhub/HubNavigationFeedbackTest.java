@@ -124,6 +124,46 @@ public class HubNavigationFeedbackTest {
             org.mockito.Mockito.verify(discovery.constructed().get(1)).stop();
         }
     }
+    @Test public void shortCodeTimeoutStaysInTheDialogUntilDismissedWithoutAutomaticRetry() throws Exception {
+        try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = controller.get();
+            page(activity,1);
+            java.util.concurrent.ExecutorService worker = org.robolectric.util.ReflectionHelpers.getField(activity,"worker");
+            String host = "192.168.1.20";
+            var timeout = new java.net.SocketTimeoutException("fixture-only");
+            var translated = HubLocalBinding.connectionError(timeout, HubLocalBinding.Step.NEARBY);
+            String reason = "未完成：" + translated.getMessage();
+            var transport = worker.submit(() -> {
+                var mock = org.mockito.Mockito.mockStatic(HubLocalBinding.class);
+                mock.when(() -> HubLocalBinding.lookup(host)).thenThrow(timeout);
+                mock.when(() -> HubLocalBinding.connectionError(timeout, HubLocalBinding.Step.NEARBY)).thenReturn(translated);
+                return mock;
+            }).get();
+            try (var network = org.mockito.Mockito.mockStatic(HubNetworkStamp.class)) {
+                network.when(HubNetworkStamp::current).thenReturn("fixture-only");
+                invoke(activity,"beginLocalBinding",new Class<?>[]{String.class,String.class},host,"012345");
+                AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+                View decor = dialog.getWindow().getDecorView();
+                assertNotNull(text(decor,"正在连接电脑…"));
+                worker.submit(() -> {}).get();
+                shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(dialog.isShowing());
+                assertNotNull(text(decor,"绑定未完成"));
+                assertNotNull(text(decor,translated.getMessage()));
+                assertNull(text(decor,"等待电脑确认"));
+                assertNotNull(text(root(activity),reason));
+                snapshot(decor,"shortcode-timeout-dialog.png",480,200);
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+                shadowOf(Looper.getMainLooper()).idle();
+                assertFalse(dialog.isShowing());
+                assertFalse(new HubStore(activity).bound());
+                worker.submit(() -> transport.verify(() -> HubLocalBinding.lookup(host))).get();
+            } finally {
+                worker.submit(transport::close).get();
+            }
+        }
+    }
+
     @Test public void emptyNearbySearchExplainsTheNextStepAndRetryClearsIt() {
         try (var controller = Robolectric.buildActivity(HubActivity.class).create()) {
             HubActivity activity = controller.get();

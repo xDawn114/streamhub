@@ -205,6 +205,8 @@ internal sealed class InstallWindow : Form
             _completed = true;
             _execute.Text = "完成";
             new Deployment(_options, _ => { }).Stage("complete", 0);
+            if (_options.InstallDriver && !_options.Uninstall && !_options.Rollback)
+                OfferPanelModes();
         }
         catch (Exception ex)
         {
@@ -214,6 +216,24 @@ internal sealed class InstallWindow : Form
             RefreshDestination();
         }
         finally { _busy = false; UpdateControls(); }
+    }
+
+    private void OfferPanelModes()
+    {
+        var shared = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory)!, "VirtualDisplayDriver");
+        try
+        {
+            var backup = Deployment.OfferPanelModes(shared, () => MessageBox.Show(this,
+                "检测到旧版默认配置。要补充适合平板和手机的副屏分辨率吗？\n\n将备份原配置，保留原有模式。其他使用此驱动的软件也会看到新增尺寸。重启电脑后生效。",
+                "InPalm · 补充副屏分辨率", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) == DialogResult.Yes);
+            if (backup is not null)
+                _log.AppendText("已补充副屏分辨率，请重启电脑后使用。原配置备份：" + backup + Environment.NewLine);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.AppendText("InPalm 已安装，未能补充副屏分辨率：" + ex.Message + Environment.NewLine);
+        }
     }
 }
 

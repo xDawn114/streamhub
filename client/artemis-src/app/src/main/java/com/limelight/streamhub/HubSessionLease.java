@@ -31,6 +31,9 @@ public final class HubSessionLease {
     private final String leaseId, mode, requestId;
     private final HubSessionEndQueue.Owner owner;
     private final HubSessionTiming timing;
+    private int preparedTabletFps;
+    private int pendingWirelessCap;
+    private String pendingTabletSize;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicReference<Reconnect> offered = new AtomicReference<>();
     private final AtomicBoolean reportPending = new AtomicBoolean();
@@ -350,15 +353,20 @@ public final class HubSessionLease {
     public final class Reconnect {
         private final String ticket = java.util.UUID.randomUUID().toString();
         private final long recoverUntil;
+        private final int wirelessCap;
         private HubStartupTrace generation;
         private boolean stopped, abandoned, delivered;
 
-        private Reconnect(HubStartupTrace generation, boolean recovery) {
+        private Reconnect(HubStartupTrace generation, boolean recovery, int wirelessCap) {
             this.generation = generation;
+            this.wirelessCap = wirelessCap;
             recoverUntil = recovery ? SystemClock.elapsedRealtime() + 15_000 : 0;
         }
 
         public boolean recovering() { return recoverUntil != 0; }
+
+        int tabletFps() { synchronized (timing) { return preparedTabletFps; } }
+        int wirelessCap() { return wirelessCap; }
 
         long recoveryRemainingMs() {
             return Math.max(0, recoverUntil - SystemClock.elapsedRealtime());
@@ -429,10 +437,16 @@ public final class HubSessionLease {
     }
 
     public Reconnect offerReconnect(HubStartupTrace source) {
+        return offerReconnect(source, 0);
+    }
+
+    public Reconnect offerReconnect(HubStartupTrace source, int wirelessCap) {
         synchronized (timing) {
             // A queued resize or turn must not take a terminated stream's recovery slot.
             if (source != startupTrace || closed.get() || source.mediaEnded()) return null;
-            Reconnect next = new Reconnect(source, false);
+            if (wirelessCap != 0 && (!"tablet".equals(mode) || !timing.hasFrame()
+                    || (wirelessCap != 60 && wirelessCap != 90))) return null;
+            Reconnect next = new Reconnect(source, false, wirelessCap);
             return offered.compareAndSet(null, next) ? next : null;
         }
     }
@@ -443,7 +457,7 @@ public final class HubSessionLease {
             if (source != startupTrace || !source.isCurrent() || closed.get() || userExit || recoveryOffered
                     || !timing.mediaConnected() || !timing.hasFrame() || owner.revision.isEmpty()
                     || !sameOwner(owner, owner(store))) return null;
-            Reconnect next = new Reconnect(source, true);
+            Reconnect next = new Reconnect(source, true, 0);
             if (!offered.compareAndSet(null, next)) return null;
             recoveryOffered = true;
             source.event("transport-recovery");
@@ -473,6 +487,24 @@ public final class HubSessionLease {
         return lease.offered.compareAndSet(next, null) ? next : null;
     }
 
+    void prepareTabletMode(JSONObject request, JSONObject ready, boolean manual, int wirelessCap) {
+        synchronized (timing) {
+            pendingWirelessCap = wirelessCap;
+            // A turn or automatic recovery stays within the last negotiated rate, even after first frame.
+            int requested = request.optInt("refreshRate", 60);
+            int prepared = ready.optInt("fps");
+            preparedTabletFps = prepared >= 24 ? Math.min(requested, prepared) : requested;
+            int width = ready.optInt("width"), height = ready.optInt("height");
+            boolean remembered = store.hasTabletOverride();
+            boolean exact = width == request.optInt("width") && height == request.optInt("height")
+                    && HubStreamResolution.valid(width, height, ready.optInt("fps"));
+            pendingTabletSize = (manual || remembered) && exact
+                    ? Math.max(width, height) + "x" + Math.min(width, height) : "auto";
+            // If the decoder exits before the first frame, the next connection starts at balanced.
+            if (remembered) store.saveTabletSize(owner.revision, "auto");
+        }
+    }
+
     /** Return the first accepted render time, or -1 for a duplicate or retired video. */
     public long firstFrame(HubStartupTrace source) {
         synchronized (timing) {
@@ -480,6 +512,13 @@ public final class HubSessionLease {
             long elapsed = source.firstFrame();
             if (elapsed < 0) return -1;
             timing.markFirstFrame();
+            if (pendingTabletSize != null) {
+                store.saveTabletSize(owner.revision, pendingTabletSize);
+                pendingTabletSize = null;
+                if (pendingWirelessCap != 0 && sameOwner(owner, owner(store)))
+                    HubQualitySettings.saveWirelessFps(store, pendingWirelessCap == 90 ? 1 : 0);
+                pendingWirelessCap = 0;
+            }
             android.util.Log.i("HubConnection", "first-frame-rendered elapsedMs=" + elapsed);
             return elapsed;
         }
@@ -489,6 +528,8 @@ public final class HubSessionLease {
     void beginConnection(long started) {
         synchronized (timing) {
             if (!closed.get() && timing.begin(started)) {
+                pendingTabletSize = null;
+                pendingWirelessCap = 0;
                 startupTrace.endMedia();
                 startupTrace = new HubStartupTrace(context, started);
                 mediaStageStarts.clear();

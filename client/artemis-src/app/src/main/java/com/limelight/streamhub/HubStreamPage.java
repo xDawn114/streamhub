@@ -42,7 +42,10 @@ public final class HubStreamPage extends LinearLayout {
         add(choiceList(getContext(), labels, selected, changed));
     }
     public Button action(String title, Runnable run) {
-        Button button = button(title, HubStreamUi.TEXT, run);
+        return action(title, v -> run.run());
+    }
+    Button action(String title, View.OnClickListener listener) {
+        Button button = button(title, HubStreamUi.TEXT, listener);
         content.addView(button, new LayoutParams(-1, -2));
         return button;
     }
@@ -54,11 +57,11 @@ public final class HubStreamPage extends LinearLayout {
         heading.setTypeface(null, android.graphics.Typeface.BOLD);
         prompt.addView(heading);
         prompt.addView(note(getContext(), message));
-        prompt.addView(button(action, danger ? HubStreamUi.DANGER : HubStreamUi.ACCENT, () -> {
+        prompt.addView(button(action, danger ? HubStreamUi.DANGER : HubStreamUi.ACCENT, v -> {
             back();
             run.run();
         }));
-        prompt.addView(button("取消", HubStreamUi.TEXT, this::back));
+        prompt.addView(button("取消", HubStreamUi.TEXT, v -> back()));
         showPrompt(prompt, null);
         prompt.getChildAt(0).sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
     }
@@ -82,13 +85,13 @@ public final class HubStreamPage extends LinearLayout {
         return true;
     }
 
-    private Button button(String title, int color, Runnable run) {
+    private Button button(String title, int color, View.OnClickListener listener) {
         Button button = new Button(getContext());
         button.setText(title);
         button.setTextColor(color);
         button.setAllCaps(false);
         button.setMinimumHeight(dp(48));
-        button.setOnClickListener(v -> run.run());
+        button.setOnClickListener(listener);
         return button;
     }
 

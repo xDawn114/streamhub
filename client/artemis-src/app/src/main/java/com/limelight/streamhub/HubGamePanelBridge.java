@@ -56,7 +56,8 @@ public final class HubGamePanelBridge {
             page.message("当前会话不支持调整分辨率。");
             return;
         }
-        if (!activity.getIntent().getBooleanExtra("HubSupportsResolution", false)) {
+        boolean canResize = activity.getIntent().getBooleanExtra("HubSupportsResolution", false);
+        if (!canResize && !(tablet && HubTransportPolicy.wireless(activity.getIntent().getStringExtra("HubRouteType")))) {
             page.message("请更新电脑端后使用当前分辨率调整。");
             return;
         }
@@ -78,7 +79,7 @@ public final class HubGamePanelBridge {
                 nativeWidth,
                 nativeHeight,
                 tablet
-                        ? activity.getIntent().getStringExtra("HubSupportedDisplayModes") == null
+                        ? !canResize || activity.getIntent().getStringExtra("HubSupportedDisplayModes") == null
                                 ? "[]"
                                 : activity.getIntent().getStringExtra("HubSupportedDisplayModes")
                         : null,

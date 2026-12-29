@@ -18,8 +18,12 @@ $request = Block $contracts '^public sealed record TabletDisplayRequest\(.*?;'
 $mode = Block $contracts '^public sealed record TabletDisplayMode\(.*?;'
 $selection = Block $display '^internal static class TabletModeSelection.*?^}'
 $defaults = Block $deployment '^    private static void CopyDriverDefaults\(.*?^    }'
+$profile = Block $deployment '^    private static byte\[\]\? StockDisplayProfile\(.*?^    }'
+$upgrade = Block $deployment '^    internal static string\? OfferPanelModes\(.*?^    }'
+$extend = Block $deployment '^    private static XDocument AddPanelModes\(.*?^    }'
 $copy = Block $deployment '^    private static void CopyTree\(.*?^    }'
 Add-Type -TypeDefinition @"
+#nullable enable annotations
 using System;
 using System.IO;
 using System.Collections.Generic;
@@ -31,8 +35,25 @@ $mode
 $selection
 public static class PhoneAspectChecks {
 $defaults
+$profile
+$upgrade
+$extend
 $copy
     public static void Copy(string source, string shared) => CopyDriverDefaults(source, shared);
+    public static string Upgrade(string shared, bool accept, bool shouldAsk, string? change = null) {
+        bool asked = false;
+        string? backup;
+        try {
+            backup = OfferPanelModes(shared, () => {
+                if (asked || !shouldAsk) throw new Exception("Unexpected confirmation");
+                asked = true;
+                if (change != null) File.AppendAllText(Path.Combine(shared, change), " ");
+                return accept;
+            });
+        } catch (IOException) when (asked && change != null) { return "changed"; }
+        if (asked != shouldAsk || (backup != null) != (shouldAsk && accept)) throw new Exception("Upgrade consent mismatch");
+        return backup ?? "skipped";
+    }
     public static TabletDisplayMode Choose(string xml, int w, int h, int rate, int angle) {
         var root = XDocument.Load(xml).Root;
         var global = root.Element("global").Elements("g_refresh_rate").Select(r => (int)r);
@@ -56,6 +77,16 @@ $copy
         Check("same-aspect", new(2400,1600,90), new(2304,1536,90,0,true), new(1920,1280,90,0), new(2304,1536,90,0));
         Check("rate-cap", new(1920,1080,90), new(1920,1080,60,0,true), new(1920,1080,120,0), new(1920,1080,60,0));
         Check("all-larger", new(1280,852,60), new(1440,960,30,0,true), new(1440,960,30,0), new(1440,960,90,0), new(3096,2064,60,0));
+        Check("prefer-smaller-fit", new(1800,1200,60), new(1728,1152,60,0,true), new(1728,1152,60,0), new(1920,1280,60,0), new(1792,1120,60,0));
+        Check("legacy-no-upgrade", new(1920,1280,60), new(1920,1080,60,0,true), new(1920,1080,60,0), new(3096,2064,60,0));
+        Check("no-tiny-fallback", new(1920,1440,60), new(1920,1200,60,0,true), new(800,600,60,0), new(1920,1200,60,0), new(2560,1920,60,0));
+        Check("no-tiny-legacy", new(1920,1440,60), new(1920,1080,60,0,true), new(800,600,60,0), new(1920,1080,60,0));
+        Check("90-on-60-only", new(1920,1280,90), new(1920,1280,60,0,true), new(1920,1280,60,0), new(1920,1080,90,0));
+        Check("90-request-at-60", new(1280,1920,90,90), new(1280,1920,60,90,true), new(1280,1920,60,90), new(1280,1920,120,90));
+        Check("avoid-higher-load", new(1920,1440,60), new(1920,1080,60,0,true), new(800,600,60,0), new(1920,1080,60,0), new(2560,1440,60,0));
+        Check("low-memory-3-2", new(1920,1280,90), new(1728,1152,90,0,true), new(1920,1080,90,0), new(1728,1152,90,0));
+        Check("near-under-budget", new(1920,1196,60), new(1600,1000,60,0,true), new(1920,1200,60,0), new(1600,1000,60,0), new(1920,1080,60,0));
+        Check("long-edge-limit", new(1920,1282,90), new(1728,1152,90,0,true), new(2000,1336,90,0), new(1728,1152,90,0));
         Check("portrait", new(1080,1920,60,270), new(1080,1920,60,270), new(1080,1920,60,90), new(1080,1920,60,270));
         return passed.ToArray();
     }
@@ -71,9 +102,19 @@ Copy-Item -LiteralPath $StockXml -Destination $inputXml
 $hash = (Get-FileHash -LiteralPath $outputXml).Hash
 $expected = [Xml.Linq.XDocument]::Load($inputXml)
 $actual = [Xml.Linq.XDocument]::Load($outputXml)
-$last = $actual.Root.Element('resolutions').LastNode
-if ($last.Name -ne 'resolution' -or $last.Element('width').Value -ne '1600' -or $last.Element('height').Value -ne '720' -or $last.Element('refresh_rate').Value -ne '30') { throw 'Phone mode' }
-$last.Remove()
+$sizes = @('1200x800','1248x832','1728x1152','1920x1280','2400x1600','1280x800','1600x1000','1920x1200','2560x1600',
+    '1280x960','1600x1200','1920x1440','2560x1920','1680x1200','1904x1360','2520x1800','1920x1152','1280x720','1600x900',
+    '1800x1152','1820x1196','2380x1564','1920x1320','1872x1324','2480x1752','1440x1440','1552x1440','1600x1440',
+    '1624x1440','1664x1456','1680x1440','1680x1400','1600x1280','1920x960','1776x864','1900x900',
+    '1872x864','2496x1152','1848x840','2464x1120','1600x720','1920x864','2560x1152','1640x720','1904x816','1760x720',
+    '1280x768','1440x720','1840x720','1872x688')
+foreach ($size in $sizes) {
+    $modes = @($actual.Root.Element('resolutions').Elements('resolution') | Where-Object {
+        ($_.Element('width').Value + 'x' + $_.Element('height').Value) -eq $size
+    })
+    if ($modes.Count -ne 1 -or $modes[0].Element('refresh_rate').Value -ne '30') { throw "Missing or duplicate mode: $size" }
+    $modes[0].Remove()
+}
 if (![Xml.Linq.XNode]::DeepEquals($actual, $expected)) { throw 'Original modes or settings changed' }
 [PhoneAspectChecks]::Copy($source, "$dir\new")
 if ((Get-FileHash $outputXml).Hash -cne $hash -or (Get-FileHash $inputXml).Hash -cne $stock) { throw 'Idempotence or source changed' }
@@ -85,11 +126,45 @@ $expected.Root.Element('monitors').Element('count').Value = '2'
 $expected.Save($inputXml)
 [PhoneAspectChecks]::Copy($source, "$dir\custom")
 if ((Get-FileHash "$dir\custom\vdd_settings.xml").Hash -cne (Get-FileHash $inputXml).Hash) { throw 'Custom settings changed' }
+$dll = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $StockXml).Path) 'MttVDD.dll'
+foreach ($name in 'existing','custom','legacy','xml-change','dll-change','other-driver') {
+    $shared = Join-Path $dir $name
+    if (!(Test-Path -LiteralPath $shared)) {
+        $null = New-Item -ItemType Directory -Path $shared
+        Copy-Item -LiteralPath $StockXml -Destination "$shared\vdd_settings.xml"
+    }
+    Copy-Item -LiteralPath $dll -Destination $shared
+}
+$old = "$dir\existing\vdd_settings.xml"
+$null = [PhoneAspectChecks]::Upgrade("$dir\existing",$false,$true)
+if ((Get-FileHash $old).Hash -cne $stock) { throw 'Declined update wrote XML' }
+$backup = [PhoneAspectChecks]::Upgrade("$dir\existing",$true,$true)
+if ((Get-FileHash $old).Hash -cne $hash -or (Get-FileHash $backup).Hash -cne $stock) { throw 'Upgrade or backup mismatch' }
+$null = [PhoneAspectChecks]::Upgrade("$dir\existing",$true,$false)
+$null = [PhoneAspectChecks]::Upgrade("$dir\custom",$true,$false)
+if ((Get-FileHash "$dir\custom\vdd_settings.xml").Hash -cne (Get-FileHash $inputXml).Hash) { throw 'Custom settings overwritten' }
+$legacy = [Xml.Linq.XDocument]::Load($StockXml)
+$legacy.Root.Element('resolutions').Add([Xml.Linq.XElement]::Parse('<resolution><width>1600</width><height>720</height><refresh_rate>30</refresh_rate></resolution>'))
+$legacy.Save("$dir\legacy\vdd_settings.xml")
+$legacyBackup = [PhoneAspectChecks]::Upgrade("$dir\legacy",$true,$true)
+if (![Xml.Linq.XNode]::DeepEquals($legacy,[Xml.Linq.XDocument]::Load($legacyBackup))) { throw 'Legacy backup changed' }
+$updated = [Xml.Linq.XDocument]::Load("$dir\legacy\vdd_settings.xml")
+if (@($updated.Root.Element('resolutions').Elements('resolution')).Count -ne ($sizes.Count + 6)) { throw 'Duplicate legacy mode' }
+[IO.File]::AppendAllText("$dir\other-driver\MttVDD.dll", " ")
+$null = [PhoneAspectChecks]::Upgrade("$dir\other-driver",$true,$false)
+if ([PhoneAspectChecks]::Upgrade("$dir\xml-change",$true,$true,'vdd_settings.xml') -ne 'changed' -or
+    [PhoneAspectChecks]::Upgrade("$dir\dll-change",$true,$true,'MttVDD.dll') -ne 'changed') { throw 'Concurrent modification ignored' }
+if ((Get-FileHash "$dir\dll-change\vdd_settings.xml").Hash -cne $stock -or
+    [IO.File]::ReadAllText("$dir\xml-change\vdd_settings.xml") -cne ([IO.File]::ReadAllText($StockXml) + ' ') -or
+    @(Get-ChildItem $dir -Recurse -Filter '*.bak').Count -ne 2 -or @(Get-ChildItem $dir -Recurse -Filter '*.tmp').Count) {
+    throw 'Unsafe upgrade or staging residue'
+}
 $results = foreach ($angle in 0,90,180,270) {
-    foreach ($case in @(@(2800,1260,60,1600,720), @(1920,864,60,1600,720), @(1280,576,30,1600,720),
+    foreach ($case in @(@(2800,1260,60,2560,1152), @(1920,864,60,1920,864), @(1280,576,30,1600,720),
+                        @(1920,886,60,1872,864),
                         @(1920,1080,60,1920,1080), @(3096,2064,60,3096,2064), @(1366,768,60,1366,768))) {
         $w,$h,$rate,$x,$y = $case
-        $bw,$bh = if ($x -eq 1600) { 1366,768 } else { $x,$y }
+        $bw,$bh = if ($w -eq 2800) { 2560,1440 } elseif ($w / $h -gt 2) { 1366,768 } else { $x,$y }
         if ($angle -in 90,270) { $x,$y = $y,$x; $bw,$bh = $bh,$bw }
         $before = [PhoneAspectChecks]::Choose($StockXml,$w,$h,$rate,$angle)
         $after = [PhoneAspectChecks]::Choose($outputXml,$w,$h,$rate,$angle)
@@ -102,20 +177,54 @@ $results = foreach ($angle in 0,90,180,270) {
 }
 # HubDisplayCapabilities rounds the scaled 3096x2064 panel to even sides before /prepare.
 $presets = foreach ($angle in 0,90,180,270) {
-    foreach ($case in @(@(1280,852,30,1366,768), @(1920,1280,60,1920,1080), @(2560,1706,60,2560,1440), @(3096,2064,60,3096,2064))) {
-        $w,$h,$rate,$x,$y = $case
-        if ($angle -in 90,270) { $x,$y = $y,$x }
+    foreach ($case in @(@(1280,852,30,1366,768,1248,832), @(1920,1280,60,1920,1080,1920,1280),
+                        @(2560,1706,60,2560,1440,2400,1600), @(3096,2064,60,3096,2064,3096,2064),
+                        @(1920,1200,60,1920,1080,1920,1200), @(1920,1440,60,1920,1080,1920,1440),
+                        @(1920,1280,90,1920,1080,1920,1280), @(1920,1200,90,1920,1080,1920,1200),
+                        @(1920,1440,90,1920,1080,1920,1440))) {
+        $w,$h,$rate,$x,$y,$nx,$ny = $case
+        if ($angle -in 90,270) { $x,$y = $y,$x; $nx,$ny = $ny,$nx }
         $before = [PhoneAspectChecks]::Choose($StockXml,$w,$h,$rate,$angle)
         $after = [PhoneAspectChecks]::Choose($outputXml,$w,$h,$rate,$angle)
-        $pass = $before.Equals($after) -and $before.Width -eq $x -and $before.Height -eq $y -and
-            $before.RefreshRate -eq $rate -and $before.Orientation -eq $angle -and $before.Degraded -eq ($w -ne 3096)
+        $pass = $before.Width -eq $x -and $before.Height -eq $y -and
+            $before.RefreshRate -eq $rate -and $before.Orientation -eq $angle -and $before.Degraded -eq ($w -ne 3096) -and
+            $after.Width -eq $nx -and $after.Height -eq $ny -and $after.RefreshRate -eq $rate -and
+            $after.Orientation -eq $angle -and $after.Degraded -eq ($w -ne [Math]::Max($nx,$ny))
         [ordered]@{requestLandscape=@($w,$h); angle=$angle; hz=$rate; stock=$before; fresh=$after; pass=$pass}
     }
 }
+$exact = @(@(3048,2032),@(3096,2064),@(2560,1600),@(1280,800),@(2048,1536),@(2800,2000),
+           @(2000,1200),@(1920,1080),@(2160,1080),@(2220,1080),@(2340,1080),@(2400,1080),
+           @(2460,1080),@(2520,1080),@(2640,1080),@(2880,1920),@(3120,2080),@(1920,1200),
+           @(2880,1800),@(2800,1840),@(2000,1280),@(2560,1760),@(2160,1440),@(2280,1080),
+           @(2376,1080),@(1440,720),@(1200,800),@(2240,1960),@(1920,1920),@(2208,1840))
+$near = @(@(2800,1752),@(3000,2120),@(2732,2048),@(2880,1792),@(1340,800),
+          @(2412,1080),@(2712,1220),@(2772,1240),@(3200,1440),@(2556,1179),
+          @(2176,1812),@(2208,1768),@(2480,2200),@(2160,1856),@(2440,2268),
+          @(2496,2224),@(2316,904),@(2268,832),@(2376,968))
+$panels = foreach ($angle in 0,90,180,270) {
+    foreach ($hz in 60,90) {
+        foreach ($panel in ($exact + $near)) {
+            $pw,$ph = $panel
+            $w = [Math]::Min(1920,$pw)
+            $h = 2 * [int][Math]::Round(($ph * $w / $pw) / 2, [MidpointRounding]::AwayFromZero)
+            $actualMode = [PhoneAspectChecks]::Choose($outputXml,$w,$h,$hz,$angle)
+            $x,$y = if ($angle -in 90,270) { $actualMode.Height,$actualMode.Width } else { $actualMode.Width,$actualMode.Height }
+            $offset = [Math]::Abs($x * $ph - $y * $pw) / [Math]::Max($x * $ph, $y * $pw)
+            if (($exact -contains $panel -and $offset -ne 0) -or $offset -gt 0.01 -or
+                $x -gt $w -or $x * $y -gt $w * $h -or 2 * $x * $y -lt $w * $h -or
+                $actualMode.RefreshRate -ne $hz -or $actualMode.Orientation -ne $angle) {
+                throw "Unexpected fit: $panel at $angle / $hz -> $actualMode"
+            }
+            [ordered]@{panel=$panel; request=@($w,$h); angle=$angle; hz=$hz; mode=$actualMode; aspectError=$offset}
+        }
+    }
+}
 [ordered]@{stock=$stock; generated=$hash; originalSettingsPreserved=$true; existingPreserved=$true; customPreserved=$true;
+    panels=$panels; upgradeConsentAndBackup=$true; concurrentChangesPreserved=$true;
     idempotent=$true; cases=$results; presets=$presets; sparse=[PhoneAspectChecks]::Sparse(); installed=$false
     controller=(Get-FileHash "$project\host\Display\DisplayController.cs").Hash; test=(Get-FileHash $PSCommandPath).Hash
 } | ConvertTo-Json -Depth 5 | Out-File -LiteralPath "$dir\aspect.json" -Encoding ascii -NoClobber
 $failed = @($presets | Where-Object { !$_.pass })
 if ($failed.Count) { throw "$($failed.Count) / $($presets.Count) tablet preset choices mismatched" }
-"PASS modes=$($results.Count) tabletPresets=$($presets.Count) fresh, custom, existing, repeated; no driver loaded"
+"PASS modes=$($results.Count) tabletPresets=$($presets.Count) panelFits=$($panels.Count) fresh, custom, existing, repeated, upgrade; no driver loaded"

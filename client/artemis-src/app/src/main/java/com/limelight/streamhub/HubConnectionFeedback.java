@@ -161,9 +161,17 @@ final class HubConnectionFeedback {
         progress.accept((cleanup ? "电脑正在回收本次连接" : "正在" + step.title) + "…" + elapsed);
     }
 
+    static boolean tabletModeRejected(String response) {
+        return response.startsWith("显示驱动未接受副屏分辨率和方向（")
+                || response.startsWith("副屏显示模式切换未完成（")
+                || response.equals("Windows 返回的副屏模式与协商结果不一致，连接已停止，请重试。")
+                || response.equals("副屏原生模式与请求不一致，连接已停止。");
+    }
+
     Issue hostFailure(String response, String lastStage) {
         Step last = hostStep(lastStage);
         if (last != Step.WAIT) step = last;
+        if (tabletModeRejected(response)) return issue("电脑未能应用副屏尺寸，请重新连接并使用自动中档。");
         switch (response) {
             case "电脑正在串流，请先断开当前会话再切换模式。":
             case "副屏正在使用，请先断开当前会话。":

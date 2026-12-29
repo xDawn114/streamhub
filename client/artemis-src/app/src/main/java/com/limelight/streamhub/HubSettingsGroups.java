@@ -50,7 +50,7 @@ final class HubSettingsGroups {
         HubOpticsPanel.add(activity, appearance);
     }
 
-    static void tablet(HubActivity activity, HubStore store, int textColor,
+    static Runnable tablet(HubActivity activity, HubStore store, int textColor,
             IntConsumer orientationChanged, Consumer<String> feedback) {
         LinearLayout receiver = activity.card("副屏");
         HubSwitch receiverSwitch = new HubSwitch(activity);
@@ -101,6 +101,13 @@ final class HubSettingsGroups {
                 },
                 "仅用于平板点击“用作副屏”。电脑发起时采用电脑端的方向设置。");
 
+        View rateRow = activity.choiceSetting(
+                receiver,
+                "无线副屏帧率上限",
+                HubQualitySettings.WIRELESS_FPS,
+                () -> HubTransportPolicy.wirelessTabletFps(store) == 90 ? 1 : 0,
+                choice -> HubQualitySettings.saveWirelessFps(store, choice),
+                "局域网和异地共用，下次连接生效。首次连接这台电脑最高 60 FPS。实际帧率取决于两端设备和网络，可在诊断中查看「实际渲染」。");
         final View[] tabletQualityRow = new View[1];
         tabletQualityRow[0] =
                 activity.settingLink(
@@ -111,7 +118,7 @@ final class HubSettingsGroups {
                                 HubStreamUi.hubDialog(activity)
                                         .setTitle("副屏画质 · 下次连接生效")
                                         .setSingleChoiceItems(
-                                                new String[] {"稳定优先", "清晰优先（需要更好网络）"},
+                                                HubQualitySettings.TABLET_QUALITY,
                                                 "clear".equals(store.get("tabletQuality", "stable"))
                                                         ? 1
                                                         : 0,
@@ -119,11 +126,11 @@ final class HubSettingsGroups {
                                                     store.put(
                                                             "tabletQuality",
                                                             which == 1 ? "clear" : "stable");
-                                                    HubActivity.settingSummary(tabletQualityRow[0])
-                                                            .setText(tabletQualityLabel(store));
+                                                    activity.settingValue(tabletQualityRow[0], tabletQualityLabel(store));
                                                     dialog.dismiss();
                                                 })
                                         .setNegativeButton("取消", null), false));
+        activity.settingValue(tabletQualityRow[0], tabletQualityLabel(store));
         activity.settingLink(
                 receiver,
                 "USB 网络共享设置",
@@ -135,6 +142,12 @@ final class HubSettingsGroups {
                         activity.startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
                     }
                 });
+        // The session menu can change these values while the settings view is retained.
+        return () -> {
+            activity.settingValue(rateRow, HubQualitySettings.WIRELESS_FPS[
+                    HubTransportPolicy.wirelessTabletFps(store) == 90 ? 1 : 0]);
+            activity.settingValue(tabletQualityRow[0], tabletQualityLabel(store));
+        };
     }
 
     static void audio(HubActivity activity) {

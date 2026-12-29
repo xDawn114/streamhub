@@ -403,6 +403,152 @@ public class HubMobileUiTest {
         }
     }
 
+    @Test public void firstTabletGuideKeepsRouteActionsAndOnlyReturnsForANewComputer() {
+        HubStore store = new HubStore(RuntimeEnvironment.getApplication());
+        store.put("invitation", "test-only");
+        for (int[] size : new int[][]{{320,640}, {1200,800}, {800,1200}})
+            for (int theme : new int[]{HubTheme.LIGHT,HubTheme.DARK}) {
+                int width = size[0], height = size[1];
+                store.put("deviceId", "fixture-" + width + "-" + theme);
+                window(width, height, width == 320 ? 1.5f : 1f);
+                HubTheme.setMode(RuntimeEnvironment.getApplication(), theme);
+                try (var c = Robolectric.buildActivity(HubActivity.class).create()) {
+                    View home = content(c.get());
+                    layout(home, width, height);
+                    View start = (View)text(home, "用作副屏").getParent();
+                    assertTrue(start.performClick());
+                    AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+                    View root = dialog.getWindow().getDecorView();
+                    int w = Math.min(width - 32, 520);
+                    root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(height - 48, View.MeasureSpec.AT_MOST));
+                    layout(root, w, root.getMeasuredHeight());
+                    assertNotNull(text(root, "首次使用副屏"));
+                    String tips = ((TextView)dialog.findViewById(android.R.id.message)).getText().toString();
+                    for (String item : new String[]{"中档", "当前分辨率", "扩展", "动态壁纸", "USB 网络共享"})
+                        assertTrue(tips.contains(item));
+                    snapshot(root, "tablet-first-" + width + (theme == HubTheme.LIGHT ? "-light.png" : "-dark.png"));
+                    for (String item : new String[]{"无线网络", "USB 网络共享"}) {
+                        Button action = button(root, item);
+                        assertNotNull(action);
+                        assertTrue(action.getWidth() > 0 && action.getHeight() >= 48);
+                        assertTrue(action.getLayout().getEllipsisCount(0) == 0);
+                        Rect bounds = new Rect(0, 0, action.getWidth(), action.getHeight());
+                        ((ViewGroup)root).offsetDescendantRectToMyCoords(action, bounds);
+                        assertTrue(item + " clipped " + bounds, new Rect(0,0,w,root.getHeight()).contains(bounds));
+                    }
+                    dialog.cancel();
+                    assertEquals("", store.tabletSize());
+                    store.saveTabletSize(store.get("bindingRevision", ""), "2400x1600");
+                    assertTrue(start.performClick());
+                    dialog = ShadowAlertDialog.getLatestAlertDialog();
+                    assertEquals(2, dialog.getListView().getAdapter().getCount());
+                    assertTrue(dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick());
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                    assertEquals("auto", store.tabletSize());
+                    dialog = ShadowAlertDialog.getLatestAlertDialog();
+                    assertEquals("副屏连接方式", org.robolectric.Shadows.shadowOf(dialog).getTitle().toString());
+                    dialog.dismiss();
+                } finally { HubTheme.setMode(RuntimeEnvironment.getApplication(), HubTheme.SYSTEM); }
+            }
+    }
+
+    @Test public void resolutionMenuMarksMatchingDriverSizesAndNeverOffersInventedSizes() {
+        window(360, 720, 1f);
+        try (var c = Robolectric.buildActivity(Activity.class).setup();
+             HubLiveControls controls = new HubLiveControls(c.get())) {
+            HubStreamPage page = new HubStreamPage(c.get(), () -> {});
+            page.setBackgroundColor(0xff202226);
+            String modes = "[{\"width\":1920,\"height\":1080,\"refreshRate\":60}]";
+            controls.showResolution(page, 1920, 1080, 60, 3048, 2032, modes, (w,h,f) -> fail());
+            assertNotNull(text(page,"电脑没有提供匹配本机比例的尺寸，画面边缘会留黑。"));
+            assertNull(text(page,"1920 × 1280 · 匹配"));
+            page.clear();
+            int[] applied = {0};
+            controls.showResolution(page, 1920, 1080, 60, 3048, 2032, modes.substring(0, modes.length()-1)
+                    + ",{\"width\":1920,\"height\":1280,\"refreshRate\":60}]",
+                    (w,h,f) -> { assertEquals(1920,w); assertEquals(1280,h); assertEquals(60,f); applied[0]++; });
+            layout(page, 320, 420);
+            snapshot(page, "tablet-resolution.png");
+            assertNotNull(text(page,"1920 × 1080 · 当前"));
+            android.widget.RadioButton match = (android.widget.RadioButton) text(page,"1920 × 1280 · 匹配");
+            match.performClick();
+            assertTrue(match.isChecked());
+            assertTrue(button(page,"立即应用").performClick());
+            assertEquals(0, applied[0]);
+            assertTrue(button(page,"应用并重连").performClick());
+            assertEquals(1, applied[0]);
+        }
+    }
+
+    @Test public void currentResolutionCanApplyOnlyTheWirelessCapOrBothChangesAtOnce() {
+        for (String route : new String[]{"lan", "remote", "usb"}) {
+            window(320, 640, 1f);
+            try (var c = Robolectric.buildActivity(Activity.class).setup();
+                 HubLiveControls controls = new HubLiveControls(c.get())) {
+                c.get().getIntent().putExtra("HubRouteType", route);
+                HubStreamPage page = new HubStreamPage(c.get(), () -> {});
+                page.setBackgroundColor(0xff202226);
+                String modes = "[{\"width\":1920,\"height\":1080,\"refreshRate\":60},"
+                        + "{\"width\":1920,\"height\":1280,\"refreshRate\":90},"
+                        + "{\"width\":2400,\"height\":1600,\"refreshRate\":60},"
+                        + "{\"width\":2560,\"height\":1440,\"refreshRate\":90}]";
+                int[] applied = new int[4];
+                int initial = route.equals("remote") ? 90 : 60;
+                c.get().getIntent().putExtra("HubTabletFpsLimit", initial);
+                controls.showResolution(page, 1920, 1280, initial, 3096, 2064, modes,
+                        (w,h,f) -> {applied[0]++; applied[1]=w; applied[2]=h; applied[3]=f;});
+                layout(page, 320, 480);
+                if (route.equals("usb")) {
+                    assertNull(text(page, "90 FPS"));
+                    page.clear();
+                    c.get().getIntent().putExtra("HubRouteType", "lan");
+                    controls.showResolution(page, 1920, 1080, 60, 1920, 1080, null, (w,h,f) -> fail());
+                    assertNull(text(page, "90 FPS"));
+                    continue;
+                }
+                int requested = initial == 60 ? 90 : 60;
+                assertTrue(((android.widget.RadioButton) text(page, initial+" FPS")).isChecked());
+                page.jumpDrawablesToCurrentState();
+                snapshot(page, "tablet-resolution-"+route+".png");
+                text(page, requested+" FPS").performClick();
+                assertTrue(((android.widget.RadioButton) text(page, requested+" FPS")).isChecked());
+                assertTrue(((android.widget.RadioButton) text(page, "1920 × 1280 · 当前 · 匹配")).isChecked());
+                button(page, "立即应用").performClick();
+                button(page, "取消").performClick();
+                assertEquals(0, applied[0]);
+                if (route.equals("remote")) text(page, "2400 × 1600 · 匹配").performClick();
+                button(page, "立即应用").performClick();
+                button(page, "应用并重连").performClick();
+                assertArrayEquals(route.equals("lan") ? new int[]{1,1920,1280,90} : new int[]{1,2400,1600,60}, applied);
+                assertEquals(60, HubTransportPolicy.wirelessTabletFps(new HubStore(c.get())));
+                button(page, "其他分辨率").performClick();
+                assertEquals(View.VISIBLE, text(page, "2560 × 1440").getVisibility());
+            }
+        }
+    }
+
+    @Test public void rateOnlyNeverSilentlyPicksAnotherSizeOnAnIncompleteModeList() {
+        try (var c = Robolectric.buildActivity(Activity.class).setup();
+             HubLiveControls controls = new HubLiveControls(c.get())) {
+            c.get().getIntent().putExtra("HubRouteType", "lan");
+            for (boolean canResize : new boolean[]{true,false}) {
+                c.get().getIntent().putExtra("HubSupportsResolution",canResize)
+                        .putExtra("HubSupportedDisplayModes","[{\"width\":1280,\"height\":800,\"refreshRate\":60}]");
+                HubStreamPage page = new HubStreamPage(c.get(), () -> {});
+                int[] applied = new int[3];
+                HubGamePanelBridge.resolution(c.get(), page, controls, true, true, 1920, 1200, 60, () -> 0,
+                        (w,h,f) -> {applied[0]=w; applied[1]=h; applied[2]=f;});
+                button(page, "立即应用").performClick();
+                assertNull(text(page,"应用并重连"));
+                text(page,"90 FPS").performClick();
+                button(page, "立即应用").performClick();
+                button(page, "应用并重连").performClick();
+                assertArrayEquals(new int[]{1920,1200,90}, applied);
+            }
+        }
+    }
+
     @Test public void homeActionsReflowAndFullLabelsFitOnSmallPhonesInBothThemes() {
         new HubStore(RuntimeEnvironment.getApplication()).put("invitation", "test-only");
         for(int[] size:new int[][]{{320,640},{411,850}})for(int theme:new int[]{HubTheme.LIGHT,HubTheme.DARK}) {
@@ -809,6 +955,75 @@ public class HubMobileUiTest {
             snapshot(root,"tablet-settings-groups.png");
         }
     }
+    @Test public void inSessionTabletLimitsDoNotChangeTheRemotePreset() {
+        HubMotionClock.start();
+        window(320, 640, 1.5f);
+        try (var c = Robolectric.buildActivity(Activity.class).setup()) {
+            HubStore store = new HubStore(c.get());
+            store.put("qualityPreset", "smooth");
+            HubStreamPage page = new HubStreamPage(c.get(), () -> {});
+            page.setBackgroundColor(HubStreamUi.SURFACE);
+            HubQualitySettings.showWirelessTablet(c.get(), page);
+            layout(page, 288, 560);
+            assertTrue(((android.widget.RadioButton)text(page, "60 FPS · 默认")).isChecked());
+            text(page, "90 FPS").performClick();
+            assertEquals(90, HubTransportPolicy.wirelessTabletFps(store));
+            assertEquals("stable", store.get("tabletQuality", "stable"));
+            text(page, "清晰优先（需要更好网络）").performClick();
+            assertEquals("clear", store.get("tabletQuality", ""));
+            assertEquals("smooth", store.get("qualityPreset", ""));
+            HubMotionClock.frames(25);
+            readable(page);
+            snapshot(page, "tablet-stream-fps.png");
+        }
+    }
+
+    @Test public void wirelessTabletLimitIsSharedAndOnlySavedOnSelection() throws Exception {
+        window(800, 1200, 1f);
+        try (var c = Robolectric.buildActivity(HubActivity.class).create()) {
+            HubActivity activity = c.get();
+            HubStore store = new HubStore(activity);
+            store.put("qualityPreset", "smooth");
+            var show = HubActivity.class.getDeclaredMethod("showPage", int.class);
+            show.setAccessible(true);
+            show.invoke(activity, 2);
+            View root = content(activity);
+            layout(root, 800, 1200);
+            View row = (View)text(root, "无线副屏帧率上限").getParent().getParent();
+            assertNotNull(text(row,"60 FPS · 默认"));
+            row.performClick();
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(2, dialog.getListView().getAdapter().getCount());
+            assertEquals(0, dialog.getListView().getCheckedItemPosition());
+            dialog.cancel();
+            assertEquals("", store.get("tabletWirelessFps", ""));
+            row.performClick();
+            ShadowAlertDialog.getLatestAlertDialog().getListView().performItemClick(null, 1, 1);
+            assertNotNull(text(row, "90 FPS"));
+            for (String route : new String[]{"lan", "remote"})
+                assertEquals(90, HubTransportPolicy.tabletFpsLimit(new HubStore(activity), route));
+            assertEquals("smooth",store.get("qualityPreset",""));
+            layout(root, 800, 1200);
+            View group = (View) row.getParent();
+            readable(group);
+            snapshot(group, "tablet-wireless-fps.png");
+            row.performClick();
+            dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(1, dialog.getListView().getCheckedItemPosition());
+            dialog.getListView().performItemClick(null, 0, 0);
+            for (String route : new String[]{"lan", "remote"})
+                assertEquals(60, HubTransportPolicy.tabletFpsLimit(store, route));
+            assertEquals(90, HubTransportPolicy.tabletFpsLimit(store, "usb"));
+            HubQualitySettings.saveWirelessFps(store, 1);
+            org.robolectric.util.ReflectionHelpers.<Runnable>getField(activity, "refreshTabletSettings").run();
+            assertNotNull(text(row, "90 FPS"));
+            row.performClick();
+            dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(1, dialog.getListView().getCheckedItemPosition());
+            dialog.dismiss();
+        }
+    }
+
     @Test public void settingsChoicesPreserveThemeAudioAndOrientationInCenteredTabletColumn() throws Exception {
         window(1280,800,1f);
         HubTheme.setMode(RuntimeEnvironment.getApplication(),HubTheme.LIGHT);

@@ -2,6 +2,7 @@ package com.limelight.streamhub;
 
 import android.app.Activity;
 import android.content.Context;
+import android.view.Display;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
@@ -37,6 +38,9 @@ public class HubSessionPreflightTest {
     private boolean transientLan;
     private boolean jobFailed, learnUsb, verifyFirst, failRemote;
     private boolean waitForStage, paused;
+    private String jobFailure = PRIVATE;
+    private JSONObject submittedMode;
+    private int targetWidth, targetHeight, targetFps;
     private final List<Integer> requestedVersions = new ArrayList<>();
 
     @Before public void setup() {
@@ -60,6 +64,7 @@ public class HubSessionPreflightTest {
             throw new HubFileRetryPolicy.HttpFailure(401, PRIVATE);
         }
         JSONObject info = new JSONObject().put("deviceId", PRIVATE).put("connectionsPaused", paused);
+        if (targetWidth > 0) info.put("capabilities", new JSONObject().put("streamResolution",true));
         if (LAN.equals(host) && learnUsb) info.put("addresses", new JSONArray().put(USB));
         return info;
     }
@@ -109,7 +114,7 @@ public class HubSessionPreflightTest {
         if (path.equals("jobs/" + PRIVATE)) {
             if (waitForStage && requestedVersions.isEmpty())
                 return new JSONObject().put("state", "running").put("stage", "display").put("stageVersion", 2);
-            return new JSONObject().put("state", "failed").put("stage", "failed").put("message", PRIVATE)
+            return new JSONObject().put("state", "failed").put("stage", "failed").put("message", jobFailure)
                     .put("stageDurationsMs", new JSONObject().put("checking", 10).put("display", 25)
                             .put("cleanup", 11).put(PRIVATE, 999));
         }
@@ -126,12 +131,14 @@ public class HubSessionPreflightTest {
         try (MockedStatic<HubNetworkStamp> network = mockStatic(HubNetworkStamp.class);
              MockedStatic<HubRoutes> routes = mockStatic(HubRoutes.class);
              MockedStatic<HubSessionLease> leases = mockStatic(HubSessionLease.class);
-             MockedStatic<HubDisplayCapabilities> display = mockStatic(HubDisplayCapabilities.class);
              MockedStatic<HubProbeRace> race = mockStatic(HubProbeRace.class);
              MockedConstruction<HubControlClient> clients = mockConstruction(HubControlClient.class, (client, context) -> {
                  String host = (String) context.arguments().get(0);
                  when(client.probeInfo(anyLong())).thenAnswer(call -> info(host));
-                 when(client.request(anyString(), nullable(JSONObject.class))).thenAnswer(call -> request(host, call.getArgument(0)));
+                 when(client.request(anyString(), nullable(JSONObject.class))).thenAnswer(call -> {
+                     if ("prepare-jobs".equals(call.getArgument(0))) submittedMode = call.getArgument(1);
+                     return request(host, call.getArgument(0));
+                 });
                  when(client.awaitJobChange(eq(PRIVATE), anyInt())).thenAnswer(call -> {
                      requestedVersions.add(call.getArgument(1));
                      if (requestedVersions.size() == 1)
@@ -151,8 +158,6 @@ public class HubSessionPreflightTest {
             routes.when(() -> HubRoutes.type(LAN)).thenReturn("lan");
             routes.when(() -> HubRoutes.type(USB)).thenReturn("usb");
             routes.when(() -> HubRoutes.type(REMOTE)).thenReturn("remote");
-            display.when(() -> HubDisplayCapabilities.describe(eq(activity), anyInt(), anyString()))
-                    .thenAnswer(call -> new JSONObject());
             race.when(() -> HubProbeRace.first(anyList(), any(), any(), anyLong())).thenAnswer(call -> {
                 String host = call.<List<String>>getArgument(0).get(0);
                 return new HubProbeRace.Match<>(host, call.<HubProbeRace.Probe<?>>getArgument(1).check(host));
@@ -170,13 +175,61 @@ public class HubSessionPreflightTest {
             });
             ReflectionHelpers.setField(coordinator, "store", store);
             IOException error = assertThrows(IOException.class,
-                    () -> coordinator.prepare("tablet", 0, link, false, "", reconnect, 0, 0, 0));
+                    () -> coordinator.prepare("tablet", 0, link, false, "", reconnect, targetWidth, targetHeight, targetFps));
             assertThrows(IOException.class, () -> coordinator.prepare("tablet", 0, link, false));
             assertEquals("正在检查已绑定的电脑…", progress.get(0));
             String visible = progress.toString() + error.getMessage() + store.get("sessionDiagnostics", "");
             for (String value : Arrays.asList(PRIVATE, LAN, USB, REMOTE)) assertFalse(visible.contains(value));
             return error.getMessage();
         }
+    }
+
+    private void highRefreshTablet() {
+        int id = activity.getWindowManager().getDefaultDisplay().getMode().getModeId();
+        Display.Mode panel = ReflectionHelpers.callConstructor(Display.Mode.class,
+                ReflectionHelpers.ClassParameter.from(int.class, id),
+                ReflectionHelpers.ClassParameter.from(int.class, 3048),
+                ReflectionHelpers.ClassParameter.from(int.class, 2032),
+                ReflectionHelpers.ClassParameter.from(float.class, 120f));
+        org.robolectric.shadows.ShadowDisplayManager.setSupportedModes(Display.DEFAULT_DISPLAY, panel);
+        store.put("tabletWirelessFps", "90");
+    }
+
+    @Test public void firstLanJobFitsThePanelAt60EvenWith90Selected() throws Exception {
+        highRefreshTablet();
+        prepare("lan");
+        assertEquals(Collections.singletonList(LAN), submissions);
+        assertEquals(1920, submittedMode.getInt("width"));
+        assertEquals(1280, submittedMode.getInt("height"));
+        assertEquals(60, submittedMode.getInt("refreshRate"));
+        assertEquals("", store.tabletSize());
+    }
+
+    @Test public void remoteFallbackUsesTheSame90LimitAfterFirstFrame() throws Exception {
+        highRefreshTablet();
+        store.saveTabletSize(store.get("bindingRevision", ""), "auto");
+        localFailure = new SocketTimeoutException(PRIVATE);
+        prepare("lan");
+        assertEquals(Collections.singletonList(REMOTE), submissions);
+        assertEquals(90, submittedMode.getInt("refreshRate"));
+    }
+
+    @Test public void rejectedSizeReturnsToBalancedOnNextAttemptWithoutResubmitting() throws Exception {
+        jobFailed = true;
+        jobFailure = "显示驱动未接受副屏分辨率和方向（-2），当前显示模式未更改。";
+        store.saveTabletSize(store.get("bindingRevision", ""), "2400x1600");
+        assertTrue(prepare("lan").contains("自动中档"));
+        assertEquals(Collections.singletonList(LAN), submissions);
+        assertEquals(2400, submittedMode.getInt("width"));
+        assertEquals("auto", store.tabletSize());
+    }
+
+    @Test public void clonedDisplayKeepsTheSavedResolution() throws Exception {
+        jobFailed = true;
+        jobFailure = "副屏处于复制模式，请在电脑显示设置中断开虚拟屏后重试。";
+        store.saveTabletSize(store.get("bindingRevision", ""), "2400x1600");
+        assertTrue(prepare("lan").contains("复制模式"));
+        assertEquals("2400x1600", store.tabletSize());
     }
 
     @Test public void waitsOnlyOnTheLastObservedVersionOfTheSameJob() throws Exception {
@@ -193,6 +246,41 @@ public class HubSessionPreflightTest {
         when(ticket.recovering()).thenReturn(true);
         when(ticket.recoveryRemainingMs()).thenReturn(14000L);
         return ticket;
+    }
+
+    @Test public void rateOnlyChangeCanRaiseALiveWirelessSessionWithoutPinningTheSize() throws Exception {
+        highRefreshTablet();
+        store.put("tabletWirelessFps", "60");
+        store.saveTabletSize(store.get("bindingRevision", ""), "auto");
+        HubSessionLease.Reconnect ticket = mock(HubSessionLease.Reconnect.class);
+        when(ticket.leaseId()).thenReturn(PRIVATE);
+        when(ticket.tabletFps()).thenReturn(60);
+        when(ticket.wirelessCap()).thenReturn(90);
+        prepare("lan", ticket);
+        assertEquals(90, submittedMode.getInt("refreshRate"));
+        assertEquals(1920, submittedMode.getInt("width"));
+        assertEquals(1280, submittedMode.getInt("height"));
+        assertEquals("auto", store.tabletSize());
+        assertEquals(60, HubTransportPolicy.wirelessTabletFps(store));
+    }
+
+    @Test public void oneConfirmationCanRaiseTheRateAndChangeTheSizeOverRemote() throws Exception {
+        highRefreshTablet();
+        store.saveTabletSize(store.get("bindingRevision", ""), "auto");
+        localFailure = new SocketTimeoutException(PRIVATE);
+        HubSessionLease.Reconnect ticket = mock(HubSessionLease.Reconnect.class);
+        when(ticket.leaseId()).thenReturn(PRIVATE);
+        when(ticket.tabletFps()).thenReturn(60);
+        when(ticket.wirelessCap()).thenReturn(90);
+        targetWidth = 2400;
+        targetHeight = 1600;
+        targetFps = 90;
+        prepare("lan", ticket);
+        assertEquals(Collections.singletonList(REMOTE), submissions);
+        assertEquals(90, submittedMode.getInt("refreshRate"));
+        assertEquals(2400, submittedMode.getInt("width"));
+        assertEquals(1600, submittedMode.getInt("height"));
+        assertEquals("auto", store.tabletSize());
     }
 
     @Test public void recoveryConflictAfterRouteChangeIsNotReportedAsAnotherConnection() throws Exception {
@@ -248,10 +336,14 @@ public class HubSessionPreflightTest {
     }
 
     @Test public void confirmedRecoveryAfterRouteChangeSubmitsOnceEvenIfTheReplyIsLost() throws Exception {
+        highRefreshTablet();
+        store.saveTabletSize(store.get("bindingRevision", ""), "auto");
         localFailure = new SocketTimeoutException(PRIVATE);
         HubSessionLease.Reconnect ticket = recoveryTicket();
         when(ticket.confirmRecovery(any())).thenReturn(true);
+        when(ticket.tabletFps()).thenReturn(60);
         String error = prepare("lan", ticket);
+        assertEquals(60, submittedMode.getInt("refreshRate"));
         assertEquals(Arrays.asList(LAN, REMOTE), probes);
         assertEquals(Collections.singletonList(REMOTE), submissions);
         assertTrue(error.contains("未重复提交"));

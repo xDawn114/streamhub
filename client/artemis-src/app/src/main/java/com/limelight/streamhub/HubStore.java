@@ -74,6 +74,16 @@ public final class HubStore {
         return bound() && get("deviceId", "").equals(get("hostPolicyOwner", "")) ? get("hostPolicyMode", "unknown") : "unknown";
     }
     public boolean bound() { return !get("invitation", "").isEmpty(); }
+    // Keep display preferences out of the versioned trust archive.
+    String tabletSize() { return get("tabletSize-" + get("deviceId", ""), ""); }
+    boolean hasTabletOverride() { return tabletSize().contains("x"); }
+    void saveTabletSize(String revision, String size) {
+        synchronized (HubStore.class) {
+            String id = get("deviceId", "");
+            if (id.isEmpty() || !bound() || !revision.equals(get("bindingRevision", ""))) return;
+            if (!size.equals(tabletSize())) put("tabletSize-" + id, size);
+        }
+    }
     public HubTransports.Settings transport() {
         synchronized (HubStore.class) {
             try { return new HubTransports.Settings(get("transport", "tailscale"), get("transportServer", ""), get("transportManual", "")); }
@@ -206,6 +216,7 @@ public final class HubStore {
             bindings.prepareBinding(edit, deviceId);
             if (!sameTrust) {
                 edit.remove("cert-" + deviceId + "-remote").remove("cert-" + deviceId + "-tablet");
+                edit.remove("tabletSize-" + deviceId);
             }
             edit.putString("invitation", sealed).putString("deviceId", deviceId)
                 .putString("deviceName", info.optString("deviceName", info.optString("name", "我的电脑")))
@@ -230,6 +241,7 @@ public final class HubStore {
             String previousDevice = get("deviceId", "");
             HubLoginSecrets secrets = new HubLoginSecrets(context);
             new HubBindings(preferences).removeCurrent();
+            preferences.edit().remove("tabletSize-" + previousDevice).apply();
             HubDevicePreview.forget(context, previousDevice);
             secrets.forget();
         }

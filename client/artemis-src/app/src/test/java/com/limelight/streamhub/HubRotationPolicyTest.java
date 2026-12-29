@@ -139,12 +139,20 @@ public class HubRotationPolicyTest {
         }
     }
     @Test public void wirelessPreparationAndVideoShareFpsCeiling() {
+        HubStore store = new HubStore(org.robolectric.RuntimeEnvironment.getApplication());
         for (String route : new String[]{"lan", "remote", "auto"}) {
-            assertEquals(60, HubTransportPolicy.limitFps(90, route), 0);
-            assertEquals(30, HubTransportPolicy.limitFps(30, route), 0);
+            assertEquals(60, HubTransportPolicy.limitFps(90, route, store), 0);
+            assertEquals(30, HubTransportPolicy.limitFps(30, route, store), 0);
         }
-        assertEquals(90, HubTransportPolicy.limitFps(144, "usb"), 0);
-        assertEquals(59.94, HubTransportPolicy.limitFps(59.94f, "usb"), .001);
+        store.put("tabletWirelessFps", "90");
+        assertEquals(90, HubTransportPolicy.limitFps(144, "lan", store), 0);
+        assertEquals(90, HubTransportPolicy.limitFps(90, "remote", store), 0);
+        assertEquals(60, HubTransportPolicy.limitFps(60, "remote", store), 0);
+        assertEquals(60, HubTransportPolicy.limitFps(90, "auto", store), 0);
+        store.put("tabletWirelessFps", "120");
+        assertEquals(60, HubTransportPolicy.limitFps(90, "lan", store), 0);
+        assertEquals(90, HubTransportPolicy.limitFps(144, "usb", store), 0);
+        assertEquals(59.94, HubTransportPolicy.limitFps(59.94f, "usb", store), .001);
     }
     @Test public void clearProfileIsOptInAndMeteredBudgetStillApplies() {
         assertEquals(8000, HubTransportPolicy.bitrateCap("stable", "lan", false));

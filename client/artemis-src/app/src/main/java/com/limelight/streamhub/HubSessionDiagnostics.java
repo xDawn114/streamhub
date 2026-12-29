@@ -67,6 +67,9 @@ public final class HubSessionDiagnostics {
             HubStore store = new HubStore(context); JSONObject value = new JSONObject(store.get("sessionDiagnostics", "{}"));
             if (value.length() == 0) return;
             value.put("route", safeRoute(route));
+            // Keep history tied to the route and preference at connection time.
+            if ("tablet".equals(value.optString("mode")) && !safeRoute(route).isEmpty())
+                value.put("tabletFpsLimit", HubTransportPolicy.tabletFpsLimit(store, route));
             if ("remote".equals(route) && lanWaitMs >= 0 && lanWaitMs <= 60000) {
                 value.put("lanWaitMs", lanWaitMs);
                 android.util.Log.i("HubConnection", "event=route-fallback route=remote lanWaitMs=" + lanWaitMs);
@@ -356,9 +359,15 @@ public final class HubSessionDiagnostics {
     public static JSONObject performanceSummary(Context context) {
         JSONObject result = new JSONObject();
         try {
-            PerformanceSummary value = PerformanceSummary.from(new JSONObject(read(context)).optJSONArray("samples"));
+            JSONObject session = new JSONObject(read(context));
+            PerformanceSummary value = PerformanceSummary.from(session.optJSONArray("samples"));
             if (value == null) return result.put("available", false);
             JSONArray rows = new JSONArray();
+            String route = safeRoute(session.optString("route"));
+            int limit = session.optInt("tabletFpsLimit");
+            if ("tablet".equals(session.optString("mode")) && !route.isEmpty() && (limit == 60 || limit == 90))
+                addMetric(rows, "副屏帧率上限", ("usb".equals(route) ? "USB" : "remote".equals(route) ? "异地" : "局域网")
+                        + " · " + limit + " FPS");
             addMetric(rows, "请求帧率", number(value.requestedFps) + " FPS");
             addMetric(rows, "主机编码准备", number(value.hostPreparedFps) + " FPS");
             String statistic = value.count > 1 ? "（中位数）" : "";

@@ -47,6 +47,24 @@ public class HubMultiBindingTest {
                 .put("deviceId", id).put("deviceName", "Same display name"));
     }
 
+    @Test public void tabletSizeBelongsToOneComputerAndIsForgottenWithItsTrust() throws Exception {
+        bind("A", "trust-a");
+        String old = store.get("bindingRevision", "");
+        store.saveTabletSize(old, "2400x1600");
+        bind("B", "trust-b");
+        store.saveTabletSize(old, "3096x2064");
+        assertEquals("", store.tabletSize());
+        store.saveTabletSize(store.get("bindingRevision", ""), "1920x1080");
+        store.selectBinding("A");
+        assertEquals("2400x1600", store.tabletSize());
+        bind("A", "new-trust");
+        assertEquals("", store.tabletSize());
+        store.selectBinding("B");
+        assertEquals("1920x1080", store.tabletSize());
+        store.clearBinding();
+        assertFalse(preferences.contains("tabletSize-B"));
+    }
+
     @Test public void legacyBindingIsVisibleWithoutRewritingCiphertextOrRevision() {
         preferences.edit().putString("deviceId", "A").putString("invitation", "sealed:trust-a")
                 .putString("bindingRevision", "legacy").commit();

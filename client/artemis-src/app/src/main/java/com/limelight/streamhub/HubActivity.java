@@ -74,6 +74,7 @@ public final class HubActivity extends Activity {
     private LinearLayout connectionInfo, homeActions;
     private TextView lastConnectionSummary, lastConnectionHint, networkDetails;
     private TextView shortcutsState;
+    private Runnable refreshTabletSettings;
     private TextView deviceState, detailsState, detailsFeedback, previewCaption;
     private ImageView homePreview, detailsPreview;
     private View deviceStateDot;
@@ -105,7 +106,7 @@ public final class HubActivity extends Activity {
     private TextView bindingFeedback, accountFeedback;
     private Button nearbyButton, manualButton;
     private LinearLayout manualAddress;
-    private AlertDialog nearbyDialog;
+    private AlertDialog nearbyDialog, bindingDialog;
     private EditText bindingAddressInput, bindingCodeInput;
     private boolean renderingProvider;
     private boolean providerChoicePending;
@@ -304,6 +305,7 @@ public final class HubActivity extends Activity {
         renderDeviceState();
         refreshPreview();
         refreshShortcutsState();
+        if (refreshTabletSettings != null) refreshTabletSettings.run();
         main.postDelayed(
                 () -> {
                     if (foreground) refreshShortcutsState();
@@ -363,6 +365,7 @@ public final class HubActivity extends Activity {
     protected void onPause() {
         foreground = false;
         if (nearbyDialog != null) nearbyDialog.dismiss();
+        if (bindingDialog != null) bindingDialog.dismiss();
         if (!loginBrowserOpen) main.removeCallbacks(loginPoll);
         cancelLocalBinding.set(true);
         if (localBinding != null) localBinding.cancel();
@@ -705,6 +708,14 @@ public final class HubActivity extends Activity {
             java.util.function.IntConsumer changed,
             String note) {
         final int[] choice = {Math.max(0, Math.min(values.length - 1, selected))};
+        return choiceSetting(parent, title, values, () -> choice[0], which -> {
+            choice[0] = which;
+            changed.accept(which);
+        }, note);
+    }
+
+    View choiceSetting(LinearLayout parent, String title, String[] values,
+                       java.util.function.IntSupplier selected, java.util.function.IntConsumer changed, String note) {
         final View[] holder = new View[1];
         holder[0] =
                 settingLink(
@@ -725,9 +736,8 @@ public final class HubActivity extends Activity {
                                                         .show());
                             dialog.setSingleChoiceItems(
                                             values,
-                                            choice[0],
+                                            selected.getAsInt(),
                                             (d, which) -> {
-                                                choice[0] = which;
                                                 settingValue(holder[0], values[which]);
                                                 d.dismiss();
                                                 changed.accept(which);
@@ -735,7 +745,7 @@ public final class HubActivity extends Activity {
                                     .setNegativeButton("取消", null)
                                     .show();
                         });
-        settingValue(holder[0], values[choice[0]]);
+        settingValue(holder[0], values[selected.getAsInt()]);
         return holder[0];
     }
 
@@ -1110,20 +1120,7 @@ public final class HubActivity extends Activity {
         homeActions = moduleRow(
                 computer,
                 moduleCell("远程桌面", "screen", true, v -> startSession("remote", "auto", 0)),
-                moduleCell(
-                        "用作副屏", "windows",
-                        false,
-                        v ->
-                                HubStreamUi.hubDialog(this)
-                                        .setTitle("副屏连接方式")
-                                        .setItems(
-                                                new String[] {"无线网络", "USB 网络共享"},
-                                                (dialog, which) ->
-                                                        startSession(
-                                                                "tablet",
-                                                                which == 0 ? "lan" : "usb",
-                                                                selectedOrientation()))
-                                        .show()),
+                moduleCell("用作副屏", "windows", false, v -> connectTablet(false)),
                 moduleCell("文件与传图", "file", false, v -> openFiles()));
 
         status = label("", 14, TEXT);
@@ -1334,7 +1331,7 @@ public final class HubActivity extends Activity {
         LinearLayout connectionSettings = card("连接");
         settingLink(connectionSettings, "账号与连接", "", v -> openAccount());
 
-        HubSettingsGroups.tablet(this, store, TEXT,
+        refreshTabletSettings = HubSettingsGroups.tablet(this, store, TEXT,
                 orientation -> selectedOrientationIndex = orientation, this::showProgress);
         LinearLayout display = card("远程桌面");
         settingLink(display, "远程桌面画质", "", v -> showQualityPresets());
@@ -1451,10 +1448,7 @@ public final class HubActivity extends Activity {
         moduleRow(
                 operations,
                 moduleCell("远程桌面", "screen", true, v -> startSession("remote", "auto", 0)),
-                moduleCell(
-                        "用作副屏", "windows",
-                        false,
-                        v -> startSession("tablet", "auto", selectedOrientation())));
+                moduleCell("用作副屏", "windows", false, v -> connectTablet(true)));
         settingLink(operations, "文件与传图", "浏览共享文件夹和传输任务", v -> openFiles());
         settingLink(operations, "连接诊断", "查看最近连接记录并检查连接", v -> showConnectionDiagnostics());
         settingLink(operations, "连接地址", "已绑定电脑的地址信息", v -> showConnectionAddresses());
@@ -1556,6 +1550,45 @@ public final class HubActivity extends Activity {
         dialog.show();
     }
 
+    private static final String TABLET_TIPS =
+            "按屏幕比例匹配中档，首次最高 60 FPS。"
+            + "\n\n有黑边：在「协同与画面 → 当前分辨率」选匹配尺寸。"
+            + "\n两屏一样：电脑显示设置选「扩展」。"
+            + "\n仅壁纸黑：退出动态壁纸软件。"
+            + "\n常掉线：试试 USB 网络共享。";
+
+    private void connectTablet(boolean automaticLink) {
+        if (store.tabletSize().isEmpty()) {
+            AlertDialog.Builder first = HubStreamUi.hubDialog(this)
+                    .setTitle("首次使用副屏")
+                    .setMessage(TABLET_TIPS);
+            if (automaticLink)
+                first.setPositiveButton("自动连接", (d, w) -> startSession("tablet", "auto", selectedOrientation()))
+                        .setNegativeButton("取消", null);
+            else
+                first.setPositiveButton("无线网络", (d, w) -> startSession("tablet", "lan", selectedOrientation()))
+                        .setNeutralButton("USB 网络共享", (d, w) -> startSession("tablet", "usb", selectedOrientation()));
+            first.show();
+            return;
+        }
+        if (automaticLink) {
+            startSession("tablet", "auto", selectedOrientation());
+            return;
+        }
+        AlertDialog.Builder routes = HubStreamUi.hubDialog(this)
+                .setTitle("副屏连接方式")
+                .setItems(new String[]{"无线网络", "USB 网络共享"},
+                        (d, which) -> startSession("tablet", which == 0 ? "lan" : "usb", selectedOrientation()));
+        if (store.hasTabletOverride()) {
+            String revision = store.get("bindingRevision", "");
+            routes.setNeutralButton("恢复自动中档", (d, w) -> {
+                store.saveTabletSize(revision, "auto");
+                connectTablet(false);
+            });
+        }
+        routes.show();
+    }
+
     private void showManual() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout sections = column();
@@ -1563,7 +1596,10 @@ public final class HubActivity extends Activity {
         scroll.addView(sections);
         manualSection(sections, "添加电脑", "两端连接同一网络或使用 USB 网络共享。电脑点「绑定设备」，本机点「添加电脑」→「查找附近电脑」。选中电脑并输入 6 位短码，两端校验码一致才在电脑点「允许绑定」。");
         manualSection(sections, "连接", "同一网络直接连接。外出前，在“账号与连接”中选择两端相同的异地通道并登录。");
-        manualSection(sections, "无线副屏", "点「用作副屏」并选择「无线网络」。由电脑发起时，先在本机「设置 → 副屏」开启「接收电脑副屏请求」，再在电脑点「连接副屏」。");
+        manualSection(sections, "无线副屏", "点「用作副屏」并选择「无线网络」。在「设置 → 副屏」可选 60 或 90 FPS 上限，局域网和异地共用。由电脑发起时，先在这里开启「接收电脑副屏请求」，再在电脑点「连接副屏」。");
+        manualSection(sections, "副屏显示", "首次按本机屏幕比例请求中档。要提高清晰度或减少黑边，在「协同与画面 → 当前分辨率」选标有「匹配」的尺寸。可在首页点「用作副屏 → 恢复自动中档」。两屏画面一样时，在 Windows 显示设置里为副屏选择「扩展」。");
+        manualSection(sections, "只有背景发黑", "窗口正常显示时，先退出 Wallpaper Engine 等动态壁纸软件，在 Windows「个性化 → 背景」选纯色。恢复后可给每块屏幕单独设置壁纸。");
+        manualSection(sections, "副屏断开", "原会话无法恢复时，先在电脑端确认串流已结束，再重新连接。可互访的局域网或 USB 网络共享无需代理。");
         manualSection(sections, "文件与传图", "在电脑的「设备权限」中开启文件访问，选择共享目录。在手机或平板点「文件与传图」，浏览、下载或发送文件和图片。");
         manualSection(
                 sections,
@@ -1801,6 +1837,10 @@ public final class HubActivity extends Activity {
     }
 
     private void run(String progress, Work work, Runnable onSuccess) {
+        run(progress, work, onSuccess, null);
+    }
+
+    private void run(String progress, Work work, Runnable onSuccess, java.util.function.Consumer<String> onFailure) {
         if (busy) return;
         final long operation = ++operationGeneration;
         setBusy(true);
@@ -1840,6 +1880,7 @@ public final class HubActivity extends Activity {
                                 refreshDiagnosticsCard();
                                 if (!hosts.hasFocus()) hosts.setText(bindingAddresses());
                                 if (succeeded && onSuccess != null) onSuccess.run();
+                                if (!succeeded && onFailure != null) onFailure.accept(result);
                                 showProgress(result);
                             });
                 });
@@ -2466,18 +2507,22 @@ public final class HubActivity extends Activity {
         cancelLocalBinding.set(false);
         LinearLayout confirmation = column();
         confirmation.setPadding(dp(24), dp(8), dp(24), dp(8));
-        TextView comparisonView = label("正在获取校验码…", 28, TEXT);
+        TextView comparisonView = label("", 28, TEXT);
+        comparisonView.setVisibility(View.GONE);
         comparisonView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         comparisonView.setGravity(Gravity.CENTER);
         comparisonView.setLetterSpacing(0.12f);
         comparisonView.setPadding(0, dp(16), 0, dp(16));
         confirmation.addView(comparisonView, new LinearLayout.LayoutParams(-1, -2));
-        TextView confirmationHint = label("", 14, MUTED);
+        TextView confirmationHint = label("正在连接电脑…", 14, MUTED);
+        confirmationHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         confirmation.addView(confirmationHint);
+        ScrollView details = new ScrollView(this);
+        details.addView(confirmation);
         AlertDialog waiting =
                 HubStreamUi.hubDialog(this)
-                        .setTitle("等待电脑确认")
-                        .setView(confirmation)
+                        .setTitle("添加电脑")
+                        .setView(details)
                         .setNegativeButton(
                                 "取消",
                                 (dialog, which) -> {
@@ -2493,9 +2538,13 @@ public final class HubActivity extends Activity {
                     if (localBinding != null) localBinding.cancel();
                     if (activeCoordinator != null) activeCoordinator.cancel();
                 });
+        bindingDialog = waiting;
+        waiting.setOnDismissListener(dialog -> {
+            if (bindingDialog == waiting) bindingDialog = null;
+        });
         waiting.show();
         HubShortCodeForm.sizeDialog(this, waiting, windowBounds().width());
-        run(
+        run("正在连接电脑…",
                 () -> {
                     HubLocalBinding client = null;
                     HubLocalBinding.Step step = nearby ? HubLocalBinding.Step.NEARBY : HubLocalBinding.Step.MANUAL;
@@ -2508,6 +2557,9 @@ public final class HubActivity extends Activity {
                         if (cancelLocalBinding.get())
                             throw new java.util.concurrent.CancellationException("绑定已取消。");
                         String name = Build.MODEL == null ? "Android 平板" : Build.MODEL;
+                        main.post(() -> {
+                            if (waiting.isShowing()) confirmationHint.setText("正在核对短码…");
+                        });
                         JSONObject request =
                                 client.begin(
                                         code,
@@ -2518,6 +2570,8 @@ public final class HubActivity extends Activity {
                         main.post(
                                 () -> {
                                     if (waiting.isShowing()) {
+                                        waiting.setTitle("等待电脑确认");
+                                        comparisonView.setVisibility(View.VISIBLE);
                                         comparisonView.setText(comparison);
                                         comparisonView.setContentDescription("设备校验码：" + comparison);
                                         confirmationHint.setText("请在 90 秒内核对两端校验码，一致才在电脑点「允许绑定」。");
@@ -2568,13 +2622,24 @@ public final class HubActivity extends Activity {
                     } finally {
                         if (client != null) client.cancel();
                         if (localBinding == client) localBinding = null;
-                        main.post(
-                                () -> {
-                                    if (waiting.isShowing()) waiting.dismiss();
-                                });
                     }
                 },
-                this::returnHomeAfterBinding);
+                () -> {
+                    waiting.dismiss();
+                    returnHomeAfterBinding();
+                },
+                failure -> {
+                    if (!waiting.isShowing() || cancelLocalBinding.get()) return;
+                    waiting.setTitle("绑定未完成");
+                    comparisonView.setVisibility(View.GONE);
+                    comparisonView.setText("");
+                    comparisonView.setContentDescription(null);
+                    confirmationHint.setText(failure.startsWith("未完成：") ? failure.substring("未完成：".length()) : failure);
+                    waiting.setOnCancelListener(null);
+                    Button back = waiting.getButton(AlertDialog.BUTTON_NEGATIVE);
+                    back.setText("返回检查");
+                    back.setOnClickListener(v -> waiting.dismiss());
+                });
     }
 
     private void returnHomeAfterBinding() {
@@ -2778,6 +2843,7 @@ public final class HubActivity extends Activity {
                                         + ("usb".equals(link)
                                                 ? "USB 有线"
                                                 : "auto".equals(link) ? "自动选择" : "无线连接")
+                                        + (store.tabletSize().isEmpty() ? "\n\n" + TABLET_TIPS : "")
                                         + "\n是否接受？")
                         .setPositiveButton(
                                 "接受",

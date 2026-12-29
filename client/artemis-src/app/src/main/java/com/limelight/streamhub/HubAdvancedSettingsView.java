@@ -32,7 +32,7 @@ final class HubAdvancedSettingsView {
         android.content.SharedPreferences prefs = HubAdvancedPreferences.active(activity);
         LinearLayout video = activity.card("视频 · 下次连接生效");
         View fps = activity.settingLink(video, "帧率", "", this::showFrameRate);
-        activity.settingValue(fps, prefs.getString("list_fps", "60") + " FPS");
+        activity.settingValue(fps, frameRateLabel(prefs.getString("list_fps", "60")));
         View bitrate = activity.settingLink(video, "码率", "", this::showBitrate);
         String mbps = HubAdvancedPreferences.bitrateMbps(prefs);
         activity.settingValue(bitrate, mbps.isEmpty() ? "自动" : mbps + " Mbps");
@@ -160,6 +160,10 @@ final class HubAdvancedSettingsView {
         if (!pipAvailable) pip.setTooltipText("当前系统不支持画中画。");
     }
 
+    private static String frameRateLabel(String value) {
+        return value + " FPS · 无线副屏请在「设置 → 副屏」单独调整";
+    }
+
     private void showFrameRate(View row) {
         String current = HubAdvancedPreferences.active(activity).getString("list_fps", "60");
         String[] values = {"30", "60", "90", "120"};
@@ -180,7 +184,7 @@ final class HubAdvancedSettingsView {
         if (!HubAdvancedPreferences.save(activity,
                 java.util.Map.of("list_fps", value, "custom_refresh_rate", value))) return false;
         store.put("qualityPreset", "advanced");
-        activity.settingValue(row, value + " FPS");
+        activity.settingValue(row, frameRateLabel(value));
         HubMotion.selected(HubActivity.settingSummary(row));
         return true;
     }

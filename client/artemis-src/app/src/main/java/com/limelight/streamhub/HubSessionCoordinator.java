@@ -652,9 +652,13 @@ public final class HubSessionCoordinator {
             // or while discovery ran; prepare the current display, not an old event.
             if (reusingLease && autoRotation)
                 orientation = HubDisplayCapabilities.currentOrientation(activity);
-            String capabilityRoute = "tablet".equals(mode) ? resolvedRoute : "usb";
+            boolean tablet = "tablet".equals(mode);
+            // A rate change belongs to the one explicit user action, never to rotation or recovery.
+            int wirelessCap = tablet && reusingLease && !recovering && HubTransportPolicy.wireless(resolvedRoute)
+                    ? reconnect.wirelessCap() : 0;
             JSONObject prepare =
-                    HubDisplayCapabilities.describe(activity, orientation, capabilityRoute)
+                    (tablet ? HubDisplayCapabilities.describeTablet(activity, orientation, resolvedRoute, wirelessCap)
+                            : HubDisplayCapabilities.describe(activity, orientation, "usb"))
                             .put("mode", mode)
                             .put("orientation", orientation)
                             .put("codecs", HubDisplayCapabilities.codecs())
@@ -681,8 +685,13 @@ public final class HubSessionCoordinator {
                 }
                 prepare.put("width", targetWidth)
                         .put("height", targetHeight)
-                        .put("refreshRate", targetFps);
+                        .put("refreshRate", tablet ? Math.min(targetFps, prepare.getInt("refreshRate")) : targetFps);
                 if ("remote".equals(mode)) prepare.put("streamSizeOverride", true);
+            }
+            if (tablet && reusingLease && wirelessCap == 0) {
+                int previousFps = reconnect.tabletFps();
+                if (previousFps > 0)
+                    prepare.put("refreshRate", Math.min(previousFps, prepare.getInt("refreshRate")));
             }
             if (!requestId.isEmpty()) prepare.put("requestId", requestId);
             if (recovering) {
@@ -732,8 +741,14 @@ public final class HubSessionCoordinator {
                     HubSessionDiagnostics.hostReadyStages(activity, ready.optJSONObject("hostStagesMs"));
                     break;
                 }
-                if ("failed".equals(state))
-                    throw feedback.hostFailure(job.optString("message"), lastHostStage(stage, durations));
+                if ("failed".equals(state)) {
+                    String failedStage = lastHostStage(stage, durations);
+                    String message = job.optString("message");
+                    if (tablet && "display".equals(failedStage) && store.hasTabletOverride()
+                            && HubConnectionFeedback.tabletModeRejected(message))
+                        store.saveTabletSize(bindingRevision, "auto");
+                    throw feedback.hostFailure(message, failedStage);
+                }
                 if ("cancelled".equals(state))
                     throw new CancellationException(feedback.issue("电脑已取消准备或等待超时，请检查电脑端状态后重试。").getMessage());
                 feedback.hostProgress(stage, job.optLong("stageElapsedMs", -1));
@@ -871,6 +886,12 @@ public final class HubSessionCoordinator {
             intent.putExtra("HubPreparedWidth", ready.optInt("width", 0));
             intent.putExtra("HubPreparedHeight", ready.optInt("height", 0));
             intent.putExtra("HubPreparedFps", ready.optInt("fps", 0));
+            if (tablet) {
+                intent.putExtra("HubTabletRequestedFps", prepare.getInt("refreshRate"));
+                if (HubTransportPolicy.wireless(resolvedRoute))
+                    intent.putExtra("HubTabletFpsLimit", wirelessCap != 0 ? wirelessCap :
+                            prepare.getInt("refreshRate") > 60 ? 90 : 60);
+            }
             intent.putExtra("HubPreparedDegraded", ready.optBoolean("degraded", false));
             intent.putExtra(
                     "HubSupportedDisplayModes",
@@ -901,6 +922,13 @@ public final class HubSessionCoordinator {
                             + (SystemClock.elapsedRealtime() - started));
             logPhase(started, "intent-delivered");
             progress.update("电脑已就绪，正在建立视频连接…");
+            if (tablet && preparedLease != null) {
+                preparedLease.prepareTabletMode(prepare, ready, targetWidth > 0, wirelessCap);
+                if (!reusingLease && ready.optInt("width") > 0 && ready.optInt("height") > 0
+                        && !HubStreamResolution.matchesPanel(ready.optInt("width"), ready.optInt("height"),
+                                prepare.optInt("width"), prepare.optInt("height")))
+                    intent.putExtra("HubTabletAspectMismatch", true);
+            }
             delivered = true;
             return intent;
         } catch (Exception error) {

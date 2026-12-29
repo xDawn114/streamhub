@@ -247,7 +247,7 @@ public final class HubReceiverService extends Service {
             HubControlClient client = connect();
             if (client == null) return;
             JSONObject body =
-                    HubDisplayCapabilities.describe(this, 0)
+                    HubDisplayCapabilities.describeTablet(this, 0, "auto")
                             .put("clientId", store.clientId())
                             .put("name", Build.MODEL)
                             .put("orientations", new JSONArray(new int[] {0, 90, 180, 270}));

@@ -144,7 +144,7 @@ public final class HubLocalBinding {
                 message = reason + "。请核对电脑端「手动方式」中的 IPv4，再到 InPalm「设置 → 网络」检查网络访问。";
                 break;
             default:
-                message = "已发现电脑，但" + reason + "。请在电脑端 InPalm「设置 → 网络」检查网络访问，或用 USB 网络共享重试。";
+                message = "已发现电脑，但" + reason + "。请检查电脑端 InPalm「设置 → 网络」的网络访问。若提示公用网络受限，请换用可信的专用网络，或用 USB 网络共享重试。";
         }
         return new IOException(message, error);
     }
