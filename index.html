@@ -11,11 +11,11 @@
   .meta{color:#5b6572;font-size:.92em}
 </style>
 <h1>InPalm</h1>
-<p>手动安装试用版 <strong>0.8.51 / 193</strong> · 2026-12-29</p>
+<p>手动安装试用版 <strong>0.8.52 / 194</strong> · 2026-12-30</p>
 <p>
-  <a href="https://github.com/xDawn114/streamhub/releases/download/v0.8.51-bin.193/InPalm-Windows-Setup.exe">下载 Windows x64 安装包</a>
-  · <a href="packages/internal/0.8.51-193/d3fa9133b2d0396315905b8305f5defd08ccd13da37a5fb753de48a6375df335/android.apk">下载 Android ARM64 安装包</a>
-  · <a href="https://github.com/xDawn114/streamhub/releases/tag/v0.8.51-bin.193">GitHub 备用下载与源码</a>
+  <a href="https://github.com/xDawn114/streamhub/releases/download/v0.8.52-bin.194/InPalm-Windows-Setup.exe">下载 Windows x64 安装包</a>
+  · <a href="packages/internal/0.8.52-194/ba7faae49ba8b6b65b893387fbb94faf22a0c6d02d62569c9533083be4a7be36/android.apk">下载 Android ARM64 安装包</a>
+  · <a href="https://github.com/xDawn114/streamhub/releases/tag/v0.8.52-bin.194">GitHub 备用下载与源码</a>
 </p>
 <p>请在电脑和手机或平板上分别覆盖安装，保留绑定和设置，无需先卸载。本次不自动推送更新。</p>
 <div class="hint">Windows 安装包尚未签名。请核对下载来源与下方 SHA-256，来源不明或校验不符时停止安装。请勿关闭系统安全防护。</div>
@@ -25,10 +25,13 @@
   <li>Android 点「添加电脑」→「查找附近电脑」，输入 6 位短码。仅看到地址输入框时，先核对 Android 是否为 192 或更新版本。</li>
   <li>核对两端校验码和设备名称，一致后在电脑允许绑定。随后可用作无线副屏、远程桌面，或单独传文件和照片。</li>
 </ol>
-<p>193 版新增绑定网络诊断：Windows 提示网络类型和防火墙规则状态，Android 区分连接超时、连接被拒和网络不可达。<a href="https://github.com/xDawn114/streamhub/blob/v0.8.51-source.193/README.md">使用说明</a></p>
+<p>输入短码后连不上？先看 Android 弹窗里的失败原因，再检查电脑端 InPalm「设置 → 网络 → 网络访问」。</p>
+<h2>无线副屏</h2>
+<p>194 版按屏幕比例选择电脑支持的分辨率，首次使用中档、最高 60 FPS。要换尺寸或把帧率上限调到 90 FPS，打开「协同与画面 → 当前分辨率」。手机远程桌面的画质单独设置。</p>
+<p>旧版升级时若出现「补充副屏分辨率」，选「是」会备份旧配置并添加尺寸，重启电脑后生效。共用驱动的其他软件也会看到新增尺寸。<a href="https://github.com/xDawn114/streamhub/blob/main/README.md">使用说明</a></p>
 <p class="meta">
- Windows SHA-256：<code>AC54F421CEB6B42A512F4785756FC7096CDAFD343089AB26EE1E821E116BD6D6</code><br>
- Android SHA-256：<code>D3FA9133B2D0396315905B8305F5DEFD08CCD13DA37A5FB753DE48A6375DF335</code><br>
+ Windows SHA-256：<code>CBF43943C563F03F9B4284D6E5FBA2D8769D9C791122CAAA50E3BC10C082ECA8</code><br>
+ Android SHA-256：<code>BA7FAAE49BA8B6B65B893387FBB94FAF22A0C6D02D62569C9533083BE4A7BE36</code><br>
  PowerShell 核对：<code>Get-FileHash -Algorithm SHA256 -LiteralPath '.\InPalm-Windows-Setup.exe'</code>
 </p>
 </html>
