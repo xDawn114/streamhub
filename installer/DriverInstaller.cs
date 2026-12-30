@@ -4,8 +4,10 @@ using System.Text;
 
 namespace StreamHub.Installer;
 
-internal static class DriverInstaller
+internal static partial class DriverInstaller
 {
+    private const string HardwareId = @"Root\MttVDD";
+
     // Register one root-enumerated device, then ask Windows to install the unchanged
     // vendor-signed package. This avoids redistributing a separate devcon tool.
     internal static bool Install(string inf)
@@ -19,15 +21,13 @@ internal static class DriverInstaller
         {
             if (!SetupDiCreateDeviceInfo(set, "MTTVDD", ref displayClass, "Virtual Display Driver", IntPtr.Zero, 1, ref device))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "无法创建副屏设备。");
-            var hardwareId = Encoding.Unicode.GetBytes("Root\\MttVDD\0\0");
+            var hardwareId = Encoding.Unicode.GetBytes(HardwareId + "\0\0");
             if (!SetupDiSetDeviceRegistryProperty(set, ref device, 1, hardwareId, (uint)hardwareId.Length))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "无法登记副屏硬件标识。");
             if (!SetupDiCallClassInstaller(0x19, set, ref device))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "无法登记副屏设备。");
             registered = true;
-            if (!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, "Root\\MttVDD", Path.GetFullPath(inf), 1, out var reboot))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows 未完成副屏驱动安装。");
-            return reboot;
+            return BindDriver(inf, newDevice: true);
         }
         catch
         {
@@ -35,6 +35,14 @@ internal static class DriverInstaller
             throw;
         }
         finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+
+    private static bool BindDriver(string inf, bool newDevice)
+    {
+        // Keep initial registration unchanged, but never force a downgrade during repair.
+        if (!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, HardwareId, Path.GetFullPath(inf), newDevice ? 1u : 0, out var reboot))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows 未完成副屏驱动安装。");
+        return reboot;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -22,9 +22,10 @@ if ($display.Contains('Registry.LocalMachine')) { throw 'Unexpected registry acc
 $stub = @'
 public static partial class DisplayController
 {
-    private const string Tablet = "VDD", Monitor = "DISPLAY#MTT1337";
+    private const string Tablet = "VDD", Monitor = @"\\?\DISPLAY#MTT1337#fixture";
     private static readonly Guid Output = new("f0b5053a-8039-5928-ab16-119acf535db8");
-    private static Guid ReadTabletOutput(string monitorPath) => monitorPath == Monitor ? Output : throw new Exception("wrong monitor");
+    private static Guid ReadTabletOutput(string monitorPath) => scenario == "missing-instance"
+        ? throw new InvalidOperationException("missing instance") : monitorPath == Monitor ? Output : throw new Exception("wrong monitor");
     private static Mode current;
     private static object? memoryBytes;
     private static bool attached, active;
@@ -34,16 +35,17 @@ public static partial class DisplayController
 
     private static bool EnumDisplayDevices(string? name, uint index, ref Device device, uint flags)
     {
+        if (name == Tablet && scenario.StartsWith("missing-")) return false;
         if (name != null) { device.Id = name == Tablet ? Monitor : "DISPLAY#LCD"; return index == 0; }
         device.Name = index == 0 ? "LCD" : Tablet;
-        device.Id = index == 0 ? @"PCI\LCD" : @"ROOT\VDD";
+        device.Id = index == 0 ? @"PCI\LCD" : scenario == "missing-foreign" ? @"ROOT\MttVDD2" : @"ROOT\MttVDD";
         if (index == 0 && scenario == "vmware")
         {
             device.Id = @"PCI\VEN_15AD&DEV_0405";
             device.Key = @"\Registry\Machine\System\CurrentControlSet\Control\Video\fixture\0000";
         }
         device.Flags = index == 0 ? Attached | Primary : attached ? Attached : 0;
-        return index < 2;
+        return index < (scenario == "missing-two-adapters" ? 3 : 2);
     }
     private static bool EnumDisplaySettingsEx(string name, int index, ref Mode mode, uint flags)
     {
@@ -72,9 +74,13 @@ public static partial class DisplayController
         paths[0].Flags = 1;
         paths[0].Target.Available = 1;
         paths[1].Flags = active ? 1u : 0;
-        paths[1].Source.Id = scenario == "wrong-source" ? 2u : 1;
-        paths[1].Target.Id = scenario == "wrong-target" ? 2u : 1;
-        paths[1].Target.Available = 1;
+        paths[1].Source.Id = scenario is "wrong-source" or "missing-source" ? 2u : 1;
+        paths[1].Target.Id = scenario is "wrong-target" or "missing-target" ? 2u : 1;
+        paths[1].Target.Available = scenario == "missing-unavailable" ? 0 : 1;
+        if (scenario == "missing-shared") paths[0].Source.Id = 1;
+        if (scenario == "missing-duplicate") paths[0].Target.Id = 1;
+        if (scenario == "missing-stale") paths[1].Flags = 1;
+        if (scenario == "missing-query") return 31;
         if (flags == 2 && !active) pathCount = 1;
         return 0;
     }
@@ -129,10 +135,22 @@ public static partial class DisplayController
         var verified = VerifyTabletMode(mode, Output);
         if (VerifyTabletMode(mode, Guid.NewGuid())) throw new Exception("another output with the same mode was accepted");
         var expectedRotations = angle != 0 && fault != "VerifyBeforeMode" && fault != "stale" ? 1 : 0;
-        var pass = (selected != null) == (fault == "ok") && verified == (fault == "ok") &&
+        var success = fault is "ok" or "missing-child";
+        var pass = (selected != null) == success && verified == success &&
             activations == (cold ? 1 : 0) && rotations == expectedRotations && scans == 2 &&
             stages.Count <= 17 && (selected == null || stages.TakeLast(3).SequenceEqual(new[] { "VerifyMode", "VerifyPath", "ReadOutput" }));
         return new { fault, angle, cold, accepted = selected != null, verified, activations, rotations, reads, activeQueries, scans, stages, error, pass };
+    }
+    public static object RefuseAmbiguous(string fault)
+    {
+        scenario = fault;
+        attached = active = false;
+        activations = rotations = scans = 0;
+        string error = "";
+        try { ConfigureDynamic(new TabletDisplayRequest(1920,1080,60,0), null); }
+        catch (InvalidOperationException ex) { error = ex.Message; }
+        var pass = error == "未检测到 MTT 虚拟副屏，请先安装或修复显示驱动。" && activations == 0 && rotations == 0 && scans == 0;
+        return new { fault, error, activations, rotations, scans, pass };
     }
     public static object ExerciseCatalog(int angle, int hz, int sizes)
     {
@@ -229,6 +247,7 @@ $stub
 $cases = foreach ($angle in 0,90,180,270) {
     foreach ($cold in $true,$false) {
         [StreamHub.Host.Display.DisplayController]::Exercise('ok',$angle,$cold)
+        [StreamHub.Host.Display.DisplayController]::Exercise('missing-child',$angle,$cold)
         [StreamHub.Host.Display.DisplayController]::Exercise('SupportedModes',$angle,$cold)
         [StreamHub.Host.Display.DisplayController]::Exercise('VerifyMode',$angle,$cold)
         if ($angle) { [StreamHub.Host.Display.DisplayController]::Exercise('VerifyBeforeMode',$angle,$cold) }
@@ -237,6 +256,9 @@ $cases = foreach ($angle in 0,90,180,270) {
 }
 foreach ($fault in 'wrong-source','wrong-target') {
     $cases += [StreamHub.Host.Display.DisplayController]::Exercise($fault,0,$false)
+}
+foreach ($fault in 'foreign','source','target','unavailable','shared','duplicate','two-adapters','instance','stale','query') {
+    $cases += [StreamHub.Host.Display.DisplayController]::RefuseAmbiguous("missing-$fault")
 }
 $catalog = foreach ($angle in 0,90,180,270) {
     [StreamHub.Host.Display.DisplayController]::ExerciseCatalog($angle,60,6)

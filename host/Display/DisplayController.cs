@@ -145,6 +145,8 @@ public static partial class DisplayController
         // Count inactive monitors too, so enabling a screen never selects an arbitrary
         // source when multiple MTT monitors happen to be installed.
         var candidates = sources.SelectMany(source => source.Monitors.Where(IsTablet).Select(monitor => source)).ToArray();
+        if (candidates.Length == 0 && ResolveMissingMonitor(sources) is { } recovered)
+            candidates = [recovered];
         if (candidates.Length == 0) throw new InvalidOperationException("未检测到 MTT 虚拟副屏，请先安装或修复显示驱动。");
         if (candidates.Length != 1) throw new InvalidOperationException("发现多块虚拟屏，请先只保留一块副屏。");
         var tablet = candidates[0];
@@ -166,6 +168,38 @@ public static partial class DisplayController
         else if (requireActive) throw new InvalidOperationException("虚拟副屏尚未激活，请点击“启用副屏”连接扩展显示。");
         return new(tablet, primary, sources.ToArray());
     }
+
+    // Windows can omit the child of a detached adapter from EnumDisplayDevices.
+    // Accept only the same dedicated source, a unique CCD path and a readable MTT instance.
+    private static DisplaySource? ResolveMissingMonitor(List<DisplaySource> sources)
+    {
+        var adapters = sources.Where(s => string.Equals(s.Device.Id, @"Root\MttVDD", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (adapters.Length != 1 || adapters[0].Monitors.Length != 0) return null;
+        var adapter = adapters[0];
+        if (string.IsNullOrEmpty(adapter.Device.Name) || (adapter.Device.Flags & (Primary | Mirroring)) != 0) return null;
+        try
+        {
+            string? monitor = null;
+            foreach (var path in ReadConfig().Paths)
+            {
+                var active = (path.Flags & 1) != 0;
+                if (path.Target.Available == 0 && !active) continue;
+                var target = TargetName(path);
+                bool mtt = target.StartsWith(@"\\?\DISPLAY#MTT1337#", StringComparison.OrdinalIgnoreCase);
+                bool sameSource = string.Equals(SourceName(path), adapter.Device.Name, StringComparison.OrdinalIgnoreCase);
+                if (!mtt && !sameSource) continue;
+                if (!mtt || !sameSource || monitor != null || path.Target.Available == 0 || active != IsAttached(adapter)) return null;
+                monitor = target;
+            }
+            if (monitor == null) return null;
+            _ = ReadTabletOutput(monitor);
+            var recovered = adapter with { Monitors = [new Device { Id = monitor }] };
+            sources[sources.IndexOf(adapter)] = recovered;
+            return recovered;
+        }
+        catch (InvalidOperationException) { return null; }
+    }
+
     private static InvalidOperationException LayoutFailure(string message)
     {
         // Only diagnose an already rejected layout. A primary MTT alone is not a clone.

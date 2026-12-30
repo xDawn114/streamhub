@@ -395,16 +395,31 @@ internal sealed partial class Deployment
         key.SetValue("EstimatedSize", (int)(Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length) / 1024), RegistryValueKind.DWord);
     }
 
+    private string DisplayPackage => Path.Combine(_root, "components", "display", "VDD");
+    private static string DisplaySettings => Path.Combine(Path.GetPathRoot(Environment.SystemDirectory)!, "VirtualDisplayDriver");
+    private bool _driverReboot;
+
     private void EnsureDriver()
     {
-        var devices = Run("pnputil.exe", ["/enum-devices", "/class", "Display", "/ids"]);
-        if (devices.Contains(@"ROOT\MTTVDD", StringComparison.OrdinalIgnoreCase))
-        { Log("已存在虚拟显示驱动，保留当前驱动和显示配置。"); return; }
-        var driverRoot = Path.Combine(_root, "components", "display");
-        var shared = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory)!, "VirtualDisplayDriver");
-        CopyDriverDefaults(Path.Combine(driverRoot, "VDD"), shared);
+        var state = DriverInstaller.Inspect();
+        if (state.Kind != DriverHealth.Absent)
+        {
+            Log(state.Description);
+            return;
+        }
+        CopyDriverDefaults(DisplayPackage, DisplaySettings);
         Log("正在安装原厂签名副屏驱动；请处理 Windows 出现的驱动确认。");
-        if (DriverInstaller.Install(Path.Combine(driverRoot, "VDD", "MttVDD.inf"))) Log("显示驱动已部署；Windows 建议重启电脑后使用副屏。");
+        _driverReboot = DriverInstaller.Install(Path.Combine(DisplayPackage, "MttVDD.inf"));
+        Log(_driverReboot ? DriverState.Reboot.Description : DriverInstaller.WaitForDisplay().Description);
+    }
+
+    internal DriverState CheckDriver() => _driverReboot ? DriverState.Reboot : DriverInstaller.Inspect();
+
+    internal DriverState RepairDriver(DriverState approved)
+    {
+        var result = DriverInstaller.Repair(approved, DisplayPackage, () => CopyDriverDefaults(DisplayPackage, DisplaySettings));
+        Log(result.Description);
+        return result;
     }
 
     private static void CopyDriverDefaults(string source, string shared)

@@ -16,6 +16,7 @@ internal static class Program
         Directory.CreateDirectory(evidence);
         File.WriteAllText(Path.Combine(root, ".streamhub-install.json"), "{\"productId\":\"StreamHub.PC.0b1e5f94\"}");
         var assembly = Assembly.Load("InPalm.Setup");
+        CheckDriverHealth(assembly);
         var deploymentType = assembly.GetType("StreamHub.Installer.Deployment", true)!;
         var cleanupExecutable = Path.Combine(fixture, "cleanup", "helper.exe");
         var cleanupStart = (System.Diagnostics.ProcessStartInfo)deploymentType.GetMethod("CreateCleanupStartInfo",
@@ -29,6 +30,9 @@ internal static class Program
         var locationType = assembly.GetType("StreamHub.Installer.InstallationLocation", true)!;
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
         var parse = optionsType.GetMethod("Parse")!;
+        foreach (var arg in new[] { "--skip-driver", "--quiet", "--rollback", "--uninstall" })
+            Check(!(bool)optionsType.GetProperty("CheckDisplayAfterInstall", fields)!.GetValue(parse.Invoke(null, [new[] { arg }]))!,
+                arg + " never offers device repair");
         var explicitOptions = parse.Invoke(null, [new[] { "--quiet", "--install-dir", @"D:\Explicit" }])!;
         Check((bool)optionsType.GetProperty("InstallRootExplicit")!.GetValue(explicitOptions)! &&
             (string)optionsType.GetProperty("InstallRoot")!.GetValue(explicitOptions)! == @"D:\Explicit", "explicit path preserved");
@@ -61,6 +65,8 @@ internal static class Program
             var status = Field<Label>("_locationStatus");
             var log = Field<TextBox>("_log");
             var driver = Field<CheckBox>("_driver");
+            Check(driver.Checked && driver.Text.Contains("修复前询问") && driver.Right < form.ClientSize.Width,
+                scenario + " optional repair is disclosed without clipping");
             var link = Field<LinkLabel>("_useExisting");
             var showLink = Field<bool>("_showUseExisting");
             var expected = scenario is "existing" or "fresh" or "incomplete" or "scaled";
@@ -92,6 +98,57 @@ internal static class Program
             rendering = "offscreen Windows Forms controls", scenarios = results
         }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("Installer UI checks passed.");
+    }
+
+    private static void CheckDriverHealth(Assembly assembly)
+    {
+        const BindingFlags methods = BindingFlags.Static | BindingFlags.NonPublic;
+        var installer = assembly.GetType("StreamHub.Installer.DriverInstaller", true)!;
+        var node = installer.GetNestedType("Node", BindingFlags.NonPublic)!;
+        bool Matches(params string[] ids) => (bool)installer.GetMethod("MatchesAdapter", methods)!.Invoke(null, [ids])!;
+        Check(Matches("other", @"ROOT\MTTVDD") && Matches("MttVDD") && !Matches(@"ROOT\MTTVDD2", "Virtual Display Driver"),
+            "exact INF hardware IDs, not substrings or labels");
+        const string root = @"ROOT\DISPLAY\0001", screen = @"DISPLAY\MTT1337\ABC";
+        object Device(uint id, string instance, uint code = 0, uint parent = 0, bool started = true, bool legacy = false) =>
+            Activator.CreateInstance(node, [id, instance, code, started, parent, legacy])!;
+        Array Nodes(object[] items)
+        {
+            var array = Array.CreateInstance(node, items.Length);
+            Array.Copy(items, array, items.Length);
+            return array;
+        }
+        bool Allowed(object approved, object current) =>
+            (bool)installer.GetMethod("CanRepair", methods)!.Invoke(null, [approved, current])!;
+        object Verify(string expected, object[] adapters, object[] monitors, string? target = null)
+        {
+            var result = installer.GetMethod("Classify", methods)!.Invoke(null, [Nodes(adapters), Nodes(monitors)])!;
+            var type = result.GetType();
+            Check(type.GetProperty("Kind")!.GetValue(result)!.ToString() == expected &&
+                Allowed(result, result) == (target != null) &&
+                (target == null || type.GetProperty("Instance")!.GetValue(result)!.Equals(target)), "driver " + expected);
+            return result;
+        }
+        var adapter = Device(1, root);
+        var monitor = Device(2, screen, parent: 1);
+        Verify("Absent", [], []);
+        Verify("Ready", [adapter], [monitor, Device(3, @"DISPLAY\LCD\1", parent: 4)]);
+        Verify("MissingOutput", [adapter], [], root);
+        Verify("Unknown", [], [monitor]);
+        Verify("Unknown", [Device(1, root, started: false)], []);
+        Verify("OtherOutput", [adapter], [Device(2, screen, parent: 4)]);
+        Verify("OtherOutput", [adapter], [Device(2, @"DISPLAY\MTT13370\1", parent: 1)]);
+        Verify("Multiple", [adapter, Device(3, @"ROOT\DISPLAY\0002")], []);
+        Verify("Multiple", [adapter], [monitor, Device(3, screen + "2", parent: 1)]);
+        Verify("RestartRequired", [Device(1, root, 14)], []);
+        Verify("Problem", [Device(1, root, 52)], []);
+        Verify("Problem", [Device(1, root, 28, legacy: true)], []);
+        Verify("Problem", [Device(1, root, 10)], [monitor]);
+        foreach (uint code in new uint[] { 1, 18, 28 }) Verify("Unbound", [Device(1, root, code)], [], root);
+        foreach (uint code in new uint[] { 10, 31, 43 }) Verify("StartFailed", [Device(1, root, code)], [], root);
+        var disabled = Verify("Disabled", [Device(1, root, 22)], [], root);
+        var child = Verify("Disabled", [adapter], [Device(2, screen, 22, 1)], screen);
+        var replaced = Verify("Disabled", [Device(3, root, 22)], [], root);
+        Check(!Allowed(disabled, replaced) && !Allowed(disabled, child), "approval cannot follow another device or instance");
     }
 
     private static void Check(bool condition, string name)

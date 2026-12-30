@@ -88,6 +88,11 @@ public class HubConnectionFeedbackTest {
         String driver = "未检测到 MTT 虚拟副屏，请先安装或修复显示驱动。";
         String failure = feedback.hostFailure(driver, "display").getMessage();
         assertTrue(failure.contains("安装或修复虚拟显示驱动"));
+        assertTrue(failure.contains("安装副屏驱动") && failure.contains("更新 / 修复"));
+        String multiple = "发现多块虚拟屏，请先只保留一块副屏。";
+        String conflict = feedback.hostFailure(multiple, "display").getMessage();
+        assertTrue(conflict.contains("多块 MTT") && !conflict.contains("更新 / 修复"));
+        assertFalse(feedback.hostFailure(multiple + PRIVATE, "display").getMessage().contains("多块 MTT"));
         String unknown = feedback.hostFailure(driver + PRIVATE, "display").getMessage();
         assertFalse(unknown.contains("安装") || unknown.contains("secret"));
         String engine = feedback.hostFailure("主屏引擎未在 90 秒内就绪，请在电脑端检查串流状态。", "capture").getMessage();

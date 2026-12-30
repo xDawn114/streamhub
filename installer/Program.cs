@@ -105,7 +105,7 @@ internal sealed class InstallWindow : Form
         _useExisting = new LinkLabel { Text = "使用原位置修复", AutoSize = true, Location = new Point(30, 213), LinkColor = Color.FromArgb(47, 89, 214), ActiveLinkColor = Color.FromArgb(35, 67, 170) };
         _useExisting.LinkClicked += (_, _) => UseExistingLocation();
         _startup = new CheckBox { Text = "登录 Windows 后显示后台托盘", Checked = options.AutoStart, AutoSize = true, Location = new Point(30, 253), Visible = !options.Uninstall && !options.Rollback };
-        _driver = new CheckBox { Text = "安装副屏驱动（已安装时保留现有驱动）", Checked = options.InstallDriver, AutoSize = true, Location = new Point(30, 286), Visible = !options.Uninstall && !options.Rollback };
+        _driver = new CheckBox { Text = "安装副屏驱动（检查已有设备，修复前询问）", Checked = options.InstallDriver, AutoSize = true, Location = new Point(30, 286), Visible = !options.Uninstall && !options.Rollback };
         _log = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(30, 329), Size = new Size(592, 172), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, AccessibleName = "安装进度" };
         _execute = new Button { Size = new Size(145, 39), Location = new Point(477, 520), Anchor = AnchorStyles.Bottom | AnchorStyles.Right, BackColor = Color.FromArgb(47, 89, 214), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false };
         _execute.FlatAppearance.BorderSize = 0;
@@ -196,17 +196,17 @@ internal sealed class InstallWindow : Form
         UpdateControls();
         try
         {
+            var deployment = new Deployment(_options, message => BeginInvoke(() => _log.AppendText(message + Environment.NewLine)));
             await Task.Run(() =>
             {
-                var deployment = new Deployment(_options, message => BeginInvoke(() => _log.AppendText(message + Environment.NewLine)));
                 if (_options.Rollback) deployment.Rollback(); else if (_options.Uninstall) deployment.Uninstall(); else deployment.Install();
             });
             _log.AppendText((_options.Rollback ? "上个版本已恢复。请重新打开InPalm。" : _options.Uninstall ? "卸载完成。配置与共享驱动已保留。" : "安装完成，请从桌面或开始菜单打开InPalm。") + Environment.NewLine);
             _completed = true;
             _execute.Text = "完成";
-            new Deployment(_options, _ => { }).Stage("complete", 0);
-            if (_options.InstallDriver && !_options.Uninstall && !_options.Rollback)
-                OfferPanelModes();
+            deployment.Stage("complete", 0);
+            if (_options.CheckDisplayAfterInstall)
+                await CheckDisplayAsync(deployment);
         }
         catch (Exception ex)
         {
@@ -216,6 +216,50 @@ internal sealed class InstallWindow : Form
             RefreshDestination();
         }
         finally { _busy = false; UpdateControls(); }
+    }
+
+    private async Task CheckDisplayAsync(Deployment deployment)
+    {
+        // Driver recovery is optional and outside the completed application transaction.
+        try
+        {
+            var state = await Task.Run(deployment.CheckDriver);
+            if (state.Action is { } action)
+            {
+                var decision = MessageBox.Show(this, state.Description + "\n\n要" + action +
+                    "吗？这会影响共用该设备的软件，屏幕可能短暂闪烁。请先结束其他投屏或串流。\n选择「否」保留现状。",
+                    "InPalm · 修复副屏", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                if (decision != DialogResult.Yes)
+                {
+                    _log.AppendText("已跳过副屏修复。稍后可重新运行安装包，勾选「安装副屏驱动」。" + Environment.NewLine);
+                    return;
+                }
+                var approved = state;
+                state = await Task.Run(() => deployment.RepairDriver(approved));
+            }
+            if (state.Kind == DriverHealth.Ready)
+            {
+                OfferPanelModes();
+                return;
+            }
+            var guidance = state.Kind == DriverHealth.RestartRequired ? "" :
+                "\n请重启电脑后再试。若仍失败，请反馈这条提示和设备管理器中的设备状态。";
+            ReportDisplayIssue(state.Description + guidance);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            ReportDisplayIssue($"Windows 未完成副屏修复（错误 {ex.NativeErrorCode}）。请重启电脑，检查设备管理器中的 Virtual Display Driver。");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            ReportDisplayIssue("未确认副屏修复结果。请重启电脑，检查设备管理器中的 Virtual Display Driver。");
+        }
+    }
+
+    private void ReportDisplayIssue(string message)
+    {
+        _log.AppendText(message + Environment.NewLine);
+        MessageBox.Show(this, "InPalm 已安装。\n" + message, "InPalm · 副屏状态", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void OfferPanelModes()
@@ -245,6 +289,7 @@ internal sealed class InstallOptions
     public bool Uninstall { get; set; }
     public bool AutoStart { get; set; } = true;
     public bool InstallDriver { get; set; } = true;
+    internal bool CheckDisplayAfterInstall => InstallDriver && !Quiet && !Uninstall && !Rollback;
     public bool VerifyOnly { get; set; }
     public bool VerifyNoPayload { get; set; }
     public bool Rollback { get; set; }
