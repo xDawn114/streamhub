@@ -2,11 +2,11 @@
 
 **让电脑随身而行。** 把 Android 平板变成 Windows 的无线副屏。电脑上写文档，把参考资料拖到平板上看。出门后，也能用手机远程操作电脑、收发文件和照片。
 
-| [下载 Windows 版（EXE）](https://github.com/xDawn114/streamhub/releases/download/v0.8.53-bin.195/InPalm-Windows-Setup.exe) | [下载 Android 版（APK）](https://github.com/xDawn114/streamhub/releases/download/v0.8.53-bin.195/InPalm-Android.apk) |
+| [下载 Windows 版（EXE）](https://github.com/xDawn114/streamhub/releases/download/v0.8.54-bin.196/InPalm-Windows-Setup.exe) | [下载 Android 版（APK）](https://github.com/xDawn114/streamhub/releases/download/v0.8.54-bin.196/InPalm-Android.apk) |
 | :---: | :---: |
 | Windows 10/11 电脑 · x64 · 252 MiB | 手机或平板 · ARM64 · 31.5 MiB |
 
-**0.8.53 / 195 试用版** · [下载页与 SHA-256 校验](https://xdawn114.github.io/streamhub/) · [更新说明与源码](https://github.com/xDawn114/streamhub/releases/tag/v0.8.53-bin.195)
+**0.8.54 / 196 试用版** · [下载页与 SHA-256 校验](https://xdawn114.github.io/streamhub/) · [更新说明与源码](https://github.com/xDawn114/streamhub/releases/tag/v0.8.54-bin.196)
 
 首次使用，在电脑和手机或平板上分别安装对应版本。本次不自动推送更新，已有旧版可直接覆盖安装，无需先卸载。**不用下载 ZIP 源码包。**
 
@@ -20,7 +20,7 @@ InPalm turns an Android tablet into a wireless second screen for Windows. You ca
 
 ## 快速上手
 
-Windows 安装包已包含副屏驱动。**要用副屏，保留默认勾选的「安装副屏驱动」。** 已有驱动会保留。首次安装按 Windows 提示确认，若提示重启，请重启后再连接。
+Windows 安装包已包含副屏驱动。**要用副屏，保留默认勾选的「安装副屏驱动」。** 已有设备会先检查状态，修复前会询问。首次安装按 Windows 提示确认，若提示重启，请重启后再连接。
 
 让电脑和手机或平板连到同一个能互访的局域网，也可以用 USB 网络共享。两种方式都不用注册账号或搭建服务器。
 
@@ -63,7 +63,7 @@ Windows 安装包已包含副屏驱动。**要用副屏，保留默认勾选的�
 - **旧版升级**：勾选「安装副屏驱动」后，遇到「补充副屏分辨率」可选「是」，备份原配置并添加尺寸，重启电脑后生效。只对已识别的旧版默认配置询问；共用该驱动的软件也会看到新增尺寸。
 - **用数据线连接**：先在 Android 系统中开启 USB 网络共享，再在上图中选「USB 网络共享」。只插线不够。
 - **从电脑发起**：先在 Android「设置」→「副屏」开启「接收电脑副屏请求」，再在电脑点「连接副屏」，回到平板确认。
-- **安装时跳过了驱动**：重新运行 Windows 安装包，勾选「安装副屏驱动」，点「更新 / 修复」。可选分辨率和刷新率取决于驱动和设备。
+- **未检测到 MTT 虚拟副屏，或安装时跳过了驱动**：结束其他投屏或串流，重新运行 Windows 安装包，勾选「安装副屏驱动」，点「更新 / 修复」。如出现「修复副屏」，核对后选「是」。按提示重启电脑再试。仍失败时，请反馈副屏错误原文和设备管理器里 Virtual Display Driver 的设备状态，勿禁用实体显卡。
 
 ## 远程桌面怎么操作
 
