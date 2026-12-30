@@ -183,6 +183,8 @@ public final class RtInputToolbar {
     private final ImageButton entry;
     private final android.widget.Switch viewportSwitch;
     private final LinearLayout viewportControls, importedShortcuts;
+    private final HubToolbarGrid[] shortcutGrids = new HubToolbarGrid[2];
+    private Object shortcutValue = new Object();
     private String importedValue;
     private final TextView viewportLabel, viewportHint;
     private final Button viewportSmaller, viewportLarger, viewportReset, viewportDone, resetView;
@@ -202,7 +204,7 @@ public final class RtInputToolbar {
     private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::refreshLayout;
     private final Rect usableFrame = new Rect();
     private final int[] parentLocation = new int[2];
-    private AlertDialog textDialog, disconnectDialog;
+    private AlertDialog textDialog, disconnectDialog, shortcutEditor;
     private String textDraft = "";
     private boolean pictureInPicture, disposed, keyboardVisible;
     private boolean adjustingViewport, updatingViewport;
@@ -271,6 +273,7 @@ public final class RtInputToolbar {
         HubToolbarPages menuPages = new HubToolbarPages(this, activity, callbacks);
         input = menuPages.input(sections[0]);
         importedShortcuts = menuPages.shortcuts(sections[1], modifiers);
+        refreshShortcuts();
         refreshImportedShortcuts();
         HubToolbarPages.Display display = menuPages.display(sections[2], chrome.diagnosticsQuick);
         sessionDetail = display.sessionDetail;
@@ -396,6 +399,10 @@ public final class RtInputToolbar {
                         .getString(HubShortcutBindings.KEY, "");
         if (json.equals(importedValue)) return;
         importedValue = json;
+        for (int i = 0; i < importedShortcuts.getChildCount(); i++) {
+            View child = importedShortcuts.getChildAt(i);
+            if (child instanceof HubToolbarGrid) clearKeyGrid((HubToolbarGrid) child);
+        }
         importedShortcuts.removeAllViews();
         if (json.isEmpty()) return;
         try {
@@ -404,7 +411,7 @@ public final class RtInputToolbar {
             sectionHeading(importedShortcuts, "导入的快捷键");
             HubToolbarGrid grid = grid(importedShortcuts, 128, 2, 0);
             for (HubShortcutBindings.Binding binding : bindings)
-                shortcut(grid, binding.name, binding.keys);
+                importedShortcut(grid, binding.name, binding.keys);
         } catch (Exception error) {
             com.limelight.LimeLog.warning("Custom shortcuts: " + error);
             addHint(importedShortcuts, "已保存的快捷键文件格式无效，请在设置中重新导入。", 8);
@@ -432,6 +439,10 @@ public final class RtInputToolbar {
             input.mouse.setEnabled(!viewOnly);
         }
         if (!trackpad || viewOnly) floatingMouse.hide();
+        if (viewOnly) {
+            sections[1].cancelPendingInputEvents();
+            clearModifiers();
+        }
         for (Button action : writableActions) action.setEnabled(!viewOnly);
     }
 
@@ -667,59 +678,139 @@ public final class RtInputToolbar {
         return button;
     }
 
-    void plainKey(HubToolbarGrid grid, String label, int code) {
-        Button button = action(label, () -> callbacks.sendKeys(new short[] {(short) code}), false);
-        button.setContentDescription(label + "，发送到电脑");
-        grid.addView(button);
+    void shortcutSection(LinearLayout section, int index) {
+        String title = HubQuickBarModel.SECTIONS[index];
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = text(title, 14, MUTED);
+        heading.setTypeface(null, Typeface.BOLD);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        Button edit = action("编辑", () -> editShortcuts(index), false);
+        edit.setContentDescription("编辑" + title);
+        header.addView(edit, dp(64), -2);
+        addWide(section, header, index == HubQuickBarModel.COMBOS ? 8 : 16);
+        shortcutGrids[index] = index == HubQuickBarModel.COMBOS
+                ? grid(section, 128, 2, 8) : grid(section, 64, 4, 8);
+    }
+
+    private void editShortcuts(int index) {
+        if (disposed || pictureInPicture || editingShortcuts()) return;
+        panel.cancelPendingInputEvents();
+        clearModifiers();
+        shortcutEditor = HubQuickBarEditor.showMenu(activity, true, index, this::refreshShortcuts);
+    }
+
+    private boolean editingShortcuts() {
+        return shortcutEditor != null && shortcutEditor.isShowing();
+    }
+
+    private void refreshShortcuts() {
+        Object saved = positionPrefs.getAll().get(HubQuickBarModel.MENU_PREF);
+        if (java.util.Objects.equals(shortcutValue, saved)) return;
+        shortcutValue = saved;
+        HubQuickBarModel model = HubQuickBarModel.loadMenu(activity);
+        for (int index = 0; index < shortcutGrids.length; index++) {
+            HubToolbarGrid grid = shortcutGrids[index];
+            clearKeyGrid(grid);
+            List<HubQuickBarModel.Item> items = model.groups.get(index).items;
+            for (int i = 0; i < items.size(); i++) {
+                HubQuickBarModel.Item item = items.get(i);
+                if (index == HubQuickBarModel.SINGLES) {
+                    Button key = keyAction(item.name, () -> sendChord(item.keys));
+                    key.setContentDescription(item.label() + "，发送到电脑");
+                    grid.addView(key);
+                } else {
+                    int target = i;
+                    Button key = combination(item.label(), item.keys, i < model.pinned);
+                    key.setOnLongClickListener(v -> {
+                        if (!model.recovered && !editingShortcuts()) togglePin(target);
+                        return true;
+                    });
+                    grid.addView(key);
+                }
+            }
+        }
+    }
+
+    private void togglePin(int index) {
+        HubQuickBarModel menu = HubQuickBarModel.loadMenu(activity);
+        if (menu.recovered || !java.util.Objects.equals(shortcutValue,
+                positionPrefs.getAll().get(HubQuickBarModel.MENU_PREF))) {
+            refreshShortcuts();
+            return;
+        }
+        menu.togglePin(index);
+        try {
+            if (!menu.save(activity)) android.widget.Toast.makeText(activity,
+                    "置顶设置未保存，请重试", android.widget.Toast.LENGTH_SHORT).show();
+        } catch (org.json.JSONException invalid) {
+            android.widget.Toast.makeText(activity, invalid.getMessage(), android.widget.Toast.LENGTH_SHORT).show();
+        }
+        refreshShortcuts();
+    }
+
+    private void clearKeyGrid(HubToolbarGrid grid) {
+        grid.cancelPendingInputEvents();
+        for (int i = 0; i < grid.getChildCount(); i++) writableActions.remove(grid.getChildAt(i));
+        grid.removeAllViews();
+    }
+
+    private Button keyAction(String label, Runnable action) {
+        Button button = action(label, action, false);
+        button.setOnClickListener(v -> {
+            if (disposed || pictureInPicture || editingShortcuts() || callbacks.viewOnly()
+                    || !v.isEnabled() || !v.isShown() || !activity.hasWindowFocus()
+                    || activity.isFinishing() || activity.isDestroyed()) return;
+            action.run();
+            clearModifiers();
+        });
+        button.setEnabled(!callbacks.viewOnly());
+        writableActions.add(button);
+        return button;
+    }
+
+    private void sendChord(int[] codes) {
+        short[] chord = new short[codes.length];
+        for (int i = 0; i < chord.length; i++) chord[i] = (short) codes[i];
+        callbacks.sendKeys(chord);
     }
 
     void customKey(HubToolbarGrid grid, String label, int code) {
-        Button button =
-                action(
-                        label,
-                        () -> {
-                            List<Short> keys = new ArrayList<>();
-                            for (int i = 0; i < modifiers.length; i++)
-                                if (modifiers[i].isChecked() && modifierKeys[i] != code)
-                                    keys.add(modifierKeys[i]);
-                            keys.add((short) code);
-                            short[] chord = new short[keys.size()];
-                            for (int i = 0; i < chord.length; i++) chord[i] = keys.get(i);
-                            callbacks.sendKeys(chord);
-                            clearModifiers();
-                        },
-                        false);
+        Button button = keyAction(label, () -> {
+            List<Short> keys = new ArrayList<>();
+            for (int i = 0; i < modifiers.length; i++)
+                if (modifiers[i].isChecked() && modifierKeys[i] != code) keys.add(modifierKeys[i]);
+            keys.add((short) code);
+            short[] chord = new short[keys.size()];
+            for (int i = 0; i < chord.length; i++) chord[i] = keys.get(i);
+            callbacks.sendKeys(chord);
+        });
         button.setContentDescription(label + "，与选中的修饰键一起发送到电脑");
         grid.addView(button);
     }
 
-    void shortcut(HubToolbarGrid grid, String label, int... codes) {
-        Button button =
-                action(
-                        label,
-                        () -> {
-                            short[] chord = new short[codes.length];
-                            for (int i = 0; i < codes.length; i++) chord[i] = (short) codes[i];
-                            callbacks.sendKeys(chord);
-                            clearModifiers();
-                            if (codes[codes.length - 1] == KeyboardTranslator.VK_TAB) collapse();
-                        },
-                        false);
+    private Button combination(String label, int[] codes, boolean pinned) {
+        Button button = keyAction((pinned ? "★ " : "") + label, () -> {
+            sendChord(codes);
+            if (codes[codes.length - 1] == KeyboardTranslator.VK_TAB) collapse();
+        });
         button.setTextSize(13);
-        if (positionPrefs.getBoolean("pinned_" + label, false)) button.setText("★ " + label);
-        button.setOnLongClickListener(
-                v -> {
-                    boolean pinned = !positionPrefs.getBoolean("pinned_" + label, false);
-                    positionPrefs.edit().putBoolean("pinned_" + label, pinned).apply();
-                    button.setText((pinned ? "★ " : "") + label);
-                    grid.removeView(button);
-                    grid.addView(button, pinned ? 0 : grid.getChildCount());
-                    return true;
-                });
-        button.setContentDescription(label + "，组合键发送到电脑，长按置顶");
-        grid.addView(
-                button,
-                positionPrefs.getBoolean("pinned_" + label, false) ? 0 : grid.getChildCount());
+        button.setContentDescription(label + "，组合键发送到电脑，长按" + (pinned ? "取消置顶" : "置顶"));
+        return button;
+    }
+
+    private void importedShortcut(HubToolbarGrid grid, String label, int[] codes) {
+        String pref = "pinned_" + label;
+        boolean pinned = positionPrefs.getBoolean(pref, false);
+        Button button = combination(label, codes, pinned);
+        button.setOnLongClickListener(v -> {
+            positionPrefs.edit().putBoolean(pref, !pinned).apply();
+            grid.removeView(button);
+            writableActions.remove(button);
+            importedShortcut(grid, label, codes);
+            return true;
+        });
+        grid.addView(button, pinned ? 0 : grid.getChildCount());
     }
 
     void selectTab(int index) {
@@ -778,6 +869,7 @@ public final class RtInputToolbar {
             HubMotion.showPanelFromEdge(activity, panel, left ? -1 : 1);
         }
         refreshQuickState();
+        refreshShortcuts();
         refreshImportedShortcuts();
         entry.setVisibility(View.GONE);
         refreshLayout();
@@ -794,6 +886,7 @@ public final class RtInputToolbar {
     }
 
     void collapse() {
+        if (editingShortcuts()) shortcutEditor.dismiss();
         navigation.closeSubpage(false);
         closeInline();
         // The panel remains visible during its exit animation.
@@ -826,6 +919,10 @@ public final class RtInputToolbar {
 
     /** True means the Back action closed local controls and should not leave the stream. */
     public boolean collapseOrConsumeBack() {
+        if (editingShortcuts()) {
+            shortcutEditor.dismiss();
+            return true;
+        }
         if (textDialog != null && textDialog.isShowing()) {
             textDialog.dismiss();
             return true;
@@ -1317,6 +1414,7 @@ public final class RtInputToolbar {
             parent.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
         if (textDialog != null) textDialog.dismiss();
         if (disconnectDialog != null) disconnectDialog.dismiss();
+        if (shortcutEditor != null) shortcutEditor.dismiss();
         clearModifiers();
         textDraft = "";
     }

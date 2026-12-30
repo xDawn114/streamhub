@@ -884,8 +884,13 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
         // HostRuntime validates the exact tablet lease and rejects a different
         // receiver, so the API can safely pass through the transient BUSY state
         // for tablet preparations (including clients that have no requestId).
-        if ((initial.Remote.Streaming && !(request.Mode == "remote" && request.StreamSizeOverride)) || (initial.Tablet.Streaming && request.Mode != "tablet"))
+        if ((initial.Remote.Streaming && request.Mode != "remote") || (initial.Tablet.Streaming && request.Mode != "tablet"))
             throw new ApiError(409, "电脑正在串流，请先断开当前会话再切换模式。");
+        // Network recovery retains the original lease but, unlike a resize, normally
+        // has no size override. Require the same live-owner check in either case.
+        if (initial.Remote.Streaming && !request.StreamSizeOverride)
+            await PrepareCommandAsync(request, new("remote-reconfigure", "remote", LeaseId: request.LeaseId, ClientId: request.ClientId), cancellationToken)
+                .ConfigureAwait(false);
         TabletDisplayMode? tablet = null;
         TabletDisplayMode[] supportedModes = [];
         var hostStagesMs = new Dictionary<string, long>();

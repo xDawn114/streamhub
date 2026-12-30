@@ -1,6 +1,7 @@
 package com.limelight.streamhub;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Looper;
@@ -17,6 +18,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlertDialog;
 
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
@@ -284,6 +286,101 @@ public class HubStreamPanelTest {
                 item.performClick();
                 assertNull(f.action);
             }
+        }
+    }
+
+    @Test public void editorReplacesVisibleKeysWithoutSendingOrKeepingStaleButtons() {
+        try (var f = new Fixture()) {
+            f.click("快捷");
+            f.layout();
+            TextView old = label(f.root, "复制 · Ctrl+C");
+            f.control("编辑常用组合").performClick();
+            AlertDialog editor = ShadowAlertDialog.getLatestAlertDialog();
+            old.performClick();
+            assertNull(f.chord);
+            label(editor.getWindow().getDecorView(), "复制 · Ctrl+C").performClick();
+            AlertDialog form = ShadowAlertDialog.getLatestAlertDialog();
+            View decor = form.getWindow().getDecorView();
+            label(decor, "Shift").performClick();
+            label(decor, "K").performClick();
+            label(decor, "复制").setText("搜索命令");
+            form.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            f.layout();
+            assertNull(f.chord);
+            assertNull(label(f.root, "复制 · Ctrl+C"));
+            old.performClick();
+            assertNull(f.chord);
+            f.controller.windowFocusChanged(true);
+            f.click("搜索命令 · Ctrl+Shift+K");
+            assertArrayEquals(new short[]{0xA2, 0xA0, 'K'}, f.chord);
+            f.chord = null;
+            f.control("编辑常用按键").performClick();
+            editor = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(label(editor.getWindow().getDecorView(), "常用按键 ▾"));
+            editor.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            form = ShadowAlertDialog.getLatestAlertDialog();
+            label(form.getWindow().getDecorView(), "F 键").performClick();
+            label(form.getWindow().getDecorView(), "F8").performClick();
+            form.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            f.layout();
+            assertNull(f.chord);
+            f.controller.windowFocusChanged(true);
+            f.click("F8");
+            assertArrayEquals(new short[]{0x77}, f.chord);
+        }
+    }
+
+    @Test public void pinnedCombinationSurvivesReopeningAndNeverSendsOnHold() {
+        try (var f = new Fixture()) {
+            f.click("快捷");
+            assertTrue(label(f.root, "保存 · Ctrl+S").performLongClick());
+            assertNull(f.chord);
+            TextView pinned = label(f.root, "★ 保存 · Ctrl+S");
+            assertSame(pinned, ((ViewGroup) pinned.getParent()).getChildAt(0));
+            assertEquals(1, HubQuickBarModel.loadMenu(f.activity).pinned);
+        }
+        try (var f = new Fixture()) {
+            f.click("快捷");
+            assertTrue(label(f.root, "★ 保存 · Ctrl+S").performLongClick());
+            assertNull(f.chord);
+            assertEquals(0, HubQuickBarModel.loadMenu(f.activity).pinned);
+            f.click("保存 · Ctrl+S");
+            assertArrayEquals(new short[]{0xA2, 'S'}, f.chord);
+        }
+    }
+
+    @Test public void shortcutsRespectFocusViewOnlyAndPipAndCloseUnfinishedDrafts() {
+        try (var f = new Fixture()) {
+            f.click("快捷");
+            f.layout();
+            TextView combo = label(f.root, "粘贴 · Ctrl+V");
+            TextView single = label(f.root, "回车");
+            f.controller.windowFocusChanged(false);
+            combo.performClick();
+            single.performClick();
+            assertNull(f.chord);
+            f.controller.windowFocusChanged(true);
+            f.click("仅观看");
+            assertFalse(combo.isEnabled());
+            assertFalse(single.isEnabled());
+            combo.performClick();
+            single.performClick();
+            assertNull(f.chord);
+            f.click("观看中");
+            f.control("编辑常用按键").performClick();
+            AlertDialog editor = ShadowAlertDialog.getLatestAlertDialog();
+            editor.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            AlertDialog form = ShadowAlertDialog.getLatestAlertDialog();
+            f.toolbar.setPictureInPicture(true);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(form.isShowing());
+            assertFalse(editor.isShowing());
+            assertFalse(HubQuickBarModel.prefs(f.activity).contains(HubQuickBarModel.MENU_PREF));
+            combo.performClick();
+            single.performClick();
+            assertNull(f.chord);
         }
     }
 

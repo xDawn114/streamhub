@@ -207,9 +207,12 @@ internal sealed partial class HostRuntime
                     throw new InvalidOperationException("会话或接收设备标识缺失。");
                 var principal = ValidateController(request);
                 var lifetime = Volatile.Read(ref _privacyScreenStop);
+                var videoEngine = _remote?.Process;
                 var generation = _remoteSession.Heartbeat(request.LeaseId, request.ClientId, request.StreamReady == true,
                     DateTimeOffset.UtcNow, request.FastPrivacyHeartbeat == true, request.BoundedPrivacyHeartbeat == true,
                     lifetime?.Generation == _remoteSession.Generation);
+                if (request.StreamReady == true && videoEngine is not null && _remoteVideo?.Generation != generation)
+                    _remoteVideo = new(generation, videoEngine);
                 if (principal is not null) _remoteController = Controller(request, principal);
                 if (request.StreamReady == true && lifetime?.Generation == generation) lifetime.Heartbeat(_remoteSession.PrivacyTimeoutMs);
                 return new(true, "会话状态已更新。");
@@ -411,6 +414,12 @@ internal sealed partial class HostRuntime
                         // Legacy release and preparation cancellation cannot
                         // erase an ambiguous backend mutation's engine fence.
                         _remoteBackendRelease.EnsureCanPrepareOrRelease();
+                        // A cancelled prepare job has no controller or exit reason. It may be
+                        // a resume of a previously live stream, not a new unused reservation.
+                        if (request.ControllerCredentialId is null && request.ExitReason is null && request.EndBackend is null &&
+                            _remoteVideo?.Generation == _remoteSession.Generation &&
+                            _remoteSession.OwnsLeaseForCleanup(request.LeaseId, request.ClientId))
+                            return new(true, "已取消准备，原串流仍由原设备结束或超时回收。");
                         _remoteSession.End(request.LeaseId,request.ClientId);
                     }
                     await ReconcilePrivacyScreenAsync(cancellationToken);

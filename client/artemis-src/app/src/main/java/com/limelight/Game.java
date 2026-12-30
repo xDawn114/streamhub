@@ -4830,7 +4830,11 @@ public class Game extends AppCompatActivity implements SurfaceHolder.Callback,
                             }
                         }
 
-                        if (isHubManagedSession() && HubSessionLease.transportInterrupted(errorCode)) {
+                        String hint = isHubManagedSession() && hubStartupTrace != null
+                                ? hubStartupTrace.terminationHint(errorCode) : null;
+                        if (hint != null) {
+                            message = hint;
+                        } else if (isHubManagedSession() && HubSessionLease.transportInterrupted(errorCode)) {
                             message = "串流传输中断（" + errorCode + "）。请检查网络与电脑端会话状态，再手动连接。";
                         } else if (portFlags != 0) {
                             message += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +

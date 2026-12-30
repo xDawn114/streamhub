@@ -17,7 +17,7 @@ internal static class Program
   if(args is ["--sidebar-only"]){SidebarLayoutChecks.Run();return;}
   string root=Path.GetFullPath(args.Single());Directory.CreateDirectory(root);
   var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};var checks=new List<string>();var calls=new List<RuntimeRequest>();var typography=new List<object>();var scrollClearance=new List<object>();
-  bool paused=false,available=true,responding=false,receiverAvailable=true,streaming=false,ending=false;var now=DateTimeOffset.UtcNow;
+  bool paused=false,available=true,responding=false,receiverAvailable=true,streaming=false,ending=false,occupied=false;var now=DateTimeOffset.UtcNow;
   var network=new NetworkEngineStatus(false,false,null,"未启用");
   var networkDetails=new NetworkStatus{Error="内置异地连接尚未启动，或后台服务暂时不可用。"};
   var transport=new TransportSettings("lan");bool takeoverAllowed=true;
@@ -48,7 +48,7 @@ internal static class Program
     "binding-start" or "binding-cancel" or "binding-status"=>JsonSerializer.Serialize(binding,RuntimeProtocol.JsonOptions),
     "host-policy-status"=>JsonSerializer.Serialize(new HostPolicySnapshot(),RuntimeProtocol.JsonOptions),
     "receiver-list" or "tablet-request"=>JsonSerializer.Serialize(new ReceiverSnapshot((responding?new TabletReceiver[]{new("fixture-client","TAB001",2560,1600,60,[0,90],now)}:[]).Concat(extraReceivers).ToArray(),tabletRequest),RuntimeProtocol.JsonOptions),_=>null};
-   return Task.FromResult(new RuntimeResponse(true,"隔离状态已更新",new RuntimeStatus("fixture-id","我的电脑",engine with{Running=!paused,Healthy=!paused,Desired=!paused,Streaming=streaming,BackendReleasePending=ending},engine with{Profile="tablet",Running=false,Desired=false,Healthy=false},network,"fixture",root,now,ConnectionsPaused:paused),payload));
+   return Task.FromResult(new RuntimeResponse(true,"隔离状态已更新",new RuntimeStatus("fixture-id","我的电脑",engine with{Running=!paused,Healthy=!paused,Desired=!paused,Streaming=streaming,BackendReleasePending=ending,BackendBusy=occupied},engine with{Profile="tablet",Running=false,Desired=false,Healthy=false},network,"fixture",root,now,ConnectionsPaused:paused),payload));
   });
   var w=new MainWindow(runtime,preferences){Left=-20000,Top=-20000,ShowActivated=false,ShowInTaskbar=false,Width=940,Height=660};
   T N<T>(string n)where T:class=>(T)w.FindName(n);
@@ -173,7 +173,11 @@ internal static class Program
     Save(PopupRoot((FrameworkElement)acceptance.Child),Path.Combine(root,"acceptance-active.png"));acceptance.IsOpen=false;streaming=false;Refresh();
     ending=true;Refresh();Invoke("OpenAcceptance_Click");Pump();
     Check(N<TextBlock>("AcceptanceLabel").Text=="正在结束连接"&&N<Button>("DisconnectActiveButton").IsVisible&&N<Button>("PauseConnectionsButton").Content.ToString()=="断开并暂停连接","unconfirmed cleanup retains explicit local recovery actions");
-    acceptance.IsOpen=false;ending=false;Refresh();
+    acceptance.IsOpen=false;ending=false;occupied=true;Refresh();Invoke("OpenAcceptance_Click");Pump();
+    Check(N<TextBlock>("AcceptanceLabel").Text=="串流引擎占用中"&&N<TextBlock>("HomeSummaryText").Text!="当前无设备连接"&&
+       N<Button>("DisconnectActiveButton").IsVisible,"an occupied backend without live video is not ready and offers local disconnect");
+    Save(PopupRoot((FrameworkElement)acceptance.Child),Path.Combine(root,"acceptance-occupied.png"));
+    acceptance.IsOpen=false;occupied=false;Refresh();
     Check(w.FindName("DevicesNavigation")==null,"local and devices navigation merged");
     Check(N<ItemsControl>("BoundDevicesList").Items.Count==2&&N<ItemsControl>("HistoricalDevicesList").Items.Count==1&&!N<Expander>("DeviceHistoryExpander").IsExpanded,"revoked duplicate stays in collapsed history");
     Check(!Descendants(N<ItemsControl>("BoundDevicesList")).OfType<TextBlock>().Any(t=>t.Text is "主屏" or "副屏" or "剪贴板" or "文件"),"device cards do not mix permission chips with connection status");
@@ -294,7 +298,7 @@ internal static class Program
         N<TextBlock>("BindingRequestText").Text.Contains("附近"), "nearby binding starts with all manual methods collapsed");
     var networkButton=N<Button>("BindingNetworkButton");
     string Hint(NetworkAccessState? access,int profiles){
-        typeof(MainWindow).GetMethod("RenderBindingNetworkHint",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(w,[access,profiles]);
+        typeof(MainWindow).GetMethod("RenderPairingNetworkHints",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(w,[access,profiles]);
         w.UpdateLayout();
         return N<TextBlock>("BindingNetworkText").Text;
     }
@@ -459,13 +463,34 @@ internal static class Program
      now=DateTimeOffset.UtcNow;
      available=true; responding=false; bound=new(false,[]);
      files=new(new(),[],[]);
+     int beforeGuide=calls.Count;
      Refresh(); Async("RefreshDetailsAsync"); Async("DismissFeedback");
      Check(N<Border>("FirstDeviceGuide").IsVisible && !N<TextBlock>("BoundDevicesEmptyText").IsVisible &&
          Descendants(N<Border>("FirstDeviceGuide")).OfType<TextBlock>().Count(t=>t.Text.StartsWith("1　")||t.Text.StartsWith("2　")||t.Text.StartsWith("3　"))==3,
          $"{theme}: the three-step guide appears only after a successful empty list");
      Check(Descendants(N<Border>("FirstDeviceGuide")).OfType<TextBlock>().Count()==3,
          $"{theme}: guide has just one line per step without a second set of headings");
+     var firstNetwork=N<Button>("FirstNetworkButton");
+     var firstHint=N<TextBlock>("FirstNetworkText");
+     Check(calls.Skip(beforeGuide).Any(c=>c.Command=="network-access-status") && firstHint.IsVisible &&
+         firstHint.Text.Contains("无法读取"), $"{theme}: first use reads network policy and distinguishes missing status before binding");
+     Hint(restricted,2);
+     Check(!firstNetwork.IsVisible, $"{theme}: no prompt on a healthy private network");
      Capture($"home-empty-{theme}");
+     Hint(restricted with{AllowPublicLan=true},4);
+     Check(!firstNetwork.IsVisible, $"{theme}: no prompt on an already enabled public network");
+     Hint(restricted,6);
+     Check(firstHint.IsVisible && firstHint.Text.Contains("若绑定使用公用网络"), $"{theme}: mixed networks get conditional advice");
+     Hint(restricted with{FirewallApplied=false},4);
+     Check(firstHint.Text.Contains("未完整应用") && !firstHint.Text.Contains("允许公共网络"), $"{theme}: broken rules do not suggest widening access");
+     Hint(restricted,4);
+     Check(firstNetwork.IsVisible && firstHint.Text.Contains("可信的专用网络") && firstHint.Text.Contains("允许公共网络局域网连接"),
+         $"{theme}: restricted public network names the actual setting and offers a private alternative");
+     Save((FrameworkElement)w.Content, Path.Combine(root,$"home-network-{theme}.png"));
+     firstNetwork.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();
+     Check(pages.SelectedItem==N<TabItem>("SettingsPage") && N<TabControl>("SettingsCategories").SelectedItem==N<TabItem>("NetworkSettingsCategory")
+         && N<CheckBox>("PublicLanAccessCheck").IsVisible && !calls.Skip(beforeGuide).Any(c=>c.Command is "network-access-save" or "network-access-refresh" or "network-takeover" or "binding-start" or "binding-cancel"),
+         $"{theme}: first network link only opens settings, without creating a code or applying policy");
      pages.SelectedItem=N<TabItem>("FilesPage"); Pump();
      var filePicker=N<ComboBox>("FileDeviceBox");
      var emptySelection=(TextBlock)filePicker.Template.FindName("EmptySelection",filePicker);
@@ -483,6 +508,7 @@ internal static class Program
          && N<Border>("HomeDeviceCard").Child is Grid, $"{theme}: no decorative gradient or nested panel over the card");
      Invoke("OpenDevices_Click"); Pump();
      Async("DismissFeedback");
+     Check(!firstNetwork.IsVisible, $"{theme}: binding has no second network action behind the dialog");
      Check(N<TextBlock>("BindingCodeText").IsVisible && !N<Expander>("ManualBinding").IsExpanded,
          $"{theme}: reopening starts at nearby pairing, not the previously expanded manual method");
      Check(N<TextBlock>("BindingCodeText").Foreground==w.FindResource("TextPrimary"),
@@ -512,7 +538,7 @@ internal static class Program
         new("sent","fixture-client","download","旅行计划.pdf",262144,"",262144,State:"completed")]);
      Async("RefreshDetailsAsync");
      Async("DismissFeedback");
-     Check(!N<Border>("FirstDeviceGuide").IsVisible && (bool)P(Device("active-device-123456"),"CanConnect") &&
+     Check(!firstNetwork.IsVisible && !N<Border>("FirstDeviceGuide").IsVisible && (bool)P(Device("active-device-123456"),"CanConnect") &&
          (string)P(Device("active-device-123456"),"AccessSummary")=="已授权：远程桌面、无线副屏、文件、剪贴板",
          $"{theme}: connected receiver shows authorized device actions, not the empty guide");
      Capture($"home-bound-{theme}");

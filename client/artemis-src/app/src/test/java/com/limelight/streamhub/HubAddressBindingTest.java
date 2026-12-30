@@ -29,6 +29,7 @@ public class HubAddressBindingTest {
         IOException timeout = new java.net.SocketTimeoutException("connect failed after 3000ms");
         IOException translated = HubLocalBinding.connectionError(timeout, HubLocalBinding.Step.NEARBY);
         assertTrue(translated.getMessage().contains("USB 网络共享"));
+        assertTrue(translated.getMessage().contains("「网络访问」"));
         assertFalse(translated.getMessage().contains("3000ms"));
         assertSame(timeout, translated.getCause());
         IOException denied = new IOException("短码无效，请重新生成。");

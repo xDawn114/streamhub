@@ -859,6 +859,58 @@ public class HubRemoteControlsViewTest implements RtInputToolbar.Callbacks {
     }
 
     @Test @Config(qualifiers = "w900dp-h480dp-land-mdpi")
+    public void sideGripMovesBothAxesWithoutClickAndRemembersEachDockSeparately() {
+        preferences.edit().putString("landscape_quick_bar_position", "left").commit();
+        toolbar.refreshLayout();
+        settle();
+        Rect initial = bounds(button("≡"));
+        dragHandle("≡", 226, 14);
+        Rect moved = bounds(button("≡"));
+        assertEquals(initial.left + 226, moved.left);
+        assertEquals(initial.top + 14, moved.top);
+        assertTrue(button("键盘").isShown());
+        assertTrue(events.isEmpty());
+        preferences.edit().putString("landscape_quick_bar_position", "right").commit();
+        toolbar.refreshLayout();
+        settle();
+        Rect right = bounds(button("≡"));
+        assertTrue(right.left > root.getWidth() / 2);
+        dragHandle("≡", -140, -12);
+        assertEquals(right.left - 140, bounds(button("≡")).left);
+        preferences.edit().putString("landscape_quick_bar_position", "left").commit();
+        toolbar.dispose();
+        toolbar = new RtInputToolbar(controller.get(), root, this);
+        toolbar.refreshLayout();
+        settle();
+        assertEquals(moved, bounds(button("≡")));
+        tap(button("≡"));
+        settle();
+        assertNull(find(root, "键盘"));
+        assertTrue(bounds(button("≡")).width() >= 48);
+        tap(button("≡"));
+        settle();
+        assertEquals(moved, bounds(button("≡")));
+        assertTrue(events.isEmpty());
+    }
+
+    @Test @Config(qualifiers = "w780dp-h360dp-land-mdpi")
+    public void shortPhoneSideBarLeavesRoomToMoveAndClampsWithoutLosingItsAnchor() {
+        preferences.edit().putString("landscape_quick_bar_position", "left").commit();
+        toolbar.refreshLayout();
+        settle();
+        Rect origin = bounds(button("≡"));
+        assertEquals(6 * 48, bounds((View) button("≡").getParent()).height());
+        dragHandle("≡", 90, -100);
+        Rect moved = bounds(button("≡"));
+        assertTrue(moved.top < origin.top && moved.top >= 8);
+        assertEquals(origin.left + 90, moved.left);
+        ime(true, 160, 160);
+        ime(false, 0, 0);
+        assertEquals(moved, bounds(button("≡")));
+        assertTrue(events.isEmpty());
+    }
+
+    @Test @Config(qualifiers = "w900dp-h480dp-land-mdpi")
     public void sideQuickBarScrollRangeEndsOnWholeShortcutRows() {
         preferences.edit().putString("landscape_quick_bar_position", "left").commit();
         root.measure(View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),

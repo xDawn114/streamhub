@@ -25,6 +25,21 @@ public class HubConnectionFeedbackTest {
     private final HubConnectionFeedback feedback = new HubConnectionFeedback(messages::add);
     private static final String PRIVATE = "192.0.2.55 user@example.invalid token=secret";
 
+    @Test public void cleanupFailuresDoNotMistakeReceiptLossForAnotherActiveUser() {
+        feedback.selected("remote");
+        String timeout = feedback.failure(new SocketTimeoutException(PRIVATE)).getMessage();
+        assertTrue(timeout.contains("网络") && timeout.contains("未提交新连接"));
+        for (int code : new int[]{409, 503, 504}) {
+            String result = feedback.failure(new HubFileRetryPolicy.HttpFailure(code, PRIVATE)).getMessage();
+            assertTrue(result.contains("确认"));
+            assertFalse(result.contains("其他连接") || result.contains("secret"));
+        }
+        String denied = feedback.failure(new HubFileRetryPolicy.HttpFailure(403, PRIVATE)).getMessage();
+        assertTrue(denied.contains("授权"));
+        assertFalse(denied.contains("secret"));
+        assertTrue(feedback.hostFailure("原远控会话已结束，请重新连接。", "checking").getMessage().contains("失效"));
+    }
+
     @Test public void codeAndConfirmationFailuresKeepTheirOwnRecoverySteps() {
         String missing = HubConnectionFeedback.bindingReply("请先在电脑端生成六位短码，再通过地址绑定。");
         assertTrue(missing.contains("绑定设备"));

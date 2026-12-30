@@ -326,6 +326,10 @@ public class HubQuickBarEditorTest {
             assertNull(find(section, "系统快捷键"));
             assertNull(find(section, "输出设备"));
             assertNull(find(section, "屏幕键盘布局"));
+            row(section, "编辑常用快捷键").performClick();
+            assertNotNull(find(root(latest()), "常用组合 ▾"));
+            press(latest(), AlertDialog.BUTTON_NEGATIVE);
+            assertFalse(HubQuickBarModel.prefs(activity).contains(HubQuickBarModel.MENU_PREF));
             row(section, "编辑快捷栏").performClick();
             AlertDialog editor = latest();
             assertTrue(editor.isShowing());
@@ -449,6 +453,96 @@ public class HubQuickBarEditorTest {
 
     private static View row(View section, String name) {
         return (View) find(section, name).getParent().getParent();
+    }
+
+    @Test public void tapPickerEditsBothSectionsAndCopiesTheSavedChordToTheBar() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            int[] saved = {0};
+            AlertDialog editor = HubQuickBarEditor.showMenu(activity, true, 0, () -> saved[0]++);
+            press(editor, AlertDialog.BUTTON_NEUTRAL);
+            AlertDialog combo = latest();
+            field(combo, "按钮名称").setText("命令面板");
+            click(combo, "字母");
+            click(combo, "P");
+            press(combo, AlertDialog.BUTTON_POSITIVE);
+            assertNotNull(field(combo, "组合键").getError());
+            click(combo, "Ctrl");
+            click(combo, "Alt");
+            click(combo, "Alt");
+            click(combo, "Shift");
+            assertEquals("Ctrl+Shift+P", field(combo, "组合键").getText().toString());
+            press(combo, AlertDialog.BUTTON_POSITIVE);
+            click(editor, "上移命令面板");
+            click(editor, "常用组合 ▾");
+            choose("常用按键");
+            click(editor, "回车 · Enter");
+            AlertDialog key = latest();
+            field(key, "按钮名称").setText("");
+            click(key, "F 键");
+            click(key, "F9");
+            click(key, "F12");
+            assertEquals("F12", field(key, "按键").getText().toString());
+            press(key, AlertDialog.BUTTON_POSITIVE);
+            click(editor, "上移F12");
+            assertFalse(HubQuickBarModel.prefs(activity).contains(HubQuickBarModel.MENU_PREF));
+            press(editor, AlertDialog.BUTTON_POSITIVE);
+            assertEquals(1, saved[0]);
+            HubQuickBarModel menu = HubQuickBarModel.loadMenu(activity);
+            assertEquals("命令面板", menu.groups.get(0).items.get(9).name);
+            assertArrayEquals(new int[]{0x7B}, menu.groups.get(1).items.get(0).keys);
+            assertEquals("F12", menu.groups.get(1).items.get(0).label());
+            assertFalse(HubQuickBarModel.prefs(activity).contains(HubQuickBarModel.PREF));
+            AlertDialog bar = HubQuickBarEditor.show(activity, () -> {});
+            press(bar, AlertDialog.BUTTON_NEUTRAL);
+            choose("常用 · 命令面板 · Ctrl+Shift+P");
+            press(latest(), AlertDialog.BUTTON_POSITIVE);
+            press(bar, AlertDialog.BUTTON_POSITIVE);
+            assertArrayEquals(new int[]{0xA2, 0xA0, 'P'}, HubQuickBarModel.load(activity).activeGroup().items.get(9).keys);
+            assertNull(shadowOf(activity).getNextStartedActivity());
+        }
+    }
+
+    @Test public void restoreRequiresSavingAndOnlyResetsTheSelectedSection() throws Exception {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            HubQuickBarModel menu = HubQuickBarModel.loadMenu(activity);
+            menu.groups.get(0).items.clear();
+            menu.groups.get(1).items.remove(0);
+            assertTrue(menu.save(activity));
+            for (boolean save : new boolean[]{false, true}) {
+                AlertDialog editor = HubQuickBarEditor.showMenu(activity, false, 0, () -> assertTrue(save));
+                click(editor, "恢复默认");
+                press(latest(), AlertDialog.BUTTON_POSITIVE);
+                assertNotNull(find(root(editor), "切换窗口 · Alt+Tab"));
+                press(editor, save ? AlertDialog.BUTTON_POSITIVE : AlertDialog.BUTTON_NEGATIVE);
+                menu = HubQuickBarModel.loadMenu(activity);
+                assertEquals(save ? 10 : 0, menu.groups.get(0).items.size());
+                assertEquals(11, menu.groups.get(1).items.size());
+            }
+        }
+    }
+
+    @Test public void changingAChordReflectsManualInputAndDoesNotCommitACancelledDelete() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            AlertDialog editor = HubQuickBarEditor.showMenu(activity, true, 0, () -> fail("cancelled"));
+            click(editor, "复制 · Ctrl+C");
+            AlertDialog form = latest();
+            assertTrue(find(root(form), "Ctrl").isSelected());
+            assertTrue(find(root(form), "C").isSelected());
+            field(form, "组合键").setText("Win+2");
+            assertFalse(find(root(form), "Ctrl").isSelected());
+            assertTrue(find(root(form), "Win").isSelected());
+            click(form, "123 #");
+            assertTrue(find(root(form), "选择按键 2").isSelected());
+            click(form, "选择按键 =");
+            assertEquals("Win+=", field(form, "组合键").getText().toString());
+            press(form, AlertDialog.BUTTON_NEUTRAL);
+            assertNull(find(root(editor), "复制 · Ctrl+C"));
+            press(editor, AlertDialog.BUTTON_NEGATIVE);
+            assertFalse(HubQuickBarModel.prefs(activity).contains(HubQuickBarModel.MENU_PREF));
+        }
     }
 
     private static AlertDialog latest() {

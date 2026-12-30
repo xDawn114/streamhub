@@ -1,6 +1,7 @@
 package com.limelight.streamhub;
 
 import com.limelight.streamhub.networking.HubNetworkProviderSession;
+import com.limelight.nvstream.jni.MoonBridge;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,6 +15,9 @@ final class HubConnectionFeedback {
             "等待电脑确认超时。请在电脑重新生成短码，校验码一致后点「允许绑定」。";
     private static final String PAUSED = "电脑已暂停接受连接，请在电脑顶栏点「恢复接受连接」。";
     private static final String CLONED = "副屏处于复制模式，请在电脑显示设置中断开虚拟屏后重试。";
+    private static final String ACTIVE = "电脑有未结束的串流，请先在原设备断开，再重试。";
+    private static final String ENDING = "电脑正在结束上次连接，请稍后重试。";
+    private static final String BUSY = "串流引擎仍被占用，未确认有设备正在使用。请稍后重试；若持续占用，在电脑端断开后重连。";
 
     enum Step {
         PROBE("验证绑定", "请核对已绑定电脑和连接通道。"),
@@ -22,7 +26,10 @@ final class HubConnectionFeedback {
         TUNNEL("建立异地通道", "请打开“账号与连接”，检查登录状态并允许 VPN 连接。"),
         REMOTE("验证异地地址", "请确认两端已加入同一账号网络。"),
         RETRY("刷新异地地址", "请在电脑端开启异地连接后重试。"),
-        PREVIOUS("检查上次会话", "请在电脑端确认上次连接已结束后重试。"),
+        PREVIOUS("检查上次会话", "未收到上次连接的结束确认。网络恢复后，请在原设备重新连接。"),
+        DRAIN("等待电脑释放串流", ENDING),
+        OCCUPIED("检查电脑占用", ACTIVE),
+        ENGINE_BUSY("检查串流引擎", BUSY),
         SCREEN("读取屏幕参数", "请检查所选分辨率和屏幕方向。"),
         RECOVERY("核对电脑上的原会话", "请在电脑端检查原会话状态，确认后手动连接。"),
         SUBMIT("提交连接请求", "请先在电脑端确认是否已收到请求，再重试。"),
@@ -88,10 +95,9 @@ final class HubConnectionFeedback {
     static String computerStatus(JSONObject info, boolean receiverEnabled) {
         if (Boolean.TRUE.equals(info.opt("connectionsPaused"))) return PAUSED;
         JSONObject remote = info.optJSONObject("remote"), tablet = info.optJSONObject("tablet");
-        if (remote != null && Boolean.TRUE.equals(remote.opt("backendReleasePending")))
-            return "电脑正在结束上次连接，请等断开后再试。";
-        if (busy(remote) || busy(tablet))
-            return "电脑仍有未结束的串流，请在电脑顶栏断开后重试。";
+        Step blocking = blocker(remote);
+        if (blocking == null) blocking = blocker(tablet);
+        if (blocking != null) return blocking.action;
         if (tablet != null && Boolean.TRUE.equals(tablet.opt("tabletDisplayCloned"))) return CLONED;
         if (tablet != null && Boolean.TRUE.equals(tablet.opt("desktopCleanupPending")))
             return "电脑正在回收副屏，请稍后重试。";
@@ -106,9 +112,18 @@ final class HubConnectionFeedback {
         return status;
     }
 
-    private static boolean busy(JSONObject engine) {
-        return engine != null && (Boolean.TRUE.equals(engine.opt("backendBusy"))
-                || Boolean.TRUE.equals(engine.opt("streaming")));
+    private static Step blocker(JSONObject engine) {
+        if (engine == null) return null;
+        if (engine.optBoolean("backendReleasePending")) return Step.DRAIN;
+        if (engine.optBoolean("streaming")) return Step.OCCUPIED;
+        return engine.optBoolean("backendBusy") ? Step.ENGINE_BUSY : null;
+    }
+
+    void requireAvailable(JSONObject engine) throws Issue {
+        Step blocking = blocker(engine);
+        if (blocking == null) return;
+        step = blocking;
+        throw issue(step.action);
     }
 
     void begin(String link) {
@@ -173,6 +188,16 @@ final class HubConnectionFeedback {
         if (last != Step.WAIT) step = last;
         if (tabletModeRejected(response)) return issue("电脑未能应用副屏尺寸，请重新连接并使用自动中档。");
         switch (response) {
+            case "原远控会话已结束，请重新连接。":
+            case "会话已取消，请重新连接。":
+                return issue("原会话已失效，请返回首页重新连接。");
+            case "正在确认上次远控会话已结束，请重试结束请求后再连接。":
+            case "上次远控会话正在回收，请先确认结束。":
+                return issue(ENDING);
+            case "串流尚未结束，未更改编码设置，请稍后重新连接。":
+                return issue(BUSY);
+            case "已有设备正在连接或串流，请先结束当前会话。":
+                return issue("已有设备正在连接或串流，请先在原设备取消连接或断开。");
             case "电脑正在串流，请先断开当前会话再切换模式。":
             case "副屏正在使用，请先断开当前会话。":
                 return issue("电脑已有串流，请在电脑端断开当前会话后重试。");
@@ -212,6 +237,9 @@ final class HubConnectionFeedback {
 
     static String sessionHint(JSONObject record) {
         JSONObject phases = record.optJSONObject("phases");
+        if (phases != null && phases.optLong("previous-stop-timeout", -1) >= 0)
+            return stopTimeout(phases.optLong("previous-stop-remote", -1) >= 0
+                    || phases.optLong("previous-stop-tablet", -1) >= 0, phases.optLong("previous-stop-quit", -1) >= 0);
         String failure = failureHint(phases);
         if (failure != null) return failure;
 
@@ -220,16 +248,42 @@ final class HubConnectionFeedback {
         String trace = record.optString("traceId", "");
         if (end == null || trace.isEmpty() || !trace.equals(end.optString("traceId"))
                 || !(end.opt("code") instanceof Number) || end.optInt("code") == 0) return null;
-        if (end.optInt("heartbeatFailures") > 0)
-            return "中断前的连接检查失败。请确认电脑在线，再重新连接。";
-        if (phases != null && phases.optLong("first-frame", -1) >= 0)
-            return "画面显示后串流中断。请检查两端网络，再重新连接。";
+        int code = end.optInt("code");
+        if (code == MoonBridge.ML_ERROR_PROTECTED_CONTENT)
+            return "电脑报告了受保护的内容，请关闭受保护的播放窗口后重试。";
         JSONObject media = record.optJSONObject("mediaEventsMs");
-        if (media != null && media.optLong("decoder-config-failed", -1) >= 0)
+        if (code == MoonBridge.ML_ERROR_FRAME_CONVERSION)
+            return "电脑端视频编码失败，请降低分辨率或关闭 HDR 后重试。";
+        if (media != null && media.optLong("decoder-config-failed", -1) >= 0) {
+            if (end.optInt("heartbeatFailures") > 0)
+                return "解码器启动失败，连接检查也未通过。请先检查网络，再降低分辨率重试。";
             return "解码器启动失败。请降低分辨率或切换解码方式后重试。";
+        }
+        if (end.optInt("heartbeatFailures") > 0)
+            return "中断前电脑未正常回应连接检查。请确认两端联网，网络恢复后重新连接。";
+        if (code == MoonBridge.ML_ERROR_NO_VIDEO_TRAFFIC)
+            return "已连上电脑，但没有收到视频数据。请检查两端网络和电脑端网络访问设置。";
+        if (code == MoonBridge.ML_ERROR_NO_VIDEO_FRAME)
+            return "没有收到完整视频帧。请切换稳定网络，或降低画质后重试。";
+        if (phases != null && phases.optLong("first-frame", -1) >= 0) {
+            if (HubSessionLease.transportInterrupted(code)) {
+                boolean remote = "remote".equals(end.optString("route"));
+                long age = end.optLong("heartbeatAgeMs", -1);
+                return (age >= 0 && age < 3000 ? "中断前电脑仍有回应，" : "")
+                        + (remote ? "异地串流中断。请确认移动数据或 Wi-Fi 可用，再重连。"
+                                  : "串流中断。请检查连接通道后重试。");
+            }
+            return "画面显示后串流中断。请检查电脑端串流状态后重试。";
+        }
         if (media != null && media.optLong("first-video-packet", -1) >= 0)
             return "已收到视频，但首帧未显示。请检查电脑端串流状态后重试。";
         return "首帧显示前串流中断。请先检查连接，再重试。";
+    }
+
+    static String stopTimeout(boolean waitingForHost, boolean quittingTablet) {
+        if (waitingForHost) return "上次串流还在等待电脑确认结束，请在网络恢复后重连。";
+        if (quittingTablet) return "上次串流的副屏视频尚未关闭，请稍后重试。";
+        return "本机还在停止上次串流，请稍后重试。若持续卡住，请重新打开 InPalm。";
     }
 
     static String failureHint(JSONObject phases) {
@@ -295,7 +349,18 @@ final class HubConnectionFeedback {
         if (error instanceof HubTransportProbe.Failure && !misses.isEmpty()) return issueFromLastProbe();
         HubTransportProbe.Evidence evidence = new HubTransportProbe.Evidence(error);
         if (step == Step.RECOVERY && evidence.status == 409 && !evidence.identity)
-            return issue("电脑未能确认原会话，请检查电脑端串流状态后手动连接。");
+            return issue("电脑未确认原会话仍有效，已停止自动恢复。请返回首页手动连接。");
+        if ((step == Step.PREVIOUS || step == Step.DRAIN) && !evidence.identity && !evidence.denied) {
+            if (evidence.status == 409) return issue("电脑尚未确认上次会话已释放，请稍后在原设备重试。");
+            if (evidence.status == 503 || evidence.status == 504)
+                return issue("电脑已响应，但未确认串流引擎已关闭。请稍后重试；仍失败时在电脑端断开。");
+            if (evidence.network)
+                return issue("核对上次连接时网络中断或超时。请等网络恢复后重连，未提交新连接。");
+            if (evidence.status == 0 && "上次连接尚未结束，请稍后重试。".equals(error.getMessage()))
+                return issue("本机仍有连接正在运行或退出，请等它结束后重试。");
+            if (evidence.status == 0 && "电脑未确认本次会话已结束，请重试。".equals(error.getMessage()))
+                return issue("电脑返回的结束确认与上次连接不符，请检查两端版本后重试。");
+        }
         if (evidence.denied || evidence.identity || evidence.status >= 400)
             return issue(evidence.explanation(route));
         if (step == Step.TUNNEL) {

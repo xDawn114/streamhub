@@ -38,6 +38,12 @@ internal sealed class RemoteBackendRelease
     private readonly Queue<(string Lease, string Client)> _completedOrder = new();
     internal bool Pending => _release is not null || _exiting.Count != 0;
 
+    // A supervisor may only finish a proven close by reading FREE. It must not
+    // repeat an uncertain mutation or consume a user's pending lock-on-exit.
+    internal bool CanFinishReadback(object engine, long generation) =>
+        _exiting.Count == 0 && _release is { Acknowledged: true, LockOnExit: false } release &&
+        ReferenceEquals(release.Engine, engine) && release.Generation == generation;
+
     internal RemoteBackendRelease(string? receiptPath = null)
     {
         _receiptPath = receiptPath;

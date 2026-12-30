@@ -1937,6 +1937,10 @@ public final class HubActivity extends Activity {
                         if ((remote != null && remote.optBoolean("streaming"))
                                 || (tablet != null && tablet.optBoolean("streaming")))
                             mediaState = " · 正在串流";
+                        else if (remote != null && remote.optBoolean("backendReleasePending"))
+                            mediaState = " · 正在结束连接";
+                        else if (remote != null && remote.optBoolean("backendBusy"))
+                            mediaState = " · 串流引擎占用中";
                         else if (tablet != null && tablet.optBoolean("desktopCleanupPending"))
                             mediaState =
                                     tablet.optBoolean("tabletDisplayCloned")
@@ -2475,7 +2479,7 @@ public final class HubActivity extends Activity {
         bindingCodeInput.setSelectAllOnFocus(true);
         button(binding, "核对校验码", true, v -> submitAddressBinding());
         gap(binding, 16);
-        binding.addView(label("短码见电脑端「绑定设备」", 14, MUTED));
+        binding.addView(label("短码见电脑端「绑定设备」。如有网络访问提醒，请先检查。", 14, MUTED));
         bindingSummary = label("", 13, MUTED);
         bindingSummary.setPadding(0, dp(8), 0, 0);
         binding.addView(bindingSummary);

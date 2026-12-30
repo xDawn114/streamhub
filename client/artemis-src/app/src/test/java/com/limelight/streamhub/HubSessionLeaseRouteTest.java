@@ -517,6 +517,28 @@ public class HubSessionLeaseRouteTest {
         assertEquals(1, events("event=remote-end-receipt source=presence").size());
     }
 
+    @Test public void acknowledgedButBusyReleaseRetriesOnlyTheOriginalReceipt() throws Exception {
+        disconnectAfterTimeouts(3, new SocketTimeoutException(), false, false, false, 1);
+        HubControlClient control = mock(HubControlClient.class);
+        when(control.requestSessionEnd(any())).thenThrow(new HubFileRetryPolicy.HttpFailure(
+                409, "串流应用关闭已确认，但电脑仍未确认空闲，请重试结束请求。")).thenReturn(new JSONObject());
+        assertTrue(HubSessionLease.retryPending(context, control, idleBusyHost(), () -> {}));
+        verify(control, times(2)).requestSessionEnd(argThat(body -> body.optBoolean("endBackend")
+                && "route-client".equals(body.optString("clientId")) && "internal".equals(body.optString("exitReason"))
+                && "route-lease".equals(body.optString("leaseId"))));
+        assertFalse(HubSessionLease.bindingChangeBlocked(context));
+    }
+
+    @Test public void unconfirmedCloseNeverCausesBlindRetryOrRetiresTheRecord() throws Exception {
+        disconnectAfterTimeouts(3, new SocketTimeoutException(), false, false, false, 1);
+        HubControlClient control = mock(HubControlClient.class);
+        when(control.requestSessionEnd(any())).thenThrow(new HubFileRetryPolicy.HttpFailure(409, "unknown"));
+        assertThrows(IOException.class, () -> HubSessionLease.retryPending(context, control, idleBusyHost(), () -> {}));
+        verify(control).requestSessionEnd(any());
+        assertTrue(HubSessionLease.bindingChangeBlocked(context));
+        assertTrue(HubSessionLease.retryPending(context, mock(HubControlClient.class), remoteInfo(), () -> {}));
+    }
+
     @Test public void failedPresenceEndKeepsDurableRecordWithoutAnAutomaticRetryLoop() throws Exception {
         disconnectAfterTimeouts(3, new SocketTimeoutException(), false, false, false, 1);
         HubControlClient control = mock(HubControlClient.class);

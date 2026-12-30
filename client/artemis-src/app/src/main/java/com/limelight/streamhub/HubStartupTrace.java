@@ -30,6 +30,18 @@ public final class HubStartupTrace {
         return !id.isEmpty() && id.equals(HubSessionDiagnostics.traceId(context));
     }
 
+    public String terminationHint(int code) {
+        if (id.isEmpty()) return null;
+        try {
+            org.json.JSONObject record = new org.json.JSONObject(HubSessionDiagnostics.read(context));
+            org.json.JSONObject end = record.optJSONObject("termination");
+            if (!id.equals(record.optString("traceId")) || end == null || end.optInt("code") != code) return null;
+            return HubConnectionFeedback.sessionHint(record);
+        } catch (org.json.JSONException ignored) {
+            return null;
+        }
+    }
+
     // Recovery still belongs to this trace after the decoder has stopped producing usable frames.
     public boolean mediaEnded() { return mediaEnded; }
     public boolean acceptsMedia() { return !mediaEnded && isCurrent(); }

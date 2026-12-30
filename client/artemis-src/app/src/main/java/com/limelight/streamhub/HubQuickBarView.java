@@ -29,7 +29,7 @@ final class HubQuickBarView {
     private final RtInputToolbar toolbar;
     private final RtInputToolbar.Callbacks callbacks;
     private final HubDialogFocus menuFocus;
-    private final HubToolbarPosition position, floatingPosition, landscapePosition;
+    private final HubToolbarPosition position, floatingPosition, leftPosition, rightPosition;
     private HubToolbarPosition activePosition;
     private final FrameLayout shell;
     private final LinearLayout bar, keys;
@@ -56,7 +56,8 @@ final class HubQuickBarView {
         menuFocus = new HubDialogFocus(activity);
         position = new HubToolbarPosition(activity, prefs, toolbar::refreshLayout, "quick_bar");
         floatingPosition = new HubToolbarPosition(activity, prefs, toolbar::refreshLayout, "quick_bar_floating_ime");
-        landscapePosition = new HubToolbarPosition(activity, prefs, toolbar::refreshLayout, "quick_bar_landscape");
+        leftPosition = new HubToolbarPosition(activity, prefs, toolbar::refreshLayout, "quick_bar_left");
+        rightPosition = new HubToolbarPosition(activity, prefs, toolbar::refreshLayout, "quick_bar_right");
         shell = new FrameLayout(activity);
         shell.setClipChildren(false);
         shell.setClipToPadding(false);
@@ -109,13 +110,6 @@ final class HubQuickBarView {
             }
         };
         verticalScroll.setVerticalScrollBarEnabled(false);
-        verticalScroll.addOnLayoutChangeListener((view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) -> {
-            int rowHeight = toolbar.dp(48);
-            int bottomPadding = (bottom - top) % rowHeight;
-            if (view.getPaddingBottom() != bottomPadding)
-                view.setPadding(0, view.getPaddingTop(), 0, bottomPadding);
-        });
         more = button("⋯", this::menu);
         more.setContentDescription("传输与剪贴板，长按编辑快捷栏");
         more.setTextSize(20);
@@ -235,7 +229,7 @@ final class HubQuickBarView {
             more.setSingleLine(false);
             keyboard.setMaxLines(2);
             image.setMaxLines(2);
-            bar.addView(grip, new LinearLayout.LayoutParams(-1, toolbar.dp(44)));
+            bar.addView(grip, new LinearLayout.LayoutParams(-1, toolbar.dp(48)));
             bar.addView(keyboard, new LinearLayout.LayoutParams(-1, toolbar.dp(48)));
             bar.addView(image, new LinearLayout.LayoutParams(-1, toolbar.dp(48)));
             bar.addView(verticalScroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -342,10 +336,10 @@ final class HubQuickBarView {
             boolean floatingIme) {
         boolean landscape = activity.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         String dock = HubWindowLayout.landscapeDockPosition(activity);
-        if (!"left".equals(dock) && !"right".equals(dock) && !"bottom".equals(dock)) dock = "left";
         boolean sideDock = landscape && ("left".equals(dock) || "right".equals(dock));
         int margin = toolbar.dp(12);
-        if (sideDock && safe.height < toolbar.dp(188) + 2 * margin) sideDock = false;
+        int rowHeight = toolbar.dp(48);
+        if (sideDock && safe.height < 5 * rowHeight + 2 * margin) sideDock = false;
         // Keep the shell inset stable while the IME changes the usable frame; only its anchor moves.
         margin = toolbar.dp(sideDock ? 12 : keyboardVisible && !floatingIme ? 0 : 8);
         boolean orientationChanged = vertical != sideDock;
@@ -361,8 +355,9 @@ final class HubQuickBarView {
             return null;
         }
         if (shell.getParent() == null) parent.addView(shell, new FrameLayout.LayoutParams(0, 0));
-        HubToolbarPosition nextPosition = floatingIme ? floatingPosition
-                : sideDock ? landscapePosition : position;
+        // Dock settings pick the initial anchor, not a constraint on each drag frame.
+        HubToolbarPosition nextPosition = floatingIme ? floatingPosition : !sideDock ? position
+                : "right".equals(dock) ? rightPosition : leftPosition;
         if (activePosition != null && (activePosition != nextPosition || ime != keyboardVisible))
             cancelBarGesture();
         activePosition = nextPosition;
@@ -379,10 +374,11 @@ final class HubQuickBarView {
         scroll.setVisibility(visibility);
         verticalScroll.setVisibility(visibility);
         more.setVisibility(visibility);
-        int width = vertical ? toolbar.dp(folded ? 44 : 76)
+        int width = vertical ? toolbar.dp(folded ? 48 : 76)
                 : Math.min(safe.width - 2 * margin, toolbar.dp(folded ? 44 : 760));
-        int height = vertical ? Math.min(safe.height - 2 * margin, toolbar.dp(folded ? 44 : 400))
-                : toolbar.dp(48);
+        // Leave travel on short phones; keep four fixed buttons and only whole shortcut rows.
+        int rows = Math.max(5, Math.min(8, (safe.height - 2 * margin - toolbar.dp(24)) / rowHeight));
+        int height = vertical && !folded ? rows * rowHeight : rowHeight;
         int shellWidth = width + 2 * margin, shellHeight = height + 2 * margin;
         int defaultX = sideDock && "right".equals(dock) ? safe.x + safe.width - shellWidth
                 : sideDock ? safe.x : safe.x + (safe.width - shellWidth) / 2;
@@ -390,11 +386,9 @@ final class HubQuickBarView {
         int defaultY = sideDock ? safe.y + (safe.height - shellHeight) / 2
                 : floatingIme ? safe.y + edgeInset - margin
                         : safe.y + safe.height - shellHeight + margin - edgeInset;
-        boolean pinnedLandscape = landscape && sideDock && !floatingIme;
-        int placedX = pinnedLandscape ? defaultX : Math.round(activePosition.anchorX(defaultX));
-        int placedY = pinnedLandscape ? defaultY : Math.round(activePosition.anchorY(defaultY));
         HubOverlayPlacement.Box shellBox = HubOverlayPlacement.anchor(
-                placedX, placedY, shellWidth, shellHeight, safe);
+                Math.round(activePosition.anchorX(defaultX)), Math.round(activePosition.anchorY(defaultY)),
+                shellWidth, shellHeight, safe);
         int above = shellBox.y - safe.y, below = safe.y + safe.height - shellBox.y - shellHeight;
         if (!vertical && !folded && above < shellHeight && below < shellHeight)
             shellBox = HubOverlayPlacement.anchor(shellBox.x,

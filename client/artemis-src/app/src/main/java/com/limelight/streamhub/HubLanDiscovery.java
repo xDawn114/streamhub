@@ -83,7 +83,7 @@ public final class HubLanDiscovery {
         if ("尚未查找".equals(stats.state)) return "请先在电脑打开「绑定设备」，再查找附近电脑。";
         if ("没有可用的局域网接口".equals(stats.state))
             return "未找到可用的局域网。请连接电脑所在的 Wi-Fi 或开启 USB 网络共享，再点「重新查找」。";
-        return "没找到附近电脑。请确认两端在同一网络，电脑已打开「绑定设备」，再点「重新查找」。";
+        return "没找到附近电脑。请确认两端在同一网络，打开电脑端「绑定设备」，按网络访问提示检查后点「重新查找」。";
     }
 
     private final NsdManager manager;

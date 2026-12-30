@@ -261,11 +261,11 @@ await using(var resizeApi=new ControlApiServer(ipc,(_,_,_)=>throw new Exception(
         return Task.FromResult(request.Command is "remote-reconfigure" or "remote-release" && (request.LeaseId!="lease-owner" || request.ClientId!="client-owner")
             ?new RuntimeResponse(false,"not owner",ErrorStatus:409):new RuntimeResponse(true,"ok",sessionStatus));
     };
-    async Task<(int Status,string Body)> Resize(string lease, int width=1280, int height=800) {
+    async Task<(int Status,string Body)> Resize(string lease, int width=1280, int height=800, bool resize=true) {
         var context=new DefaultHttpContext(); context.Connection.RemoteIpAddress=IPAddress.Parse("192.0.2.69");
         context.Request.Method="POST";context.Request.Path="/v1/prepare";context.Request.ContentType="application/json";
         context.Request.Headers.Authorization="Bearer "+Convert.ToHexString(bearer);
-        var body=JsonSerializer.SerializeToUtf8Bytes(new{mode="remote",leaseId=lease,clientId="client-owner",width,height,refreshRate=60,streamSizeOverride=true});
+        var body=JsonSerializer.SerializeToUtf8Bytes(new{mode="remote",leaseId=lease,clientId="client-owner",width,height,refreshRate=60,streamSizeOverride=resize});
         context.Request.ContentLength=body.Length;context.Request.Body=new MemoryStream(body);context.Response.Body=new MemoryStream();
         await (Task)handler.Invoke(resizeApi,[context])!;
         return(context.Response.StatusCode,Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()));
@@ -277,6 +277,16 @@ await using(var resizeApi=new ControlApiServer(ipc,(_,_,_)=>throw new Exception(
     using(var json=JsonDocument.Parse(resized.Body)) Check(resized.Status==200 && json.RootElement.GetProperty("width").GetInt32()==1280 && json.RootElement.GetProperty("nativeWidth").GetInt32()==2560,
         "immediate stream size is negotiated separately from physical desktop size");
     Check(!requests.Contains("stop") && !requests.Contains("restart"),"resolution reconfiguration preserves the healthy engine");
+    requests.Clear();
+    var recovered = await Resize("lease-owner", resize:false);
+    using (var json = JsonDocument.Parse(recovered.Body))
+        Check(recovered.Status == 200 && json.RootElement.GetProperty("width").GetInt32() == resizeDesktop.Width &&
+            requests.SequenceEqual(new[] { "remote-prepare", "remote-reconfigure" }),
+            "normal network recovery checks the live owner and keeps the desktop size without a manual override");
+    requests.Clear();
+    var foreign = await Resize("lease-other", resize:false);
+    Check(foreign.Status == 409 && requests.SequenceEqual(new[] { "remote-prepare", "remote-reconfigure", "remote-release" }) &&
+        releasedLeases.Last() == "lease-other", "network recovery cannot reuse another receiver's live stream");
     resizeDesktop = new HostDisplayMode(2258,1360,60);
     foreach (var (width, height) in new[] { (1280,770), (1920,1156), (1280,770) })
     {

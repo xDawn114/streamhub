@@ -34,6 +34,8 @@ public class HubSessionPreflightTest {
     private HubStore store;
     private final List<String> progress = new ArrayList<>(), probes = new ArrayList<>(), submissions = new ArrayList<>();
     private final List<Boolean> fallback = new ArrayList<>();
+    private final List<JSONObject> remoteStates = new ArrayList<>();
+    private boolean changedComputer;
     private Exception localFailure;
     private boolean transientLan;
     private boolean jobFailed, learnUsb, verifyFirst, failRemote;
@@ -64,6 +66,10 @@ public class HubSessionPreflightTest {
             throw new HubFileRetryPolicy.HttpFailure(401, PRIVATE);
         }
         JSONObject info = new JSONObject().put("deviceId", PRIVATE).put("connectionsPaused", paused);
+        if (!remoteStates.isEmpty()) {
+            info.put("remote", remoteStates.get(Math.min(probes.size() - 1, remoteStates.size() - 1)));
+            if (changedComputer && probes.size() > 1) info.put("deviceId", "different");
+        }
         if (targetWidth > 0) info.put("capabilities", new JSONObject().put("streamResolution",true));
         if (LAN.equals(host) && learnUsb) info.put("addresses", new JSONArray().put(USB));
         return info;
@@ -175,7 +181,8 @@ public class HubSessionPreflightTest {
             });
             ReflectionHelpers.setField(coordinator, "store", store);
             IOException error = assertThrows(IOException.class,
-                    () -> coordinator.prepare("tablet", 0, link, false, "", reconnect, targetWidth, targetHeight, targetFps));
+                    () -> coordinator.prepare(remoteStates.isEmpty() ? "tablet" : "remote", 0, link, false,
+                            "", reconnect, targetWidth, targetHeight, targetFps));
             assertThrows(IOException.class, () -> coordinator.prepare("tablet", 0, link, false));
             assertEquals("正在检查已绑定的电脑…", progress.get(0));
             String visible = progress.toString() + error.getMessage() + store.get("sessionDiagnostics", "");
@@ -193,6 +200,74 @@ public class HubSessionPreflightTest {
                 ReflectionHelpers.ClassParameter.from(float.class, 120f));
         org.robolectric.shadows.ShadowDisplayManager.setSupportedModes(Display.DEFAULT_DISPLAY, panel);
         store.put("tabletWirelessFps", "90");
+    }
+
+    private static JSONObject engine(boolean live, boolean busy, boolean pending) throws Exception {
+        return new JSONObject().put("healthy", true).put("streaming", live)
+                .put("backendBusy", busy).put("backendReleasePending", pending);
+    }
+
+    @Test public void remoteDrainPollsForConfirmedFreeAndSubmitsOnlyOnce() throws Exception {
+        remoteStates.add(engine(false, true, true));
+        remoteStates.add(engine(false, true, false));
+        remoteStates.add(engine(false, false, false));
+        assertTrue(prepare("lan").contains("未重复提交"));
+        assertEquals(Arrays.asList(LAN, LAN, LAN), probes);
+        assertEquals(Collections.singletonList(LAN), submissions);
+        assertEquals("remote", submittedMode.getString("mode"));
+        assertTrue(progress.toString().contains("等待电脑释放串流"));
+    }
+
+    @Test public void activeVideoIsNotAStaleAppEvenWhenBackendBusyIsFalse() throws Exception {
+        remoteStates.add(engine(true, false, false));
+        assertTrue(prepare("lan").contains("原设备断开"));
+        assertEquals(Collections.singletonList(LAN), probes);
+        assertTrue(submissions.isEmpty());
+    }
+
+    @Test public void persistentBusyStateStopsPollingWithoutClaimingAnotherUserIsActive() throws Exception {
+        remoteStates.add(engine(false, true, false));
+        String failure = prepare("lan");
+        assertTrue(failure.contains("引擎仍被占用"));
+        assertFalse(failure.contains("原设备断开"));
+        assertEquals(9, probes.size());
+        assertTrue(submissions.isEmpty());
+        JSONObject diagnostics = new JSONObject(HubSessionDiagnostics.read(activity));
+        assertTrue(HubConnectionFeedback.sessionHint(diagnostics).contains("引擎仍被占用"));
+    }
+
+    @Test public void recoveryReusesLiveVideoOnlyAfterTheOldLeaseConfirms() throws Exception {
+        remoteStates.add(engine(true, true, false));
+        HubSessionLease.Reconnect ticket = recoveryTicket();
+        when(ticket.confirmRecovery(any())).thenReturn(true);
+        prepare("lan", ticket);
+        verify(ticket).confirmRecovery(any());
+        assertEquals(Collections.singletonList(LAN), submissions);
+        assertEquals(ticket.leaseId(), submittedMode.getString("leaseId"));
+        assertFalse(submittedMode.has("streamSizeOverride"));
+    }
+
+    @Test public void replacementStreamDuringDrainBlocksWithoutAnyCancelOrJob() throws Exception {
+        remoteStates.add(engine(false, true, false));
+        remoteStates.add(engine(true, true, false));
+        assertTrue(prepare("lan").contains("原设备断开"));
+        assertEquals(2, probes.size());
+        assertTrue(submissions.isEmpty());
+    }
+
+    @Test public void incompleteStatusCannotProveIdleDuringDrain() throws Exception {
+        remoteStates.add(engine(false, true, false));
+        remoteStates.add(new JSONObject().put("healthy", true));
+        assertTrue(prepare("lan").contains("无法确认"));
+        assertTrue(submissions.isEmpty());
+    }
+
+    @Test public void changedIdentityDuringDrainCannotAuthorizeAnotherPrepare() throws Exception {
+        changedComputer = true;
+        remoteStates.add(engine(false, true, true));
+        remoteStates.add(engine(false, false, false));
+        assertTrue(prepare("lan").contains("其他电脑"));
+        assertTrue(submissions.isEmpty());
     }
 
     @Test public void firstLanJobFitsThePanelAt60EvenWith90Selected() throws Exception {

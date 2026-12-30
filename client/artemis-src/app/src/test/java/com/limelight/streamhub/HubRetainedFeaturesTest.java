@@ -39,7 +39,13 @@ public class HubRetainedFeaturesTest {
                 public void showKeyboard(){}public void showFullKeyboard(){}public void sendText(String s){}public void sendKeys(short[] keys){sent.add(keys);}
             });layout(root,800,1200);toolbar.show();layout(root,800,1200);
             text(root,"快捷").performClick();
+            layout(root,800,1200);
+            controller.windowFocusChanged(false);
             text(root,"我的复制").performClick();
+            assertTrue(sent.isEmpty());
+            controller.windowFocusChanged(true);
+            text(root,"我的复制").performClick();
+            assertEquals(1,sent.size());
             assertArrayEquals(new short[]{(short)0xA2,0x43},sent.get(0));toolbar.dispose();
         }
     }

@@ -16,6 +16,9 @@ public final class HubQuickBarModel {
     public static final String KEYS = "keys", IMAGE = "image", FILE = "file", CAMERA = "camera",
             CLIPBOARD = "clipboard", RECENT = "recent", QUICK_SAVE = "quick_save", KEYBOARD = "keyboard";
     static final String PREF = "quick_bar_v1";
+    static final String MENU_PREF = "menu_shortcuts_v1";
+    static final int COMBOS = 0, SINGLES = 1;
+    static final String[] SECTIONS = {"常用组合", "常用按键"};
     private static final int MAX_GROUPS = 16, MAX_ITEMS = 64;
     private static final List<String> ACTIONS = Arrays.asList(
             IMAGE, FILE, CAMERA, CLIPBOARD, RECENT, QUICK_SAVE, KEYBOARD);
@@ -32,7 +35,9 @@ public final class HubQuickBarModel {
         }
 
         String label() {
-            return KEYS.equals(action) ? name + " · " + HubShortcutBindings.formatChord(keys) : name;
+            if (!KEYS.equals(action)) return name;
+            String chord = HubShortcutBindings.formatChord(keys);
+            return name.equals(chord) ? name : name + " · " + chord;
         }
     }
 
@@ -58,9 +63,13 @@ public final class HubQuickBarModel {
 
     public final List<Group> groups = new ArrayList<>();
     public int activeIndex;
+    final boolean menu;
+    int pinned;
     boolean recovered;
 
-    private HubQuickBarModel() {}
+    private HubQuickBarModel(boolean menu) {
+        this.menu = menu;
+    }
 
     public Group activeGroup() {
         return groups.get(activeIndex);
@@ -90,10 +99,102 @@ public final class HubQuickBarModel {
     }
 
     static HubQuickBarModel defaults() {
-        HubQuickBarModel model = new HubQuickBarModel();
+        HubQuickBarModel model = new HubQuickBarModel(false);
         model.groups.add(preset(false));
         model.groups.add(preset(true));
         return model;
+    }
+
+    private static Group menuPreset(int section) {
+        Group group = new Group(SECTIONS[section]);
+        if (section == COMBOS) {
+            Collections.addAll(group.items,
+                    new Item("切换窗口", KEYS, KeyMapper.VK_LMENU, KeyMapper.VK_TAB),
+                    new Item("窗口列表", KEYS, KeyMapper.VK_LCONTROL, KeyMapper.VK_LMENU, KeyMapper.VK_TAB),
+                    new Item("任务视图", KEYS, KeyMapper.VK_LWIN, KeyMapper.VK_TAB),
+                    new Item("复制", KEYS, KeyMapper.VK_LCONTROL, 'C'),
+                    new Item("粘贴", KEYS, KeyMapper.VK_LCONTROL, 'V'),
+                    new Item("全选", KEYS, KeyMapper.VK_LCONTROL, 'A'),
+                    new Item("撤销", KEYS, KeyMapper.VK_LCONTROL, 'Z'),
+                    new Item("保存", KEYS, KeyMapper.VK_LCONTROL, 'S'),
+                    new Item("显示桌面", KEYS, KeyMapper.VK_LWIN, 'D'),
+                    new Item("任务管理器", KEYS, KeyMapper.VK_LCONTROL, KeyMapper.VK_LSHIFT, KeyMapper.VK_ESCAPE));
+        } else {
+            Collections.addAll(group.items,
+                    new Item("Tab", KEYS, KeyMapper.VK_TAB), new Item("回车", KEYS, KeyMapper.VK_RETURN),
+                    new Item("退格", KEYS, KeyMapper.VK_BACK), new Item("Esc", KEYS, KeyMapper.VK_ESCAPE),
+                    new Item("空格", KEYS, KeyMapper.VK_SPACE), new Item("←", KEYS, KeyMapper.VK_LEFT),
+                    new Item("↑", KEYS, KeyMapper.VK_UP), new Item("↓", KEYS, KeyMapper.VK_DOWN),
+                    new Item("→", KEYS, KeyMapper.VK_RIGHT), new Item("Home", KEYS, KeyMapper.VK_HOME),
+                    new Item("End", KEYS, KeyMapper.VK_END), new Item("删除", KEYS, KeyMapper.VK_DELETE));
+        }
+        return group;
+    }
+
+    private static HubQuickBarModel menuDefaults(SharedPreferences prefs) {
+        HubQuickBarModel model = new HubQuickBarModel(true);
+        Group combos = menuPreset(COMBOS);
+        model.groups.add(combos);
+        model.groups.add(menuPreset(SINGLES));
+        // Before the menu was editable, long presses stored the displayed label.
+        java.util.Map<String, ?> previous = prefs.getAll();
+        for (int i = 0; i < combos.items.size(); i++) {
+            Item item = combos.items.get(i);
+            String old = "任务管理器".equals(item.name) ? item.name : item.label();
+            if (Boolean.TRUE.equals(previous.get("pinned_" + old))) model.togglePin(i);
+        }
+        return model;
+    }
+
+    void togglePin(int index) {
+        List<Item> items = groups.get(COMBOS).items;
+        Item item = items.remove(index);
+        if (index < pinned) {
+            pinned--;
+            items.add(item);
+        } else {
+            pinned++;
+            items.add(0, item);
+        }
+    }
+
+    void moveItem(int from, int to) {
+        List<Item> items = activeGroup().items;
+        items.add(to, items.remove(from));
+        if (menu && activeIndex == COMBOS) {
+            if (from < pinned && to >= pinned) pinned--;
+            else if (from >= pinned && to < pinned) pinned++;
+        }
+    }
+
+    void deleteItem(int index) {
+        activeGroup().items.remove(index);
+        if (menu && activeIndex == COMBOS && index < pinned) pinned--;
+    }
+
+    void resetSection() {
+        groups.set(activeIndex, menuPreset(activeIndex));
+        if (activeIndex == COMBOS) pinned = 0;
+    }
+
+    static void checkMenuKeys(int section, int[] keys) throws JSONException {
+        if (section == SINGLES && keys.length != 1) throw new JSONException("常用按键只能选一个键");
+        if (section == COMBOS && keys.length < 2) throw new JSONException("组合至少需要两个键");
+        for (int i = 0; i < keys.length; i++)
+            for (int j = 0; j < i; j++)
+                if (keys[i] == keys[j]) throw new JSONException("同一个键只需选一次");
+    }
+
+    private void checkMenu() throws JSONException {
+        if (groups.size() != SECTIONS.length || pinned < 0 || pinned > groups.get(COMBOS).items.size())
+            throw new JSONException("快捷键分区无效");
+        for (int i = 0; i < groups.size(); i++) {
+            if (!SECTIONS[i].equals(groups.get(i).name)) throw new JSONException("快捷键分区无效");
+            for (Item item : groups.get(i).items) {
+                if (!KEYS.equals(item.action)) throw new JSONException("只能添加按键");
+                checkMenuKeys(i, item.keys);
+            }
+        }
     }
 
     void putGroup(Group group, String name) throws JSONException {
@@ -125,11 +226,21 @@ public final class HubQuickBarModel {
     }
 
     public static HubQuickBarModel load(Context context) {
+        return load(context, false);
+    }
+
+    static HubQuickBarModel loadMenu(Context context) {
+        return load(context, true);
+    }
+
+    private static HubQuickBarModel load(Context context, boolean menu) {
+        SharedPreferences prefs = prefs(context);
         try {
-            String saved = prefs(context).getString(PREF, null);
-            return saved == null ? defaults() : decode(saved);
+            String saved = prefs.getString(menu ? MENU_PREF : PREF, null);
+            if (saved != null) return decode(saved, menu);
+            return menu ? menuDefaults(prefs) : defaults();
         } catch (JSONException | ClassCastException invalid) {
-            HubQuickBarModel model = defaults();
+            HubQuickBarModel model = menu ? menuDefaults(prefs) : defaults();
             model.recovered = true;
             return model;
         }
@@ -150,12 +261,13 @@ public final class HubQuickBarModel {
     boolean save(Context context) throws JSONException {
         String json = encode();
         SharedPreferences prefs = prefs(context);
-        Object previous = prefs.getAll().get(PREF);
+        String key = menu ? MENU_PREF : PREF;
+        Object previous = prefs.getAll().get(key);
         if (previous != null && !(previous instanceof String))
-            throw new JSONException("快捷栏存储类型异常，已保留原数据");
-        if (prefs.edit().putString(PREF, json).commit()) return true;
+            throw new JSONException("配置存储类型异常，已保留原数据");
+        if (prefs.edit().putString(key, json).commit()) return true;
         // A failed commit may still have changed the in-process map.
-        prefs.edit().putString(PREF, (String) previous).commit();
+        prefs.edit().putString(key, (String) previous).commit();
         return false;
     }
 
@@ -164,9 +276,10 @@ public final class HubQuickBarModel {
     }
 
     String encode() throws JSONException {
+        if (menu) checkMenu();
         JSONArray array = new JSONArray();
         for (Group group : groups) {
-            if (group.items.isEmpty()) throw new JSONException("请给“" + group.name + "”添加按钮，或删除该分组");
+            if (!menu && group.items.isEmpty()) throw new JSONException("请给“" + group.name + "”添加按钮，或删除该分组");
             JSONArray items = new JSONArray();
             for (Item item : group.items) {
                 JSONObject row = new JSONObject().put("name", item.name).put("action", item.action);
@@ -179,12 +292,18 @@ public final class HubQuickBarModel {
             }
             array.put(new JSONObject().put("name", group.name).put("items", items));
         }
-        String json = new JSONObject().put("active", activeIndex).put("groups", array).toString();
+        JSONObject root = new JSONObject().put("active", activeIndex).put("groups", array);
+        if (menu) root.put("pinned", pinned);
+        String json = root.toString();
         checkSize(json);
         return json;
     }
 
     static HubQuickBarModel decode(String json) throws JSONException {
+        return decode(json, false);
+    }
+
+    private static HubQuickBarModel decode(String json, boolean menu) throws JSONException {
         checkSize(json);
         JSONObject root = new JSONObject(json);
         JSONArray array = root.getJSONArray("groups");
@@ -192,14 +311,14 @@ public final class HubQuickBarModel {
         int active = root.getInt("active");
         if (array.length() > MAX_GROUPS || active < 0 || active >= array.length())
             throw new JSONException("快捷栏分组无效");
-        HubQuickBarModel model = new HubQuickBarModel();
+        HubQuickBarModel model = new HubQuickBarModel(menu);
         for (int i = 0; i < array.length(); i++) {
             JSONObject data = array.getJSONObject(i);
             String name = HubShortcutBindings.checkedName(data.get("name"));
             Group group = new Group(name);
             model.putGroup(group, name);
             JSONArray rows = data.getJSONArray("items");
-            if (rows.length() < 1 || rows.length() > MAX_ITEMS) throw new JSONException("按钮数量无效");
+            if ((!menu && rows.length() < 1) || rows.length() > MAX_ITEMS) throw new JSONException("按钮数量无效");
             for (int j = 0; j < rows.length(); j++) {
                 JSONObject row = rows.getJSONObject(j);
                 String label = HubShortcutBindings.checkedName(row.get("name"));
@@ -214,6 +333,10 @@ public final class HubQuickBarModel {
             }
         }
         model.activeIndex = active;
+        if (menu) {
+            model.pinned = root.getInt("pinned");
+            model.checkMenu();
+        }
         return model;
     }
 }

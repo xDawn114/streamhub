@@ -14,11 +14,58 @@ import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, application = Application.class)
 public class HubQuickBarModelTest {
+    @Test public void menuRespectsPreviousPinsAndKeepsTheBarIndependent() throws Exception {
+        var app = RuntimeEnvironment.getApplication();
+        var prefs = prefs(app);
+        assertTrue(select(app, 1));
+        String bar = prefs.getString(PREF, "");
+        prefs.edit().putBoolean("pinned_保存 · Ctrl+S", true)
+                .putBoolean("pinned_任务管理器", true).commit();
+        HubQuickBarModel menu = loadMenu(app);
+        assertEquals(2, menu.pinned);
+        assertEquals("任务管理器", menu.activeGroup().items.get(0).name);
+        assertEquals("保存", menu.activeGroup().items.get(1).name);
+        assertFalse(prefs.contains(MENU_PREF));
+        menu.moveItem(1, 3);
+        assertEquals(1, menu.pinned);
+        menu.deleteItem(0);
+        assertEquals(0, menu.pinned);
+        assertTrue(menu.save(app));
+        assertEquals(menu.encode(), loadMenu(app).encode());
+        menu.resetSection();
+        assertTrue(menu.save(app));
+        assertEquals(0, loadMenu(app).pinned);
+        assertEquals("切换窗口 · Alt+Tab", loadMenu(app).activeGroup().items.get(0).label());
+        assertEquals(bar, prefs.getString(PREF, ""));
+    }
+
+    @Test public void menuSectionsCanBeEmptyButCannotContainActionsOrInvalidKeys() throws Exception {
+        var app = RuntimeEnvironment.getApplication();
+        HubQuickBarModel menu = loadMenu(app);
+        menu.groups.get(SINGLES).items.clear();
+        assertTrue(menu.save(app));
+        assertTrue(loadMenu(app).groups.get(SINGLES).items.isEmpty());
+        menu.groups.get(SINGLES).put(0, new Item("传图", IMAGE));
+        assertThrows(JSONException.class, menu::encode);
+        menu.groups.get(SINGLES).put(0, new Item("粘贴", KEYS, 0xA2, 'V'));
+        assertThrows(JSONException.class, menu::encode);
+        menu.groups.get(SINGLES).items.clear();
+        menu.activeGroup().put(0, new Item("重复", KEYS, 'A', 'A'));
+        assertThrows(JSONException.class, menu::encode);
+        menu.activeGroup().put(0, new Item("单键", KEYS, 'A'));
+        assertThrows(JSONException.class, menu::encode);
+        String wrong = defaults().encode();
+        prefs(app).edit().putString(MENU_PREF, wrong).commit();
+        assertTrue(loadMenu(app).recovered);
+        assertEquals(wrong, prefs(app).getString(MENU_PREF, null));
+    }
+
     @Test public void presetsIncludeExplorerDownloadAndUseTheToolbarModifierCodes() {
         HubQuickBarModel model = defaults();
         assertEquals("常用", model.activeGroup().name);

@@ -17,6 +17,44 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28, application=android.app.Application.class)
 public class HubSessionDiagnosticsTest {
+    @Test public void transportDialogAndHomeUseOnlyTheSameTerminationAndTrace() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        HubSessionDiagnostics.begin(context, "remote", "remote");
+        HubStartupTrace trace = new HubStartupTrace(context, android.os.SystemClock.elapsedRealtime());
+        HubSessionDiagnostics.phase(context, "first-frame", 800);
+        trace.terminated(-1, 280, 0);
+        String hint = trace.terminationHint(-1);
+        assertTrue(hint.contains("电脑仍有回应") && hint.contains("异地串流中断"));
+        assertEquals(hint, HubConnectionFeedback.sessionHint(new JSONObject(HubSessionDiagnostics.read(context))));
+        assertTrue(HubSessionDiagnostics.detail(context).contains(hint));
+        assertNull(trace.terminationHint(-100));
+        HubSessionDiagnostics.begin(context, "remote", "remote");
+        assertNull(trace.terminationHint(-1));
+    }
+
+    @Test public void hintsSeparateMissingVideoEncodingDecodingAndUnreachableHost() throws Exception {
+        JSONObject record = new JSONObject().put("traceId", "here");
+        JSONObject end = new JSONObject().put("traceId", "here").put("code", -100);
+        record.put("termination", end);
+        assertTrue(HubConnectionFeedback.sessionHint(record).contains("没有收到视频数据"));
+        end.put("code", -101);
+        assertTrue(HubConnectionFeedback.sessionHint(record).contains("完整视频帧"));
+        end.put("code", -104);
+        assertTrue(HubConnectionFeedback.sessionHint(record).contains("电脑端视频编码"));
+        end.put("code", -1).put("heartbeatFailures", 3);
+        assertTrue(HubConnectionFeedback.sessionHint(record).contains("连接检查"));
+        record.put("mediaEventsMs", new JSONObject().put("decoder-config-failed", 100));
+        assertTrue(HubConnectionFeedback.sessionHint(record).contains("解码器"));
+    }
+
+    @Test public void localStopTimeoutIsNotReportedAsAnOfflineComputer() throws Exception {
+        JSONObject phases = new JSONObject().put("previous-stop-timeout", 5000);
+        JSONObject record = new JSONObject().put("phases", phases);
+        assertTrue(HubConnectionFeedback.sessionHint(record).contains("本机"));
+        phases.put("previous-stop-remote", 120);
+        assertTrue(HubConnectionFeedback.sessionHint(record).contains("等待电脑确认"));
+    }
+
     @Test @Config(shadows=com.limelight.shadows.ShadowMoonBridge.class)
     public void requestsKeepBothFrameRatesAndExcludeUnknownLabels() {
         StreamConfiguration config = new StreamConfiguration.Builder().setResolution(1280, 770)

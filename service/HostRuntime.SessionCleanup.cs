@@ -6,6 +6,34 @@ namespace StreamHub.Service;
 internal sealed partial class HostRuntime
 {
     private readonly RemoteBackendRelease _remoteBackendRelease;
+    private sealed record RemoteVideo(long Generation, OwnedProcess Engine);
+    private volatile RemoteVideo? _remoteVideo;
+    private DateTimeOffset _nextRemoteReadback;
+
+    // Under _gate. A BUSY app alone never authorizes a close: require a ready
+    // heartbeat for this lease generation and this exact InPalm engine.
+    private async Task ReapExpiredRemoteAsync(DateTimeOffset now, CancellationToken token)
+    {
+        var video = _remoteVideo;
+        if (video is null || video.Generation != _remoteSession.Generation ||
+            !ReferenceEquals(video.Engine, _remote.Process) || !video.Engine.Running ||
+            _remoteSession.HasLease(now) || _remoteSession.LeaseIdentity is not { } owner ||
+            _privacyScreen is not null || PrivacyDisplayBusy() || AssistanceReserved) return;
+        if (_remoteBackendRelease.Pending && (now < _nextRemoteReadback ||
+            !_remoteBackendRelease.CanFinishReadback(video.Engine, video.Generation))) return;
+
+        try
+        {
+            await ReleaseRemoteBackendAsync(new("remote-release", "remote", LeaseId: owner.Lease,
+                ClientId: owner.Client, ExitReason: "internal", EndBackend: true), false, token);
+            Log("远控心跳超时，已确认原会话结束，可重新连接。");
+        }
+        catch (BackendReleaseException)
+        {
+            _nextRemoteReadback = now.AddSeconds(5);
+            Log("远控心跳超时，尚未确认原会话结束，保留回收状态。");
+        }
+    }
 
     private void ResetRemoteSession()
     {

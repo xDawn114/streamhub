@@ -49,7 +49,7 @@ public partial class MainWindow
     {
         if (AcceptanceButton is null) return;
         bool live = _status?.Remote.Streaming == true || _status?.Tablet.Streaming == true;
-        bool ending = _status?.Remote.BackendReleasePending == true;
+        bool occupied = _status?.Remote is { BackendReleasePending: true } or { BackendBusy: true };
         string state = _readiness.Observe(_status);
         bool assistance = _status?.Assistance?.State == "active";
         if (assistance) { live = true; state = _status!.Assistance!.Mode == "view" ? "临时协助 · 仅观看" : "临时协助 · 允许控制"; }
@@ -60,21 +60,21 @@ public partial class MainWindow
         AppMotion.SetRevealed(ReadinessReasonButton, _readiness.TimedOut && !assistanceReserved);
         AcceptanceLabel.Text = _readiness.TimedOut && !assistanceReserved ? "远程桌面未就绪" : state;
         AcceptanceDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
-            live || ending ? "WarningText" : _status?.Remote.Healthy == true && !_status.ConnectionsPaused ? "SuccessText" : "Muted");
+            live || occupied ? "WarningText" : _status?.Remote.Healthy == true && !_status.ConnectionsPaused ? "SuccessText" : "Muted");
         HomeDeviceNameText.Text = _status?.DeviceName ?? "这台电脑";
         HomeSummaryText.SetResourceReference(TextBlock.ForegroundProperty, _status is null || _readiness.TimedOut ? "WarningText" : "Muted");
         HomeSummaryText.Text = _status is null ? "后台服务未连接，请右键托盘启动服务或修复安装"
             : live ? state + " · " + (assistance ? _status.Assistance!.Name : _status.Controller?.Name ?? "设备已连接")
             : _status.ConnectionsPaused ? "已暂停，点顶部状态恢复"
-            : _status.Remote.Healthy && !ending && !assistanceReserved ? "当前无设备连接" : state;
+            : _status.Remote.Healthy && !occupied && !assistanceReserved ? "当前无设备连接" : state;
         AppMotion.SetRevealed(HomePrivacyText, _status?.PrivacyScreenActive == true);
         HomePrivacyText.Text = _status?.PrivacyScreenActive == true
             ? PrivacyStatusText(_status.PrivacyScreenMessage) + " · Ctrl+Alt+F12 可恢复本机画面" : "";
         DeviceStateLabel.Text = _status is null ? "状态未知" : state;
         PauseConnectionsButton.Content = _status?.ConnectionsPaused == true ? "恢复接受连接"
-            : live || ending ? "断开并暂停连接" : "暂停接受连接";
+            : live || occupied ? "断开并暂停连接" : "暂停接受连接";
         PauseConnectionsButton.IsEnabled = _status is not null && !_busy;
-        AppMotion.SetRevealed(DisconnectActiveButton, live || ending);
+        AppMotion.SetRevealed(DisconnectActiveButton, live || occupied);
         bool networkReady = _status?.Network.Running == true && _network?.LoggedIn == true && _network.State == "Running";
         bool networkFailed = _status?.Network.Desired == true && !_status.Network.Running;
         string networkState = _status is null ? "状态未知" : networkFailed ? "异常" : networkReady ? "已连接"
@@ -231,7 +231,8 @@ public partial class MainWindow
                 return;
             }
             bool paused = current.Status.ConnectionsPaused;
-            bool live = current.Status.Remote.Streaming || current.Status.Tablet.Streaming || current.Status.Remote.BackendReleasePending;
+            bool live = current.Status.Remote.Streaming || current.Status.Tablet.Streaming ||
+                current.Status.Remote.BackendReleasePending || current.Status.Remote.BackendBusy;
             if (!paused && live && System.Windows.MessageBox.Show(this,
                 "将断开当前主屏和副屏连接，并暂停接受连接。\n重启后仍保持暂停，需在电脑顶栏手动恢复。是否继续？",
                 "断开并暂停连接", MessageBoxButton.YesNo, MessageBoxImage.Warning,
@@ -249,7 +250,12 @@ public partial class MainWindow
     {
         if (_refreshingDeviceCards) return;
         _refreshingDeviceCards = true; RefreshDeviceCardsButton.IsEnabled = false;
-        try { await ReadControlDevicesAsync(); await RefreshReceiversAsync(); }
+        try
+        {
+            if (ShowFirstNetworkCheck) _ = ReadNetworkAccessAsync();
+            await ReadControlDevicesAsync();
+            await RefreshReceiversAsync();
+        }
         catch (OperationCanceledException) { }
         catch (Exception error) { ShowFeedback("设备刷新失败：" + error.Message, error: true); }
         finally { _refreshingDeviceCards = false; RefreshDeviceCardsButton.IsEnabled = true; }

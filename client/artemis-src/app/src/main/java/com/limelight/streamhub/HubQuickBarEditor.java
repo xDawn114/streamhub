@@ -17,8 +17,9 @@ import android.widget.Toast;
 import com.limelight.streamhub.HubQuickBarModel.Group;
 import com.limelight.streamhub.HubQuickBarModel.Item;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONException;
 
 /** All changes, including group selection, stay local until the outer dialog is saved. */
@@ -34,21 +35,27 @@ public final class HubQuickBarEditor {
 
     /** In-session entry point. Never starts an Activity or dispatches an action. */
     public static AlertDialog show(Activity activity, Runnable onSaved) {
-        return new HubQuickBarEditor(activity, true).open(onSaved);
+        return new HubQuickBarEditor(activity, true, HubQuickBarModel.load(activity)).open(onSaved);
     }
 
     static AlertDialog showSettings(Activity activity, Runnable onSaved) {
-        return new HubQuickBarEditor(activity, false).open(onSaved);
+        return new HubQuickBarEditor(activity, false, HubQuickBarModel.load(activity)).open(onSaved);
     }
 
-    private HubQuickBarEditor(Activity activity, boolean streaming) {
+    static AlertDialog showMenu(Activity activity, boolean streaming, int section, Runnable onSaved) {
+        HubQuickBarModel menu = HubQuickBarModel.loadMenu(activity);
+        menu.activeIndex = section;
+        return new HubQuickBarEditor(activity, streaming, menu).open(onSaved);
+    }
+
+    private HubQuickBarEditor(Activity activity, boolean streaming, HubQuickBarModel draft) {
         this.activity = activity;
         this.streaming = streaming;
         ui = streaming ? HubStreamUi.context(activity) : HubStreamUi.hubContext(activity);
-        draft = HubQuickBarModel.load(activity);
+        this.draft = draft;
         content = HubUiKit.column(ui);
         content.setMotionEventSplittingEnabled(false);
-        content.setPadding(dp(16), dp(4), dp(16), dp(8));
+        content.setPadding(dp(8), dp(4), dp(8), dp(8));
         scroll = scroll(content);
     }
 
@@ -58,8 +65,8 @@ public final class HubQuickBarEditor {
 
     private AlertDialog open(Runnable onSaved) {
         render();
-        AlertDialog editor = dialog().setTitle("编辑快捷栏").setView(scroll)
-                .setNeutralButton("添加按钮", null).setNegativeButton("取消", null)
+        AlertDialog editor = dialog().setTitle(draft.menu ? "编辑常用快捷键" : "编辑快捷栏").setView(scroll)
+                .setNeutralButton(draft.menu ? "添加" : "添加按钮", null).setNegativeButton("取消", null)
                 .setOnDismissListener(d -> {
                     // The stream can close the outer dialog while a form is still open.
                     if (child != null) child.dismiss();
@@ -69,7 +76,7 @@ public final class HubQuickBarEditor {
         editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 if (!draft.save(activity)) {
-                    message("快捷栏未保存，请重试");
+                    message("未保存，请重试");
                     return;
                 }
             } catch (JSONException error) {
@@ -84,14 +91,19 @@ public final class HubQuickBarEditor {
 
     private void render() {
         content.removeAllViews();
-        if (draft.recovered) note(content, "原快捷栏配置无法读取。保存将替换原配置，取消可保留原数据。");
+        if (draft.recovered) note(content, "原配置无法读取。保存将替换原配置，取消可保留原数据。");
         Group group = draft.activeGroup();
         LinearLayout header = new LinearLayout(ui);
         content.addView(header);
-        Button selected = button(header, "分组：" + group.name + " ▾", this::chooseGroup, true);
+        Button selected = button(header, (draft.menu ? "" : "分组：") + group.name + " ▾", this::chooseGroup, true);
         selected.setTextColor(streaming ? HubStreamUi.ACCENT : HubTheme.accent(activity));
-        button(header, "管理", this::manageGroup, false).setContentDescription("管理分组");
-        note(content, group.items.isEmpty() ? "点“添加按钮”开始编辑。" : "点按钮可编辑或删除，拖动 ≡ 或点箭头排序。");
+        if (draft.menu) {
+            button(header, "恢复默认", this::resetSection, false).setTextSize(14);
+        } else {
+            button(header, "管理", this::manageGroup, false).setContentDescription("管理分组");
+        }
+        if (group.items.isEmpty()) note(content, draft.menu ? "点“添加”设置快捷键。" : "点“添加按钮”开始编辑。");
+        else if (!draft.menu) note(content, "点按钮可编辑或删除，拖动 ≡ 或点箭头排序。");
         firstRow = content.getChildCount();
         for (int i = 0; i < group.items.size(); i++) {
             int index = i;
@@ -102,7 +114,8 @@ public final class HubQuickBarEditor {
             row.setGravity(Gravity.CENTER_VERTICAL);
             content.addView(row);
             row.addView(new DragHandle(row, item.name), dp(48), LinearLayout.LayoutParams.MATCH_PARENT);
-            button(row, item.label(), () -> editItem(index, item), true);
+            boolean pinned = draft.activeIndex == HubQuickBarModel.COMBOS && i < draft.pinned;
+            button(row, (pinned ? "★ " : "") + item.label(), () -> editItem(index, item), true).setTextSize(14);
             moveButton(row, group.items, index, -1);
             moveButton(row, group.items, index, 1);
         }
@@ -220,8 +233,7 @@ public final class HubQuickBarEditor {
             row.setBackground(null);
             for (int i = firstRow; i < content.getChildCount(); i++) content.getChildAt(i).setTranslationY(0);
             if (drop && target != source) {
-                List<Item> items = draft.activeGroup().items;
-                items.add(target - firstRow, items.remove(source - firstRow));
+                draft.moveItem(source - firstRow, target - firstRow);
                 render();
             }
         }
@@ -235,7 +247,7 @@ public final class HubQuickBarEditor {
     private void moveButton(LinearLayout row, List<Item> items, int index, int step) {
         int target = index + step;
         Button arrow = button(row, step < 0 ? "↑" : "↓", () -> {
-            Collections.swap(items, index, target);
+            draft.moveItem(index, target);
             render();
         }, false);
         arrow.setContentDescription((step < 0 ? "上移" : "下移") + items.get(index).name);
@@ -248,12 +260,24 @@ public final class HubQuickBarEditor {
     private void chooseGroup() {
         String[] names = new String[draft.groups.size()];
         for (int i = 0; i < names.length; i++) names[i] = draft.groups.get(i).name;
-        child = dialog().setTitle("选择分组").setSingleChoiceItems(names, draft.activeIndex, (d, index) -> {
+        AlertDialog.Builder picker = dialog().setTitle(draft.menu ? "常用快捷键" : "选择分组")
+                .setSingleChoiceItems(names, draft.activeIndex, (d, index) -> {
             draft.activeIndex = index;
             d.dismiss();
             render();
             scroll.scrollTo(0, 0);
-        }).setPositiveButton("新建分组", (d, w) -> newGroup()).setNegativeButton("取消", null).show();
+        });
+        if (!draft.menu) picker.setPositiveButton("新建分组", (d, w) -> newGroup());
+        child = picker.setNegativeButton("取消", null).show();
+    }
+
+    private void resetSection() {
+        child = dialog().setTitle("恢复“" + draft.activeGroup().name + "”的默认设置？")
+                .setNegativeButton("取消", null).setPositiveButton("恢复", (d, w) -> {
+                    draft.resetSection();
+                    render();
+                    scroll.scrollTo(0, 0);
+                }).show();
     }
 
     private void manageGroup() {
@@ -310,8 +334,20 @@ public final class HubQuickBarEditor {
     }
 
     private void addItem() {
+        if (draft.menu) {
+            editItem(draft.activeGroup().items.size(), new Item("", HubQuickBarModel.KEYS));
+            return;
+        }
         List<Item> options = HubQuickBarModel.choices();
         int builtIn = options.size();
+        Set<String> labelsSeen = new HashSet<>();
+        for (Item option : options) labelsSeen.add(option.label());
+        for (Group section : HubQuickBarModel.loadMenu(activity).groups) {
+            for (Item item : section.items) {
+                if (labelsSeen.add(item.label())) options.add(item);
+            }
+        }
+        int imported = options.size();
         try {
             String json = activity.getSharedPreferences(HubShortcutBindings.PREFS, Context.MODE_PRIVATE)
                     .getString(HubShortcutBindings.KEY, "");
@@ -325,7 +361,7 @@ public final class HubQuickBarEditor {
         String[] labels = new String[options.size() + 1];
         labels[0] = "自定义组合键";
         for (int i = 0; i < options.size(); i++)
-            labels[i + 1] = (i < builtIn ? "" : "已导入 · ") + options.get(i).label();
+            labels[i + 1] = (i < builtIn ? "" : i < imported ? "常用 · " : "已导入 · ") + options.get(i).label();
         child = dialog().setTitle("添加按钮").setItems(labels, (d, w) -> {
             Item item = w == 0 ? new Item("", HubQuickBarModel.KEYS) : options.get(w - 1);
             editItem(draft.activeGroup().items.size(), item);
@@ -336,18 +372,25 @@ public final class HubQuickBarEditor {
         Group group = draft.activeGroup();
         boolean adding = index == group.items.size();
         LinearLayout form = form();
-        EditText name = field(form, "按钮名称", item.name);
+        boolean single = draft.menu && draft.activeIndex == HubQuickBarModel.SINGLES;
+        String original = HubShortcutBindings.formatChord(item.keys);
+        EditText name = field(form, "按钮名称", item.name.equals(original) ? "" : item.name);
         EditText keys = null;
         if (HubQuickBarModel.KEYS.equals(item.action)) {
-            keys = field(form, "组合键", HubShortcutBindings.formatChord(item.keys));
-            note(form, "用 + 连接 1–8 个按键，例如 Ctrl+Shift+S、Win+F2、Shift+Enter。也支持 VK_* 和 0xNN。");
+            form.setFocusableInTouchMode(true);
+            form.requestFocus();
+            name.setHint("按钮名称（选填）");
+            name.setContentDescription("按钮名称");
+            keys = field(form, single ? "按键" : "组合键", original);
+            new HubChordPicker(form, keys, streaming, single);
         } else if (HubQuickBarModel.QUICK_SAVE.equals(item.action)) {
             note(form, "在 Windows 资源管理器中选中文件，点此按钮即可后台下载到本机。");
         }
-        AlertDialog.Builder builder = dialog().setTitle(adding ? "添加按钮" : "编辑按钮")
+        String title = draft.menu ? (single ? "按键" : "组合键") : "按钮";
+        AlertDialog.Builder builder = dialog().setTitle((adding ? "添加" : "编辑") + title)
                 .setView(scroll(form)).setNegativeButton("取消", null).setPositiveButton("确定", null);
         if (!adding) builder.setNeutralButton("删除", (d, w) -> {
-            group.items.remove(index);
+            draft.deleteItem(index);
             render();
         });
         AlertDialog edit = builder.show();
@@ -358,13 +401,16 @@ public final class HubQuickBarEditor {
             if (chord != null) {
                 try {
                     codes = HubShortcutBindings.parseChord(chord.getText().toString());
+                    if (draft.menu) HubQuickBarModel.checkMenuKeys(draft.activeIndex, codes);
                 } catch (JSONException error) {
                     chord.setError(error.getMessage());
                     return;
                 }
             }
             try {
-                String label = HubShortcutBindings.checkedName(name.getText().toString());
+                String value = name.getText().toString().trim();
+                String label = HubShortcutBindings.checkedName(value.isEmpty() && chord != null
+                        ? HubShortcutBindings.formatChord(codes) : value);
                 group.put(index, new Item(label, item.action, codes));
             } catch (JSONException error) {
                 name.setError(error.getMessage());
@@ -402,6 +448,7 @@ public final class HubQuickBarEditor {
         button.setTextColor(streaming ? HubStreamUi.TEXT : HubTheme.text(activity));
         button.setGravity(Gravity.CENTER_VERTICAL | (wide ? Gravity.START : Gravity.CENTER_HORIZONTAL));
         button.setMinWidth(dp(48));
+        button.setMinimumWidth(dp(48));
         button.setMinHeight(dp(48));
         button.setPadding(dp(6), dp(6), dp(6), dp(6));
         button.setOnClickListener(v -> action.run());

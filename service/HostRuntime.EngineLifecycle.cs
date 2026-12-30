@@ -22,6 +22,7 @@ internal sealed partial class HostRuntime
                 var now = DateTimeOffset.UtcNow;
                 if (_tablet.Desired && TabletLeaseExpired(now))
                     await EndTabletSessionAsync("副屏连接已超时，已回收桌面。", cancellationToken);
+                await ReapExpiredRemoteAsync(now, cancellationToken);
                 foreach (var engine in new[] { _remote, _tablet })
                 {
                     ObserveExitedEngine(engine);

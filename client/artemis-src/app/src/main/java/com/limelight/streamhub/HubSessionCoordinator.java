@@ -631,13 +631,8 @@ public final class HubSessionCoordinator {
             if ((!reusingLease || recovering) && selectedInfo.optBoolean("connectionsPaused"))
                 throw feedback.issue("电脑已暂停接收连接，请在电脑端恢复接收后重试。");
             if (!reusingLease) {
-                JSONObject previous = selectedInfo.optJSONObject(mode);
-                if (previous != null && previous.optBoolean("backendReleasePending"))
-                    throw feedback.issue("上次远控尚未结束，请在电脑端断开后重试。");
-                if (previous != null
-                        && previous.optBoolean("backendBusy", previous.optBoolean("streaming"))) {
-                    throw feedback.issue("电脑仍有未结束的串流，请在电脑端断开后重试。");
-                }
+                if ("remote".equals(mode)) awaitRemoteDrain(control);
+                feedback.requireAvailable(selectedInfo.optJSONObject(mode));
             }
             feedback.start(Step.SCREEN);
             checkCancelled();
@@ -982,6 +977,38 @@ public final class HubSessionCoordinator {
         HubSessionDiagnostics.hostStages(activity, safe);
     }
 
+    private void awaitRemoteDrain(HubControlClient control) throws Exception {
+        JSONObject remote = selectedInfo.optJSONObject("remote");
+        if (remote == null || !Boolean.FALSE.equals(remote.opt("streaming"))
+                || !(remote.optBoolean("backendReleasePending") || remote.optBoolean("backendBusy"))) return;
+        // Status alone cannot authorize a cancel. Only poll the verified PC until
+        // it positively reports idle, or fail without submitting a second job.
+        feedback.start(Step.DRAIN);
+        HubConnectBudget budget = new HubConnectBudget(6000, () -> cancelled);
+        try {
+            HubSessionDrain.awaitIdle(() -> {
+                checkCancelled();
+                JSONObject fresh = control.probeInfo(budget.remaining(3000));
+                checkCancelled();
+                if (!store.get("deviceId", "").equals(fresh.optString("deviceId")))
+                    throw new HubTransportProbe.WrongComputer();
+                if (fresh.optBoolean("connectionsPaused"))
+                    throw feedback.issue("电脑已暂停接收连接，请在电脑端恢复接收后重试。");
+                JSONObject current = fresh.optJSONObject("remote");
+                if (current == null || !Boolean.TRUE.equals(current.opt("healthy"))
+                        || !(current.opt("streaming") instanceof Boolean)
+                        || !(current.opt("backendBusy") instanceof Boolean)
+                        || !(current.opt("backendReleasePending") instanceof Boolean))
+                    throw feedback.issue("电脑在线，但无法确认串流引擎已就绪，请检查电脑端状态后重试。");
+                selectedInfo = fresh;
+                if (current.optBoolean("streaming")) feedback.requireAvailable(current);
+                return !current.optBoolean("backendReleasePending") && !current.optBoolean("backendBusy");
+            }, budget::waitForRetry);
+        } catch (HubSessionDrain.StillBusy busy) {
+            feedback.requireAvailable(selectedInfo.optJSONObject("remote"));
+        }
+    }
+
     private void awaitPreviousStop(long started) throws InterruptedException, IOException {
         progress.update("正在等待上次连接结束…");
         long waitStart = System.nanoTime();
@@ -1009,7 +1036,7 @@ public final class HubSessionCoordinator {
             if (System.nanoTime() - waitStart >= TimeUnit.MILLISECONDS.toNanos(budgetMs)
                     && Game.isHubConnectionStopping()) {
                 logPhase(started, "previous-stop-timeout");
-                throw new IOException("上次串流仍在结束，请稍后重试。");
+                throw new IOException(HubConnectionFeedback.stopTimeout(leaseEnd, stage == HubStopStage.TABLET_QUIT));
             }
         }
         checkCancelled();

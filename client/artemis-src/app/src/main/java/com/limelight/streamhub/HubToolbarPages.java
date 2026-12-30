@@ -107,69 +107,10 @@ final class HubToolbarPages {
     }
 
     LinearLayout shortcuts(LinearLayout shortcuts, ToggleButton[] modifiers) {
-        toolbar.sectionHeading(shortcuts, "常用组合");
-        HubToolbarGrid combinations = toolbar.grid(shortcuts, 128, 2, 0);
-        toolbar.shortcut(
-                combinations,
-                "切换窗口 · Alt+Tab",
-                KeyboardTranslator.VK_LMENU,
-                KeyboardTranslator.VK_TAB);
-        toolbar.shortcut(
-                combinations,
-                "窗口列表 · Ctrl+Alt+Tab",
-                KeyboardTranslator.VK_LCONTROL,
-                KeyboardTranslator.VK_LMENU,
-                KeyboardTranslator.VK_TAB);
-        toolbar.shortcut(
-                combinations,
-                "任务视图 · Win+Tab",
-                KeyboardTranslator.VK_LWIN,
-                KeyboardTranslator.VK_TAB);
-        toolbar.shortcut(
-                combinations,
-                "复制 · Ctrl+C",
-                KeyboardTranslator.VK_LCONTROL,
-                KeyboardTranslator.VK_C);
-        toolbar.shortcut(
-                combinations,
-                "粘贴 · Ctrl+V",
-                KeyboardTranslator.VK_LCONTROL,
-                KeyboardTranslator.VK_V);
-        toolbar.shortcut(
-                combinations,
-                "全选 · Ctrl+A",
-                KeyboardTranslator.VK_LCONTROL,
-                KeyboardTranslator.VK_A);
-        toolbar.shortcut(combinations, "撤销 · Ctrl+Z", KeyboardTranslator.VK_LCONTROL, 'Z');
-        toolbar.shortcut(
-                combinations,
-                "保存 · Ctrl+S",
-                KeyboardTranslator.VK_LCONTROL,
-                KeyboardTranslator.VK_S);
-        toolbar.shortcut(
-                combinations, "显示桌面 · Win+D", KeyboardTranslator.VK_LWIN, KeyboardTranslator.VK_D);
-        toolbar.shortcut(
-                combinations,
-                "任务管理器",
-                KeyboardTranslator.VK_LCONTROL,
-                KeyboardTranslator.VK_LSHIFT,
-                KeyboardTranslator.VK_ESCAPE);
+        toolbar.shortcutSection(shortcuts, HubQuickBarModel.COMBOS);
         LinearLayout importedShortcuts = toolbar.column();
         shortcuts.addView(importedShortcuts);
-        toolbar.sectionHeading(shortcuts, "常用按键");
-        HubToolbarGrid plainKeys = toolbar.grid(shortcuts, 64, 4, 0);
-        toolbar.plainKey(plainKeys, "Tab", KeyboardTranslator.VK_TAB);
-        toolbar.plainKey(plainKeys, "回车", KeyboardTranslator.VK_RETURN);
-        toolbar.plainKey(plainKeys, "退格", KeyboardTranslator.VK_BACK_SPACE);
-        toolbar.plainKey(plainKeys, "Esc", KeyboardTranslator.VK_ESCAPE);
-        toolbar.plainKey(plainKeys, "空格", KeyboardTranslator.VK_SPACE);
-        toolbar.plainKey(plainKeys, "←", KeyboardTranslator.VK_LEFT);
-        toolbar.plainKey(plainKeys, "↑", KeyboardTranslator.VK_UP);
-        toolbar.plainKey(plainKeys, "↓", KeyboardTranslator.VK_DOWN);
-        toolbar.plainKey(plainKeys, "→", KeyboardTranslator.VK_RIGHT);
-        toolbar.plainKey(plainKeys, "Home", KeyboardTranslator.VK_HOME);
-        toolbar.plainKey(plainKeys, "End", KeyboardTranslator.VK_END);
-        toolbar.plainKey(plainKeys, "删除", 0x2E);
+        toolbar.shortcutSection(shortcuts, HubQuickBarModel.SINGLES);
 
         LinearLayout custom = toolbar.column();
         toolbar.addInline(toolbar.controlGroup(shortcuts), "自定义组合", () -> custom);

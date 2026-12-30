@@ -516,7 +516,11 @@
        </StackPanel>
       </Grid>
       <TextBlock x:Name="BoundDevicesEmptyText" local:MotionState.Reveal="True" Text="正在读取设备…" Style="{StaticResource Caption}" Margin="0,8,0,16"/>
-      <local:OpticalGlass x:Name="FirstDeviceGuide" Style="{StaticResource Card}" Padding="16" Visibility="Collapsed">
+      <DockPanel x:Name="FirstNetworkNotice" Margin="0,8,0,16" Visibility="Collapsed">
+       <Button x:Name="FirstNetworkButton" Content="检查网络设置" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Center" Click="FirstNetwork_Click"/>
+       <TextBlock x:Name="FirstNetworkText" Foreground="{DynamicResource WarningText}" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      </DockPanel>
+      <local:OpticalGlass x:Name="FirstDeviceGuide" Style="{StaticResource Card}" Padding="16" Visibility="Collapsed" IsVisibleChanged="PairingSurface_IsVisibleChanged">
        <StackPanel>
         <TextBlock Text="1　点「绑定设备」，在手机或平板上添加这台电脑。"/>
         <TextBlock Text="2　在移动端选择「远程桌面」或「用作副屏」。" Margin="0,8,0,0"/>
@@ -1099,7 +1103,7 @@
     </StackPanel>
    </local:OpticalGlass>
   </Popup>
-  <Grid x:Name="BindingDialog" local:MotionState.Modal="True" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource ModalScrim}" Visibility="Collapsed" Panel.ZIndex="60" PreviewKeyDown="BindingDialog_KeyDown" KeyboardNavigation.TabNavigation="Cycle">
+  <Grid x:Name="BindingDialog" IsVisibleChanged="PairingSurface_IsVisibleChanged" local:MotionState.Modal="True" Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource ModalScrim}" Visibility="Collapsed" Panel.ZIndex="60" PreviewKeyDown="BindingDialog_KeyDown" KeyboardNavigation.TabNavigation="Cycle">
    <local:OpticalGlass Style="{StaticResource PopoverFrame}" Padding="24" MaxWidth="620" Margin="24" VerticalAlignment="Center"><Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
     <DockPanel Margin="0,0,0,12"><Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource HeaderAction}" Click="CloseBinding_Click"/><TextBlock Text="绑定设备" FontSize="20" FontWeight="SemiBold"/></DockPanel>
     <ScrollViewer x:Name="BindingScroller" Grid.Row="1" MaxHeight="480" VerticalScrollBarVisibility="Auto"><StackPanel>
@@ -1111,7 +1115,7 @@
        <TextBlock x:Name="BindingCountdownText" HorizontalAlignment="Center" Style="{StaticResource Caption}" Margin="0,0,0,8"/>
       </StackPanel>
       <TextBlock x:Name="BindingNetworkText" Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-      <Button x:Name="BindingNetworkButton" Content="取消短码并查看网络设置" Click="BindingNetwork_Click" Style="{StaticResource HeaderAction}" HorizontalAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed"/>
+      <Button x:Name="BindingNetworkButton" Content="取消短码并查看网络设置" Click="BindingNetwork_Click" HorizontalAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed"/>
      </StackPanel>
      <StackPanel x:Name="BindingComparisonPanel" Visibility="Collapsed" Margin="0,0,0,16">
       <TextBlock Text="两端校验码" Style="{StaticResource Caption}"/>

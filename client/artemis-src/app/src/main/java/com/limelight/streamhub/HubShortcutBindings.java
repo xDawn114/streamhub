@@ -90,6 +90,19 @@ final class HubShortcutBindings {
         LABELS.put(KeyMapper.VK_DOWN, "Down");
         LABELS.put(KeyMapper.VK_HOME, "Home");
         LABELS.put(KeyMapper.VK_END, "End");
+        LABELS.put(KeyMapper.VK_INSERT, "Ins");
+        LABELS.put(KeyMapper.VK_SNAPSHOT, "PrtSc");
+        LABELS.put(KeyMapper.VK_CAPITAL, "CapsLock");
+        LABELS.put(KeyMapper.VK_OEM_MINUS, "-");
+        LABELS.put(KeyMapper.VK_OEM_PLUS, "=");
+        LABELS.put(KeyMapper.VK_OEM_2, "/");
+        LABELS.put(KeyMapper.VK_OEM_COMMA, ",");
+        LABELS.put(KeyMapper.VK_OEM_PERIOD, ".");
+        LABELS.put(KeyMapper.VK_OEM_1, ";");
+        LABELS.put(KeyMapper.VK_OEM_4, "[");
+        LABELS.put(KeyMapper.VK_OEM_6, "]");
+        LABELS.put(KeyMapper.VK_OEM_3, "`");
+        LABELS.put(KeyMapper.VK_OEM_5, "\\");
     }
 
     static int[] parseChord(String text) throws JSONException {
@@ -104,6 +117,10 @@ final class HubShortcutBindings {
             if (label.getValue().equalsIgnoreCase(token)) return hex(label.getKey());
         }
         String key = token.toUpperCase(Locale.ROOT);
+        if (key.length() == 1 && (key.charAt(0) >= 'A' && key.charAt(0) <= 'Z'
+                || key.charAt(0) >= '0' && key.charAt(0) <= '9')) return hex(key.charAt(0));
+        if (key.matches("F([1-9]|1[0-9]|2[0-4])"))
+            return hex(KeyMapper.VK_F1 + Integer.parseInt(key.substring(1)) - 1);
         return key.startsWith("VK_") || key.startsWith("0X") ? key : "VK_" + key;
     }
 

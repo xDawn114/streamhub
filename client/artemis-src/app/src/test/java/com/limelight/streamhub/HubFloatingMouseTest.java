@@ -525,6 +525,20 @@ public class HubFloatingMouseTest implements RtInputToolbar.Callbacks {
         assertTrue(events.isEmpty());
     }
 
+    @Test @Config(qualifiers = "w800dp-h360dp-land-mdpi")
+    public void movedSideBarAndExpandedMouseStaySeparate() throws IOException {
+        layout(800, 360);
+        expand();
+        View grip = find("拖动快捷栏");
+        assertNotNull(grip);
+        Rect before = bounds(grip);
+        drag(grip, 248, -14, ACTION_UP);
+        assertEquals(before.left + 248, bounds(grip).left);
+        checkTargets();
+        assertTrue(events.isEmpty());
+        render(root, "phone-side-bar-moved", 1);
+    }
+
     @Test public void tightWindowsKeepAllTargetsAndNeverCoverEntryOrBar() throws IOException {
         expand();
         for (int[] size : new int[][]{{320, 480}, {208, 240}, {172, 420}, {120, 420}, {800, 120}}) {

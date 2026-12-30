@@ -148,6 +148,7 @@ public partial class MainWindow : Window
         {
             if (_status is not null)
             {
+                if (ShowFirstNetworkCheck) _ = ReadNetworkAccessAsync();
                 var configResult = await _runtime.SendAsync(new("network-config"), _closing.Token);
                 if (configResult.Success && configResult.PayloadJson is not null)
                     RenderTransport(JsonSerializer.Deserialize<TransportSettings>(configResult.PayloadJson, RuntimeProtocol.JsonOptions));

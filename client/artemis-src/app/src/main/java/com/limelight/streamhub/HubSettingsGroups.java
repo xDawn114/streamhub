@@ -177,6 +177,8 @@ final class HubSettingsGroups {
 
     private static void quickBar(HubActivity activity) {
         LinearLayout bar = activity.card("快捷栏");
+        activity.settingLink(bar, "编辑常用快捷键", "", v ->
+                HubQuickBarEditor.showMenu(activity, false, HubQuickBarModel.COMBOS, () -> {}));
         View edit = activity.settingLink(bar, "编辑快捷栏", "", v ->
                 HubQuickBarEditor.showSettings(activity, () -> describeQuickBar(activity, v)));
         describeQuickBar(activity, edit);

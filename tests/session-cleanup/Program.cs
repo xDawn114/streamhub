@@ -93,6 +93,60 @@ await using (var runtime = new HostRuntime(root, reconnectData, interactive: fal
         "same bound device reconnects without disabling desktop privacy");
 }
 
+// Simulate loss of the phone after its last good heartbeat. Only the in-memory backend receives HTTP.
+foreach (var outage in new[] { "expired", "replaced", "pending", "pending-lock", "ambiguous", "unstarted", "different-engine" })
+{
+    using var f = new Fixture(root, ready: false);
+    var runtime = Runtime(f);
+    using var process = new OwnedProcess(System.Diagnostics.Process.GetCurrentProcess(), 1, IntPtr.Zero);
+    using var replacement = new OwnedProcess(System.Diagnostics.Process.GetCurrentProcess(), 1, IntPtr.Zero);
+    var remote = new Engine("remote", true) { Process = process };
+    using var probe = new HttpClient(new WireChecks.ServerInfo());
+    void Set(string name, object value) => typeof(HostRuntime).GetField(name, flags)!.SetValue(runtime, value);
+    Set("_remote", remote); Set("_backend", f.Backend); Set("_probe", probe);
+    Set("_interactive", true); Set("_data", root); Set("_lockOnExitEnabled", true);
+    Task Sweep() => (Task)typeof(HostRuntime).GetMethod("ReapExpiredRemoteAsync", flags)!
+        .Invoke(runtime, [DateTimeOffset.UtcNow, CancellationToken.None])!;
+    var heartbeat = new RuntimeRequest("remote-heartbeat", "remote", LeaseId:Fixture.Lease, ClientId:Fixture.Client, StreamReady: true);
+    if (outage != "unstarted") Check((await Send(runtime, heartbeat)).Success, "ready heartbeat before " + outage);
+    await Sweep();
+    Check(f.Posts == 0, "live or starting stream is never reclaimed: " + outage);
+    if (outage == "expired")
+    {
+        var cancel = await Send(runtime, new("remote-release", "remote", LeaseId:Fixture.Lease, ClientId:Fixture.Client));
+        Check(cancel.Success && f.Session.HasLease(DateTimeOffset.UtcNow), "cancelled recovery preserves exact cleanup ownership");
+    }
+    if (outage is "pending" or "pending-lock" or "ambiguous")
+    {
+        f.Engine = process;
+        f.Free = false;
+        f.LostResponse = outage == "ambiguous";
+        await Error(() => f.End(shouldLock: outage == "pending-lock"), f.LostResponse ? 503 : 409, "interrupted close " + outage);
+    }
+    f.Expire();
+    if (outage == "replaced") f.Session.Prepare("replaced-lease", "another-client", DateTimeOffset.UtcNow);
+    if (outage == "different-engine") remote.Process = replacement;
+    await Sweep();
+    await Sweep();
+    if (outage is "expired" or "pending")
+    {
+        Check(f.Posts == 1 && !f.Release.Pending && f.Release.Completed(Fixture.Lease, Fixture.Client) &&
+            f.Session.LeaseIdentity == null && process.Running, "one scoped close, FREE and receipt: " + outage);
+        Check(!(await Send(runtime, heartbeat)).Success, "late heartbeat cannot reclaim expired stream");
+        f.Session.Prepare("replacement-lease", "another-client", DateTimeOffset.UtcNow);
+        Check((await f.End()).AlreadyCompleted && f.Posts == 1, "late phone end cannot close the replacement");
+    }
+    else if (outage == "ambiguous")
+        Check(f.Posts == 1 && f.Release.Pending, "unknown close response is fenced, never reissued by supervision");
+    else if (outage == "pending-lock")
+    {
+        Check(f.Posts == 1 && f.Release.Pending, "timeout cannot consume or initiate a requested exit lock");
+        f.Free = true;
+        Check((await f.End()).ShouldLock && f.Posts == 1, "explicit retry retains the original lock decision");
+    }
+    else Check(f.Posts == 0 && f.Session.LeaseIdentity != null, "no unowned close: " + outage);
+}
+
 // No file mutation is needed by the cleanup path, including persistent probe data.
 var cache = Path.Combine(root, "persistent-probe-cache.json");
 File.WriteAllText(cache, "fixture-cache-preserve");

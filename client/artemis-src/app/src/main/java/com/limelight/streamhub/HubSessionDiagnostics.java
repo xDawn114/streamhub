@@ -400,6 +400,8 @@ public final class HubSessionDiagnostics {
                 return out.toString();
             }
             out.append("连接：").append(mode).append(" · ").append(route).append('\n');
+            String hint = HubConnectionFeedback.sessionHint(value);
+            if (hint != null) out.append("故障提示：").append(hint).append('\n');
             out.append("阶段时间线\n");
             JSONArray timeline = timeline(context);
             for (int i = 0; i < timeline.length(); i++) {

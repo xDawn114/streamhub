@@ -608,6 +608,7 @@ public class HubMobileUiTest {
                     layout(root, w, h);
                     readable(root);
                     assertNotNull(text(root, "查找附近电脑"));
+                    assertNotNull(text(root, "短码见电脑端「绑定设备」。如有网络访问提醒，请先检查。"));
                     assertNull(text(root, "电脑 IPv4"));
                     Button remote = button(root, "设置异地连接 ›");
                     Rect link = new Rect();
@@ -1412,6 +1413,48 @@ public class HubMobileUiTest {
         slide(rail, MotionEvent.ACTION_UP, from);
         assertTrue(controls.isSelected());
         assertNotNull(button(root, "发送剪贴板"));
+    }
+
+    @Test public void shortcutEditorFitsPhoneAndTablets() {
+        for (int[] size : new int[][]{{320,640}, {640,320}, {800,1200}, {1280,800}}) {
+            int w = size[0], h = size[1];
+            window(w, h, 1f);
+            try (var c = Robolectric.buildActivity(Activity.class).setup()) {
+                Activity activity = c.get();
+                android.provider.Settings.Global.putFloat(activity.getContentResolver(),
+                        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+                AlertDialog editor = HubQuickBarEditor.showMenu(activity, true, 0, () -> fail("unexpected save"));
+                View list = editor.getWindow().getDecorView();
+                renderShortcutDialog(list, w, h, "list");
+                assertNotNull(button(list, "复制 · Ctrl+C"));
+                for (String label : new String[]{"切换窗口 · Alt+Tab", "窗口列表 · Ctrl+Alt+Tab", "任务管理器 · Ctrl+Shift+Esc"}) {
+                    Button row = button(list, label);
+                    assertTrue(label, row.getWidth() >= 112 && row.getLineCount() <= 2);
+                }
+                editor.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+                AlertDialog add = ShadowAlertDialog.getLatestAlertDialog();
+                View form = add.getWindow().getDecorView();
+                for (String key : new String[]{"Ctrl", "Shift", "字母", "P"}) button(form, key).performClick();
+                renderShortcutDialog(form, w, h, "add");
+                assertNotNull(text(form, "Ctrl+Shift+P"));
+                for (String label : new String[]{"Ctrl", "Shift", "字母", "P"}) {
+                    Button target = button(form, label);
+                    assertTrue(label, target.getHeight() >= 48 && target.getWidth() >= 48);
+                    assertTrue(label, target.isSelected());
+                }
+                add.dismiss();
+                editor.dismiss();
+            }
+        }
+    }
+
+    private void renderShortcutDialog(View decor, int w, int h, String stage) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        decor.measure(View.MeasureSpec.makeMeasureSpec(Math.min(520,w-32),View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h-24,View.MeasureSpec.AT_MOST));
+        decor.layout(0,0,decor.getMeasuredWidth(),decor.getMeasuredHeight());
+        assertTrue(decor.getHeight() <= h - 24);
+        snapshot(decor, "shortcut-" + w + "-" + stage + ".png");
     }
 
     @Test public void playerMenuAndQuickBarFitPhoneAndTabletsWithAndWithoutIme() {

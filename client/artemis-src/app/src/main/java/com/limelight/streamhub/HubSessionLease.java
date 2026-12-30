@@ -747,12 +747,22 @@ public final class HubSessionLease {
             if (!current.device.equals(info.optString("deviceId")))
                 throw new IllegalStateException("Binding changed before session cleanup");
             deferredLease = null;
-            return endQueue(context, false)
-                    .retry(
-                            current,
-                            supportsBackendRelease(info),
-                            control::requestSessionEnd,
-                            cancellation);
+            return endQueue(context, false).retry(current, supportsBackendRelease(info),
+                    body -> confirmPendingEnd(control, body, cancellation), cancellation);
+        }
+    }
+
+    private static void confirmPendingEnd(HubControlClient control, JSONObject body,
+            HubSessionEndQueue.Cancellation cancellation) throws Exception {
+        try {
+            control.requestSessionEnd(body);
+        } catch (HubFileRetryPolicy.HttpFailure conflict) {
+            // Only this response proves close was acknowledged. The host can
+            // recheck FREE for this exact lease without closing twice.
+            if (conflict.status != 409 || !"串流应用关闭已确认，但电脑仍未确认空闲，请重试结束请求。"
+                    .equals(conflict.getMessage())) throw conflict;
+            cancellation.check();
+            control.requestSessionEnd(body);
         }
     }
 
