@@ -9,6 +9,7 @@ namespace StreamHub.Host.Display;
 internal sealed class TabletDisplayClonedException() : InvalidOperationException("副屏处于复制模式，请在电脑显示设置中断开虚拟屏后重试。")
 {
     internal const int ExitCode = 3;
+    internal const string IdleHint = "副屏处于复制模式，连接时会尝试自动切换为扩展。";
 }
 
 internal enum TabletDisplayStage
@@ -126,7 +127,7 @@ public static partial class DisplayController
     private static Device NewDevice() => new() { Size = Marshal.SizeOf<Device>() };
     private static Mode NewMode() => new() { Size = (ushort)Marshal.SizeOf<Mode>() };
 
-    private static DisplayTarget FindTarget(bool requireActive, bool allowTabletOverlap = false)
+    private static List<DisplaySource> EnumerateSources()
     {
         var sources = new List<DisplaySource>();
         for (uint i = 0; ; i++)
@@ -142,12 +143,22 @@ public static partial class DisplayController
             }
             sources.Add(new(source, monitors.ToArray()));
         }
+        return sources;
+    }
+
+    private static bool IsPhysicalSource(DisplaySource source) =>
+        (source.Device.Flags & Mirroring) == 0 && (source.Device.Id.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase) ||
+            source.Device.Id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase));
+
+    private static DisplayTarget FindTarget(bool requireActive, bool allowTabletOverlap = false)
+    {
+        var sources = EnumerateSources();
         // Count inactive monitors too, so enabling a screen never selects an arbitrary
         // source when multiple MTT monitors happen to be installed.
         var candidates = sources.SelectMany(source => source.Monitors.Where(IsTablet).Select(monitor => source)).ToArray();
         if (candidates.Length == 0 && ResolveMissingMonitor(sources) is { } recovered)
             candidates = [recovered];
-        if (candidates.Length == 0) throw new InvalidOperationException("未检测到 MTT 虚拟副屏，请先安装或修复显示驱动。");
+        if (candidates.Length == 0) throw LayoutFailure("未检测到 MTT 虚拟副屏，请先安装或修复显示驱动。");
         if (candidates.Length != 1) throw new InvalidOperationException("发现多块虚拟屏，请先只保留一块副屏。");
         var tablet = candidates[0];
         if ((tablet.Device.Flags & Primary) != 0) throw LayoutFailure("虚拟屏是主显示器，请先将电脑屏幕设为主屏。");
@@ -156,8 +167,7 @@ public static partial class DisplayController
         var primaries = sources.Where(source => IsAttached(source) && (source.Device.Flags & Primary) != 0).ToArray();
         if (primaries.Length != 1) throw new InvalidOperationException("尚未找到唯一的电脑主屏，请检查显示设置。");
         var primary = primaries[0];
-        if ((primary.Device.Flags & Mirroring) != 0 || primary.Monitors.Any(IsTablet) ||
-            !(primary.Device.Id.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase) || primary.Device.Id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase)))
+        if (!IsPhysicalSource(primary) || primary.Monitors.Any(IsTablet))
             throw new InvalidOperationException("当前主屏不是可确认的实体电脑显示器，请先将电脑屏幕设为主屏。");
         if (IsAttached(tablet))
         {
@@ -185,7 +195,7 @@ public static partial class DisplayController
                 var active = (path.Flags & 1) != 0;
                 if (path.Target.Available == 0 && !active) continue;
                 var target = TargetName(path);
-                bool mtt = target.StartsWith(@"\\?\DISPLAY#MTT1337#", StringComparison.OrdinalIgnoreCase);
+                bool mtt = IsTabletPath(target);
                 bool sameSource = string.Equals(SourceName(path), adapter.Device.Name, StringComparison.OrdinalIgnoreCase);
                 if (!mtt && !sameSource) continue;
                 if (!mtt || !sameSource || monitor != null || path.Target.Available == 0 || active != IsAttached(adapter)) return null;
@@ -217,10 +227,11 @@ public static partial class DisplayController
     internal static bool HasTabletClone(((int High, uint Low, uint Id) Source, string Target)[] active)
     {
         if (active.Any(path => string.IsNullOrEmpty(path.Target) || !path.Target.StartsWith(@"\\?\DISPLAY#", StringComparison.OrdinalIgnoreCase))) return false;
-        var tablet = active.Where(path => path.Target.StartsWith(@"\\?\DISPLAY#MTT1337#", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var tablet = active.Where(path => IsTabletPath(path.Target)).ToArray();
         return tablet.Length == 1 && active.Any(path => path.Source == tablet[0].Source && path != tablet[0]);
     }
 
+    private static bool IsTabletPath(string name) => name.StartsWith(@"\\?\DISPLAY#MTT1337#", StringComparison.OrdinalIgnoreCase);
     private static bool IsTablet(Device monitor) => monitor.Id.Contains("MTT1337", StringComparison.OrdinalIgnoreCase);
     private static bool IsAttached(DisplaySource source) => (source.Device.Flags & Attached) != 0;
     private static bool Overlaps(Snapshot a, Snapshot b) => a.X < (long)b.X + b.Width && b.X < (long)a.X + a.Width && a.Y < (long)b.Y + b.Height && b.Y < (long)a.Y + a.Height;
@@ -308,16 +319,16 @@ public static partial class DisplayController
             SdcUseSuppliedDisplayConfig | SdcApply | (persist ? SdcSaveToDatabase : 0));
         if (result != 0) throw new InvalidOperationException($"Windows 未能应用单目标副屏拓扑（{result}），请检查显示设置。");
     }
-    private static void VerifyPreservedConfig(ConfigSnapshot original, int expectedActiveCount)
+    private static ConfigPath[] VerifyPreservedConfig(ConfigSnapshot original, int expectedActiveCount)
     {
-        // Only the activation plan needs detached targets. Compare modes by each snapshot's own indices.
+        // Compare modes by each snapshot's own indices.
         var after = ReadConfig(2); // QDC_ONLY_ACTIVE_PATHS
         var current = after.Paths.Where(path => (path.Flags & 1) != 0).ToArray();
         if (current.Length != expectedActiveCount) throw new InvalidOperationException("操作后活动显示器数量与请求不一致，请检查显示设置。");
         foreach (var before in original.Paths.Where(path => (path.Flags & 1) != 0))
         {
             var matches = current.Where(path => path.Source.Adapter.Equals(before.Source.Adapter) && path.Source.Id == before.Source.Id &&
-                path.Target.Adapter.Equals(before.Target.Adapter) && path.Target.Id == before.Target.Id).ToArray();
+                SameTarget(path, before)).ToArray();
             if (matches.Length != 1) throw new InvalidOperationException("操作后原活动显示路径发生变化，请检查显示设置。");
             var now = matches[0];
             if (now.Target.Rotation != before.Target.Rotation || now.Target.Scaling != before.Target.Scaling ||
@@ -326,6 +337,7 @@ public static partial class DisplayController
                 !SameConfigMode(original.Modes, before.Target.ModeIndex, after.Modes, now.Target.ModeIndex))
                 throw new InvalidOperationException("操作后实体主屏或原活动显示器的完整模式发生变化，请检查系统显示设置。");
         }
+        return current;
     }
     private static bool SameConfigMode(ConfigMode[] before, uint a, ConfigMode[] after, uint b) =>
         a == uint.MaxValue ? b == uint.MaxValue : a < before.Length && b < after.Length && before[a].Equals(after[b]);
@@ -395,15 +407,129 @@ public static partial class DisplayController
         var mtt = active.Where(path => string.Equals(TargetName(path), target.Tablet.Monitors.Single().Id, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(SourceName(path), target.Tablet.Device.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (mtt.Length != 1) throw new InvalidOperationException("无法确认唯一的已激活副屏路径，不能自动恢复。");
-        var path = mtt[0];
-        var keep = active.Where(other => !(other.Source.Adapter.Equals(path.Source.Adapter) && other.Source.Id == path.Source.Id &&
-            other.Target.Adapter.Equals(path.Target.Adapter) && other.Target.Id == path.Target.Id)).ToArray();
-        ValidateConfig(keep, original.Modes);
-        return new(keep, original.Modes);
+        return PlanDetach(active, original.Modes, mtt[0]);
+    }
+    private static ConfigSnapshot PlanDetach(ConfigPath[] active, ConfigMode[] modes, ConfigPath tablet)
+    {
+        // A clone shares its source with the real monitor. Remove by target, never by source.
+        var keep = active.Where(path => !SameTarget(path, tablet)).ToArray();
+        if (keep.Length == 0 || keep.Length != active.Length - 1)
+            throw new InvalidOperationException("无法单独断开虚拟副屏，显示配置未更改。");
+        ValidateConfig(keep, modes);
+        return new(keep, modes);
+    }
+    private static bool SameTarget(ConfigPath a, ConfigPath b) =>
+        a.Target.Adapter.Equals(b.Target.Adapter) && a.Target.Id == b.Target.Id;
+
+    // A clone observed by idle cleanup is only a hint. Only an explicit connection
+    // can split it, after checking the live console again in the display helper.
+    private static DisplayTarget FindConnectionTarget(Action<TabletDisplayStage, TabletDisplayMode?>? progress = null)
+    {
+        DisplayTarget target;
+        try { target = FindTarget(false); }
+        catch (TabletDisplayClonedException)
+        {
+            // Replace ReadDesktop with the write marker: rotated cold starts use the full checkpoint budget.
+            return SeparateTabletClone(() => progress?.Invoke(TabletDisplayStage.ApplyConfig, null));
+        }
+        progress?.Invoke(TabletDisplayStage.ReadDesktop, null);
+        return target;
+    }
+
+    private static string RequirePhysicalPanels((ConfigPath Path, string Name)[] active, ConfigPath tablet)
+    {
+        var sources = EnumerateSources().Where(IsAttached).ToArray();
+        var primary = sources.Where(s => (s.Device.Flags & Primary) != 0).ToArray();
+        if (primary.Length != 1) throw new TabletDisplayClonedException();
+        var panelSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, name) in active)
+        {
+            // Unknown connectors, Miracast and indirect virtual outputs do not prove a physical panel.
+            if (SameTarget(path, tablet) || path.Target.Technology is -1 or 15 or 17) continue;
+            var source = SourceName(path);
+            if (sources.Any(s => IsPhysicalSource(s) && string.Equals(s.Device.Name, source, StringComparison.OrdinalIgnoreCase) &&
+                s.Monitors.Any(m => string.Equals(m.Id, name, StringComparison.OrdinalIgnoreCase))))
+                panelSources.Add(source);
+        }
+        if (!panelSources.Contains(primary[0].Device.Name) || !panelSources.Contains(SourceName(tablet)))
+            throw new TabletDisplayClonedException();
+        return primary[0].Device.Name;
+    }
+
+    private static DisplayTarget SeparateTabletClone(Action beforeDetach)
+    {
+        var original = ReadConfig(2); // Use the same active topology as the clone diagnosis.
+        var active = original.Paths;
+        var named = active.Select(p => (Path: p, Name: TargetName(p))).ToArray();
+        if (!HasTabletClone(named.Select(p => ((p.Path.Source.Adapter.High, p.Path.Source.Adapter.Low, p.Path.Source.Id), p.Name)).ToArray()) ||
+            active.Any(p => (p.Flags & 1) == 0 || p.Target.Available == 0))
+            throw new TabletDisplayClonedException();
+        var tablet = named.Single(p => IsTabletPath(p.Name));
+        if (ReadConfig().Paths.Any(p => p.Target.Available != 0 && !SameTarget(p, tablet.Path) && IsTabletPath(TargetName(p))))
+            throw new InvalidOperationException("发现多块虚拟屏，请先只保留一块副屏。");
+        var output = ReadTabletOutput(tablet.Name);
+        var primary = RequirePhysicalPanels(named, tablet.Path);
+        // An unspecified timing lets Windows pick a different mode for an existing screen.
+        if (active.Any(p => !SameTarget(p, tablet.Path) &&
+            (p.Source.ModeIndex >= original.Modes.Length || p.Target.ModeIndex >= original.Modes.Length)))
+            throw new TabletDisplayClonedException();
+
+        void VerifyLayout(ConfigSnapshot expected)
+        {
+            var current = VerifyPreservedConfig(expected, expected.Paths.Length);
+            foreach (var path in current)
+            {
+                var name = TargetName(path);
+                if (path.Target.Available == 0 || !named.Any(p => SameTarget(path, p.Path) && p.Path.Target.Technology == path.Target.Technology &&
+                    string.Equals(name, p.Name, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("显示设备在操作期间发生变化，请刷新后重试。");
+            }
+        }
+        var plan = PlanDetach(active, original.Modes, tablet.Path);
+        beforeDetach();
+        VerifyLayout(original);
+        if (ReadTabletOutput(tablet.Name) != output)
+            throw new InvalidOperationException("显示设备在操作期间发生变化，请刷新后重试。");
+        // Do not persist the intermediate topology or retry a write on a changed desktop.
+        ApplyConfig(plan.Paths, plan.Modes);
+        VerifyLayout(plan);
+        var detached = WaitForDedicatedTablet(tablet.Name, output, primary);
+        VerifyLayout(plan);
+        return detached;
+    }
+
+    private static DisplayTarget WaitForDedicatedTablet(string monitor, Guid output, string primary)
+    {
+        // GDI can lag behind CCD when the VDD returns to its own source.
+        const int attempts = 6;
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            if (attempt > 1) Thread.Sleep(80);
+            DisplayTarget target;
+            try { target = FindTarget(false); }
+            catch (InvalidOperationException) when (attempt < attempts) { continue; }
+            if (!string.Equals(target.Tablet.Monitors.Single().Id, monitor, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(target.Primary.Device.Name, primary, StringComparison.OrdinalIgnoreCase) ||
+                ReadTabletOutput(monitor) != output)
+                throw new InvalidOperationException("副屏或主屏在切换时发生变化，请检查显示设置后重试。");
+            if (!IsAttached(target.Tablet)) return target;
+        }
+        throw new InvalidOperationException("虚拟副屏尚未切换到独立显示源，请稍后重试。");
     }
     private static Dictionary<string, Snapshot> OtherModes(DisplayTarget target) => target.Sources
         .Where(source => IsAttached(source) && source.Device.Name != target.Tablet.Device.Name)
         .ToDictionary(source => source.Device.Name, source => Read(source.Device.Name), StringComparer.OrdinalIgnoreCase);
+    private static void PlaceNewTablet(ref Mode mode, Snapshot primary, ICollection<Snapshot> others)
+    {
+        mode.X = checked(primary.X + (int)primary.Width);
+        mode.Y = primary.Y;
+        var planned = ToSnapshot("", mode);
+        var native = (mode.Orientation & 1) == 0 ? planned : planned with { Width = mode.Height, Height = mode.Width };
+        if (!others.Any(screen => Overlaps(screen, planned) || Overlaps(screen, native))) return;
+        var edge = others.MaxBy(screen => (long)screen.X + screen.Width)!;
+        mode.X = checked(edge.X + (int)edge.Width);
+        mode.Y = edge.Y;
+    }
     private static DisplayTarget VerifyUnchanged(DisplayTarget before, Dictionary<string, Snapshot> others, bool requireActive, bool allowTabletOverlap = false)
     {
         var after = FindTarget(requireActive, allowTabletOverlap);
@@ -449,6 +575,7 @@ public static partial class DisplayController
             if (state.Tablet is not { } s) return "虚拟副屏已检测到，尚未激活；连接副屏后自动启用，断开后自动停用。";
             return $"虚拟副屏已激活 · {s.Width} × {s.Height} · {s.Frequency} Hz · {s.Orientation * 90}°";
         }
+        catch (TabletDisplayClonedException) { return TabletDisplayClonedException.IdleHint; }
         catch (InvalidOperationException ex) { return ex.Message; }
     }
     public static void ValidateExtended() { lock (Gate) { Find(); } }
@@ -575,8 +702,7 @@ public static partial class DisplayController
         lock (Gate)
         {
             progress?.Invoke(TabletDisplayStage.FindTarget, null);
-            var target = FindTarget(false);
-            progress?.Invoke(TabletDisplayStage.ReadDesktop, null);
+            var target = FindConnectionTarget(progress);
             var others = OtherModes(target);
             var before = IsAttached(target.Tablet) ? Read(target.Tablet.Device.Name) : null;
             progress?.Invoke(TabletDisplayStage.EnumerateModes, null);
@@ -603,7 +729,8 @@ public static partial class DisplayController
             requested.Width = checked((uint)selected.Width); requested.Height = checked((uint)selected.Height);
             requested.Frequency = checked((uint)selected.RefreshRate); requested.Orientation = checked((uint)(selected.Orientation / 90));
             requested.Bits = 32; requested.Fields = ModeFields;
-            requested.X = before?.X ?? checked(primary.X + (int)primary.Width); requested.Y = before?.Y ?? primary.Y;
+            if (before is null) PlaceNewTablet(ref requested, primary, others.Values);
+            else { requested.X = before.X; requested.Y = before.Y; }
             var planned = ToSnapshot(target.Tablet.Device.Name, requested);
             if (others.Values.Any(mode => Overlaps(planned, mode)))
                 throw new InvalidOperationException("副屏目标位置与其他显示器重叠，请先在系统显示设置中调整扩展布局。");
@@ -706,38 +833,36 @@ public static partial class DisplayController
             }
         return modes;
     }
-    /// <summary>Enables only the unique inactive MTT display immediately right of the physical primary.</summary>
+    /// <summary>Enables only the unique inactive MTT display without moving any existing screen.</summary>
     public static string EnsureExtended(bool apply = true)
     {
         lock (Gate)
         {
-            var target = FindTarget(false);
+            var target = apply ? FindConnectionTarget() : FindTarget(false);
             if (IsAttached(target.Tablet)) return "虚拟副屏已处于扩展模式，现有分辨率和方向保持不变。";
             var others = OtherModes(target);
             var primary = others[target.Primary.Device.Name];
             var requested = FindPreferred(target.Tablet.Device.Name, TabletPixelLimit(target.Primary.Device));
             requested.Orientation = 0;
-            requested.X = checked(primary.X + (int)primary.Width); requested.Y = primary.Y;
+            PlaceNewTablet(ref requested, primary, others.Values);
             // Keep the driver's preferred native timing. The receiver's
             // negotiated mode is applied later; this activation fallback must
             // not force the original tablet's 90 Hz onto other devices.
             requested.Bits = 32; requested.Fields = ModeFields;
             var planned = ToSnapshot(target.Tablet.Device.Name, requested);
-            if (others.Values.Any(mode => Overlaps(planned, mode)))
-                throw new InvalidOperationException("实体主屏右侧已有显示器占用，请先在系统设置中腾出副屏位置。");
             // Legacy CDS_TEST rejects an installed-but-detached IddCx source on
             // this system. CCD validates that exact source while preserving every
             // already active path, source mode and target timing unchanged.
             var plan = PlanActivation(target, planned);
             var checkedTarget = VerifyUnchanged(target, others, false);
             if (IsAttached(checkedTarget.Tablet)) throw new InvalidOperationException("副屏状态在检查期间发生变化，请刷新后重试。");
-            if (!apply) return $"副屏启用检查通过 · {requested.Width} × {requested.Height} · {requested.Frequency} Hz · 主屏右侧（{requested.X}, {requested.Y}）；显示配置未更改。";
+            if (!apply) return $"副屏启用检查通过 · {requested.Width} × {requested.Height} · {requested.Frequency} Hz · 桌面右侧（{requested.X}, {requested.Y}）；显示配置未更改。";
             ApplyConfig(plan.Paths, plan.Modes);
             var after = VerifyUnchanged(target, others, true);
             VerifyPreservedConfig(plan.Original, plan.Paths.Length);
             if (Read(after.Tablet.Device.Name) != planned)
                 throw new InvalidOperationException("副屏已响应，但当前显示模式与请求不一致，请检查系统显示设置。");
-            return $"副屏已启用 · {requested.Width} × {requested.Height} · {requested.Frequency} Hz · 位于电脑主屏右侧。";
+            return $"副屏已启用 · {requested.Width} × {requested.Height} · {requested.Frequency} Hz · 位于电脑桌面右侧。";
         }
     }
     /// <summary>Restore the same MTT display only, refusing to change the physical primary.</summary>

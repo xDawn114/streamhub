@@ -106,8 +106,20 @@ public class HubConnectionFeedbackTest {
 
     @Test public void cloneLayoutExplainsHowToRecoverWithoutEchoingHostDetails() {
         String guidance = "副屏处于复制模式，请在电脑显示设置中断开虚拟屏后重试。";
-        assertTrue(feedback.hostFailure(guidance, "display").getMessage().contains(guidance));
+        String recovery = feedback.hostFailure(guidance, "display").getMessage();
+        assertTrue(recovery.contains("复制模式") && recovery.contains("扩展这些显示器") && recovery.contains("保留更改"));
+        assertTrue(feedback.hostFailure("副屏或主屏在切换时发生变化，请检查显示设置后重试。", "display")
+                .getMessage().contains("屏幕稳定"));
         assertFalse(feedback.hostFailure(guidance + PRIVATE, "display").getMessage().contains("secret"));
+    }
+
+    @Test public void rejectedTopologyExplainsTheDesktopLayoutWithoutChangingQuality() {
+        for (String prefix : new String[]{"Windows 未接受单目标副屏拓扑（", "Windows 未能应用单目标副屏拓扑（"}) {
+            String response = prefix + "31）" + PRIVATE;
+            String message = feedback.hostFailure(response, "display").getMessage();
+            assertTrue(message.contains("显示设置") && message.contains("扩展"));
+            assertFalse(message.contains(PRIVATE) || HubConnectionFeedback.tabletModeRejected(response));
+        }
     }
 
     private static String route(String host) {

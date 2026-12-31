@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using StreamHub.Host.Display;
 using StreamHub.Host.Networking;
 using StreamHub.Host.Runtime;
 
@@ -123,7 +124,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
     private OwnedProcess? _retiringDisplayHelper;
     private DateTimeOffset _displayCleanupRetryAt;
     private bool TabletCleanupPending => !_tablet.Desired && _tabletLeaseId is null && !_displayCleanupDone;
-    internal string? TabletCloneHint => TabletCleanupPending && _displayCleanupFailure.Cloned ? _displayCleanupFailure.Error : null;
+    private string? TabletCloneHint => TabletCleanupPending && _displayCleanupFailure.Cloned ? TabletDisplayClonedException.IdleHint : null;
     private string ControlIdentityDirectory => Path.Combine(_data, "control-api");
     private const int EngineProbeTimeoutMs = 900;
     private readonly HttpClient _probe = CreateEngineProbe(EngineProbeTimeoutMs);
@@ -516,10 +517,7 @@ internal sealed partial class HostRuntime : IAsyncDisposable
                 _interactive ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.MachineKeySet,
                 token => DisplayModeProbe.ReadAsync(_root, _interactive, token), _files, RequestClipboardAsync,
                 addresses => { try { var transport = _transportSettings.Load(); return transport.Transport.Addresses(addresses, transport); } catch { return []; } },
-                discoveryDeviceId: _deviceId, maintenance: _maintenance, deviceRegistry: _controlDevices, fileShortcuts: this)
-            {
-                GetTabletCloneHint = () => TabletCloneHint
-            };
+                discoveryDeviceId: _deviceId, maintenance: _maintenance, deviceRegistry: _controlDevices, fileShortcuts: this);
             _controlApi = server;
             await server.StartAsync(cancellationToken);
             _controlApiError = null;

@@ -98,7 +98,8 @@ final class HubConnectionFeedback {
         Step blocking = blocker(remote);
         if (blocking == null) blocking = blocker(tablet);
         if (blocking != null) return blocking.action;
-        if (tablet != null && Boolean.TRUE.equals(tablet.opt("tabletDisplayCloned"))) return CLONED;
+        if (tablet != null && Boolean.TRUE.equals(tablet.opt("tabletDisplayCloned")))
+            return "副屏处于复制模式。先点「用作副屏」，仍失败再到电脑的「显示设置」切换为「扩展」。";
         if (tablet != null && Boolean.TRUE.equals(tablet.opt("desktopCleanupPending")))
             return "电脑正在回收副屏，请稍后重试。";
         // The tablet engine starts on demand. An idle tablet is not evidence of a driver failure.
@@ -187,6 +188,8 @@ final class HubConnectionFeedback {
         Step last = hostStep(lastStage);
         if (last != Step.WAIT) step = last;
         if (tabletModeRejected(response)) return issue("电脑未能应用副屏尺寸，请重新连接并使用自动中档。");
+        if (response.startsWith("Windows 未接受单目标副屏拓扑（") || response.startsWith("Windows 未能应用单目标副屏拓扑（"))
+            return issue("Windows 未能切换副屏布局。右键电脑桌面 → 显示设置，确认实体屏是主屏，虚拟屏使用「扩展」。");
         switch (response) {
             case "原远控会话已结束，请重新连接。":
             case "会话已取消，请重新连接。":
@@ -210,7 +213,13 @@ final class HubConnectionFeedback {
             case "电脑后台尚未就绪，请在电脑端打开InPalm检查。":
                 return issue("电脑后台服务尚未就绪，请打开电脑端 InPalm 检查服务状态。");
             case CLONED:
-                return issue(CLONED);
+                return issue("副屏处于复制模式。右键电脑桌面 → 显示设置，选中虚拟屏所在的复制组，改为「扩展这些显示器」并保留更改，再重试。");
+            case "副屏或主屏在切换时发生变化，请检查显示设置后重试。":
+            case "显示设备在操作期间发生变化，请刷新后重试。":
+            case "操作后实体主屏或原活动显示器的完整模式发生变化，请检查系统显示设置。":
+            case "操作后原活动显示路径发生变化，请检查显示设置。":
+            case "虚拟副屏尚未切换到独立显示源，请稍后重试。":
+                return issue("电脑的显示布局正在变化。等屏幕稳定后再点「用作副屏」。");
             case "未检测到 MTT 虚拟副屏，请先安装或修复显示驱动。":
                 return issue("电脑未检测到虚拟副屏。请打开新版电脑端安装包，勾选「安装副屏驱动」，点「更新 / 修复」，按提示安装或修复虚拟显示驱动。");
             case "发现多块虚拟屏，请先只保留一块副屏。":

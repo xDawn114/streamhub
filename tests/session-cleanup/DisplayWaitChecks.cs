@@ -202,7 +202,8 @@ internal static class DisplayWaitChecks
             !DisplayController.HasTabletClone([(source, panel), (source, @"\\?\DISPLAY#OTHER#C")]),
             "ambiguous or missing MTT and unknown target identities keep the original refusal");
 
-        const string hint = "副屏处于复制模式，请在电脑显示设置中断开虚拟屏后重试。";
+        const string hint = "副屏处于复制模式，连接时会尝试自动切换为扩展。";
+        const string repair = "副屏处于复制模式，请在电脑显示设置中断开虚拟屏后重试。";
         var data = Path.Combine(root, "cloned-display");
         Directory.CreateDirectory(Path.Combine(data, "logs"));
         await using var runtime = new HostRuntime(root, data, interactive: true);
@@ -219,7 +220,7 @@ internal static class DisplayWaitChecks
         }
         Field("_disableDisplay").SetValue(runtime, (Func<CancellationToken, Task>)Disable);
         Field("_configureTabletMode").SetValue(runtime, (Func<TabletDisplayRequest, CancellationToken, Task<TabletDisplayNegotiation>>)
-            ((_, _) => { configurations++; throw new Exception("unexpected display change"); }));
+            ((_, _) => { configurations++; throw new TabletDisplayClonedException(); }));
         Task<RuntimeResponse> Send(RuntimeRequest command) =>
             (Task<RuntimeResponse>)typeof(HostRuntime).GetMethod("HandleAsync", Flags)!.Invoke(runtime, [command, deadline.Token])!;
         async Task Retry()
@@ -230,22 +231,26 @@ internal static class DisplayWaitChecks
         }
         int Logs() => File.ReadLines(Path.Combine(data, "logs", "service.log")).Count(line => line.Contains("副屏显示区域未能回收"));
         await Retry();
-        var blocked = await Send(request);
-        check(!blocked.Success && blocked.Message == hint && configurations == 0 && attempts == 1 &&
-            blocked.Status?.Tablet is { DesktopCleanupPending: true, TabletDisplayCloned: true, Message: hint } &&
-            !blocked.Status.Remote.TabletDisplayCloned, "clone exit code 3 rejects tablet prepare with the exact repair hint");
+        var idle = await Send(new("status"));
+        check(configurations == 0 && attempts == 1 &&
+            idle.Status?.Tablet is { DesktopCleanupPending: true, TabletDisplayCloned: true, Message: hint } &&
+            !idle.Status.Remote.TabletDisplayCloned, "clone exit code 3 diagnoses the tablet without reconfiguring an idle desktop");
 
         var client = new RuntimeClient((_, _) => throw new Exception("unexpected IPC"));
         await using var api = new ControlApiServer(client, (_, _, _) => throw new Exception("unexpected desktop operation"),
-            new ControlApiIdentity([], []), X509KeyStorageFlags.EphemeralKeySet) { GetTabletCloneHint = () => runtime.TabletCloneHint };
+            new ControlApiIdentity([], []), X509KeyStorageFlags.EphemeralKeySet);
         var receivers = (TabletRequestRegistry)typeof(ControlApiServer).GetField("_receivers", Flags)!.GetValue(api)!;
         receivers.Poll(new(Fixture.Client, "fixture", 1920, 1080, 60, [0], DateTimeOffset.UtcNow));
         typeof(ControlApiServer).GetProperty(nameof(ControlApiServer.IsRunning))!.SetValue(api, true);
         Field("_controlApi").SetValue(runtime, api);
         var invite = new RuntimeRequest("tablet-request", ClientId: Fixture.Client);
-        var refused = await Send(invite);
-        check(!refused.Success && refused.Message == hint && receivers.Snapshot().Request is null,
-            "PC invitation returns the same clone hint without publishing a request");
+        var invited = await Send(invite);
+        var waiting = receivers.Snapshot().Request;
+        check(invited.Success && waiting?.State == "waiting" && configurations == 0 && attempts == 1,
+            "a cached clone allows PC invitation, but no desktop change before consent");
+        receivers.Cancel(waiting!.Id);
+        var invalid = await Send(request with { Width = 0 });
+        check(!invalid.Success && configurations == 0, "invalid tablet preparation never attempts clone repair");
         hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var recheck = Retry();
         try
@@ -263,10 +268,15 @@ internal static class DisplayWaitChecks
             && Logs() == 2, "ordinary failure clears the clone hint and logs the changed failure once");
         exitCode = 3;
         await Retry();
+        var blocked = await Send(request);
+        check(!blocked.Success && blocked.Message == repair && configurations == 1 && attempts == 6 &&
+            blocked.Status?.Tablet is { DesktopCleanupPending: true, TabletDisplayCloned: true, Message: hint },
+            "tablet prepare rechecks the live layout once and reports a refused split without retrying the write");
+        check(!(await Send(request)).Success && configurations == 1, "a released tablet lease cannot replay clone repair");
         exitCode = 0;
         await Retry();
         check((await Send(new("status"))).Status?.Tablet is { DesktopCleanupPending: false, TabletDisplayCloned: false, Message: not hint }
-            && attempts == 6 && Logs() == 3, "successful recheck clears the clone hint and pending state");
+            && attempts == 7 && Logs() == 3, "successful recheck clears the clone hint and pending state");
         check((await Send(invite)).Success && receivers.Snapshot().Request?.State == "waiting",
             "PC invitation becomes available again after cleanup");
     }

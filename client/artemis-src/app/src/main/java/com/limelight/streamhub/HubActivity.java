@@ -1944,7 +1944,7 @@ public final class HubActivity extends Activity {
                         else if (tablet != null && tablet.optBoolean("desktopCleanupPending"))
                             mediaState =
                                     tablet.optBoolean("tabletDisplayCloned")
-                                            ? " · 请在电脑显示设置中断开复制的虚拟屏"
+                                            ? " · 副屏处于复制模式"
                                             : " · 正在回收副屏";
                     }
                     renderDeviceState();

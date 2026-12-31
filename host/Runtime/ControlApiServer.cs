@@ -60,7 +60,6 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
     private LanDiscovery? _discovery;
     public LanDiscoveryStatus? DiscoveryStatus => _discovery?.Status;
     public bool IsRunning { get; private set; }
-    internal Func<string?>? GetTabletCloneHint { get; init; }
     public string? LastError { get; private set; }
     public string GetAssistanceConnectionInfo()
     {
@@ -184,7 +183,7 @@ public sealed class ControlApiServer(RuntimeClient runtime, Func<int, bool, Canc
             if (angle is not (0 or 90 or 180 or 270)) throw new InvalidOperationException("请选择正确的副屏方向。");
             var link = request.Profile ?? "auto";
             if (link is not ("auto" or "lan" or "usb")) throw new InvalidOperationException("连接方式无效。");
-            if (GetTabletCloneHint?.Invoke() is { } hint) throw new InvalidOperationException(hint);
+            // An invitation does not touch the desktop. Inspect the live layout only after acceptance.
             _receivers.Create(request.ClientId!, angle, link, request.AutoOrientation == true);
         }
         else if (command == "tablet-request-cancel")

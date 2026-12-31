@@ -39,7 +39,7 @@ public class HubSessionPreflightTest {
     private Exception localFailure;
     private boolean transientLan;
     private boolean jobFailed, learnUsb, verifyFirst, failRemote;
-    private boolean waitForStage, paused;
+    private boolean waitForStage, paused, tabletCloned;
     private String jobFailure = PRIVATE;
     private JSONObject submittedMode;
     private int targetWidth, targetHeight, targetFps;
@@ -66,6 +66,7 @@ public class HubSessionPreflightTest {
             throw new HubFileRetryPolicy.HttpFailure(401, PRIVATE);
         }
         JSONObject info = new JSONObject().put("deviceId", PRIVATE).put("connectionsPaused", paused);
+        if (tabletCloned) info.put("tablet", new JSONObject().put("desktopCleanupPending", true).put("tabletDisplayCloned", true));
         if (!remoteStates.isEmpty()) {
             info.put("remote", remoteStates.get(Math.min(probes.size() - 1, remoteStates.size() - 1)));
             if (changedComputer && probes.size() > 1) info.put("deviceId", "different");
@@ -100,7 +101,9 @@ public class HubSessionPreflightTest {
         tablet.put("desktopCleanupPending", true);
         assertTrue(HubConnectionFeedback.computerStatus(info, false).contains("回收副屏"));
         tablet.put("tabletDisplayCloned", true);
-        assertTrue(HubConnectionFeedback.computerStatus(info, false).contains("断开虚拟屏"));
+        String clone = HubConnectionFeedback.computerStatus(info, false);
+        assertTrue(clone.contains("用作副屏") && clone.contains("扩展"));
+        assertFalse(clone.contains("断开虚拟屏"));
         tablet.put("streaming", true);
         assertTrue(HubConnectionFeedback.computerStatus(info, false).contains("未结束的串流"));
         remote.put("backendReleasePending", true);
@@ -300,10 +303,13 @@ public class HubSessionPreflightTest {
     }
 
     @Test public void clonedDisplayKeepsTheSavedResolution() throws Exception {
+        tabletCloned = true;
         jobFailed = true;
         jobFailure = "副屏处于复制模式，请在电脑显示设置中断开虚拟屏后重试。";
         store.saveTabletSize(store.get("bindingRevision", ""), "2400x1600");
-        assertTrue(prepare("lan").contains("复制模式"));
+        String message = prepare("lan");
+        assertTrue(message.contains("复制模式") && message.contains("扩展这些显示器"));
+        assertEquals(Collections.singletonList(LAN), submissions);
         assertEquals("2400x1600", store.tabletSize());
     }
 

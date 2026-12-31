@@ -78,7 +78,6 @@ internal sealed partial class HostRuntime
         if (_retiringDisplayHelper is not null)
             throw new InvalidOperationException("上次副屏显示操作仍在退出，正在等待回收桌面。");
         var current = await GetEngineStatusAsync(_tablet, cancellationToken);
-        if (current.TabletDisplayCloned) throw new TabletDisplayClonedException();
         var warmReconnect = TabletWarmActive(DateTimeOffset.UtcNow) && _displayCleanupDone &&
             current.Healthy && !current.BackendBusy;
         if (_tabletWarmExpiresAt != default && !warmReconnect)
@@ -110,7 +109,8 @@ internal sealed partial class HostRuntime
         // the virtual display are still alive.  Reusing the exact lease must
         // therefore prefer the hot display update; requiring a fresh healthy
         // probe here turns every rotation into a cold engine restart.
-        var healthyEngine = _tabletDisplay is not null && _tablet.Process?.Running == true && !current.TabletCaptureUnavailable &&
+        // Never reuse a cached capture target when cleanup saw a clone. Recheck it in the console helper.
+        var healthyEngine = !current.TabletDisplayCloned && _tabletDisplay is not null && _tablet.Process?.Running == true && !current.TabletCaptureUnavailable &&
             (current.Healthy || reusingLease);
         // A normal exit detached the display even while the encoder stayed warm.
         // Always re-apply and verify the negotiated mode before reusing it.
