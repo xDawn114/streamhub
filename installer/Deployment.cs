@@ -422,30 +422,38 @@ internal sealed partial class Deployment
         return result;
     }
 
+    internal enum PanelChange { AddSizes, ReduceRates, RestoreStock }
+
+    private const string StockProfileHash = "5AE84FE0CB8CC7AF5D0F36BF0727920AF4F1C17139DD91A8282923FB79D83023";
+
+    private static byte[]? ReadDisplayProfile(string path)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Length > 65536 || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+        return File.ReadAllBytes(path);
+    }
+
     private static void CopyDriverDefaults(string source, string shared)
     {
         if (Directory.Exists(shared)) return;
         CopyTree(source, shared);
         var path = Path.Combine(shared, "vdd_settings.xml");
-        if (StockDisplayProfile(path) is { } profile) AddPanelModes(profile).Save(path);
+        if (ReadDisplayProfile(path) is { } bytes && Convert.ToHexString(SHA256.HashData(bytes)) == StockProfileHash)
+            File.WriteAllBytes(path, CreatePanelProfile(bytes));
     }
 
-    private static byte[]? StockDisplayProfile(string path)
-    {
-        var info = new FileInfo(path);
-        if (!info.Exists || info.Length > 65536 || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
-        var bytes = File.ReadAllBytes(path);
-        // Only the shipped template and the unedited InPalm template with the single 1600x720 addition.
-        return Convert.ToHexString(SHA256.HashData(bytes)) is
-            "5AE84FE0CB8CC7AF5D0F36BF0727920AF4F1C17139DD91A8282923FB79D83023" or
-            "94A1FAD84D4F3FAAE492265C75B945494B3313AD1CAD540E7CC43A176C58AA1A" ? bytes : null;
-    }
+    internal string? OfferPanelModes(DriverState state, Func<PanelChange, bool> confirm) =>
+        state.Kind is DriverHealth.Ready or DriverHealth.MissingOutput
+            ? UpdatePanelProfile(DisplayPackage, DisplaySettings, state.Kind == DriverHealth.MissingOutput,
+                confirm, () => CheckDriver() == state)
+            : null;
 
-    // Interactive setup only, after the installation transaction. Neither refresh nor reinstall a shared driver.
-    internal static string? OfferPanelModes(string shared, Func<bool> confirm)
+    // Existing profiles are shared with other applications. Only replace byte-exact templates after consent.
+    internal static string? UpdatePanelProfile(string package, string shared, bool missingOutput,
+        Func<PanelChange, bool> confirm, Func<bool> deviceUnchanged)
     {
         var path = Path.Combine(shared, "vdd_settings.xml");
-        byte[]? ReadDefault()
+        byte[]? ReadCurrent()
         {
             var folder = new DirectoryInfo(shared);
             if (!folder.Exists || folder.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
@@ -453,17 +461,33 @@ internal sealed partial class Deployment
             if (!dll.Exists || dll.Length != 251640 || dll.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
             using var input = dll.OpenRead();
             return Convert.ToHexString(SHA256.HashData(input)) == "C9CA837F57A98FBD43BC416A7F535A95843626E7759EAF85CF0CD7CE334DBB05"
-                ? StockDisplayProfile(path) : null;
+                ? ReadDisplayProfile(path) : null;
         }
-        var profile = ReadDefault();
-        if (profile is null || !confirm()) return null;
+        var profile = ReadCurrent();
+        if (profile is null) return null;
+        var stock = ReadDisplayProfile(Path.Combine(package, "vdd_settings.xml"));
+        if (stock is null || Convert.ToHexString(SHA256.HashData(stock)) != StockProfileHash) return null;
+        var compact = CreatePanelProfile(stock);
+        var change = Convert.ToHexString(SHA256.HashData(profile)) switch
+        {
+            // Original six sizes, or the original template with just 1600x720 added.
+            StockProfileHash or "94A1FAD84D4F3FAAE492265C75B945494B3313AD1CAD540E7CC43A176C58AA1A"
+                when !missingOutput => PanelChange.AddSizes,
+            // The two 56-size templates shipped before 197 differ in the position of 1600x720.
+            "EA5B5903AC524FACF62C78D4874474902B139CF1F8EDA5ADACF05B4B611D2605" or
+            "1EB21F950B4E2D7312C8C6EC74B8F82F3B18FA066AABCFF48270920CF66559D7"
+                when missingOutput => PanelChange.ReduceRates,
+            _ when missingOutput && profile.SequenceEqual(compact) => PanelChange.RestoreStock,
+            _ => (PanelChange?)null
+        };
+        if (change is null || !confirm(change.Value)) return null;
         var id = Guid.NewGuid().ToString("N");
         var staged = path + "." + id + ".tmp";
         var backup = path + ".inpalm-" + id + ".bak";
         void RequireUnchanged()
         {
-            if (ReadDefault() is not { } current || !profile.SequenceEqual(current))
-                throw new IOException("副屏配置已变化，未添加分辨率。");
+            if (!deviceUnchanged() || ReadCurrent() is not { } current || !profile.SequenceEqual(current))
+                throw new IOException("副屏设备或配置已变化，已停止修改。");
         }
         RequireUnchanged();
         bool created = false;
@@ -472,7 +496,7 @@ internal sealed partial class Deployment
             using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 created = true;
-                AddPanelModes(profile).Save(output);
+                output.Write(change == PanelChange.RestoreStock ? stock : compact);
                 output.Flush(true);
             }
             RequireUnchanged();
@@ -483,35 +507,36 @@ internal sealed partial class Deployment
         finally { if (created) File.Delete(staged); }
     }
 
-    private static XDocument AddPanelModes(byte[] profile)
+    private static byte[] CreatePanelProfile(byte[] stock)
     {
-        var settings = XDocument.Load(new MemoryStream(profile));
-        // Landscape sizes only: the display controller rotates the negotiated mode.
-        var resolutions = settings.Root!.Element("resolutions")!;
-        foreach (var (width, height) in new[]
-        {
-            (1200, 800), (1248, 832), (1728, 1152), (1920, 1280), (2400, 1600), // 3:2
-            (1280, 800), (1600, 1000), (1920, 1200), (2560, 1600),  // 16:10
-            (1280, 960), (1600, 1200), (1920, 1440), (2560, 1920),  // 4:3
-            (1680, 1200), (1904, 1360), (2520, 1800),              // 7:5
-            (1280, 768), (1920, 1152), (1280, 720), (1600, 900),   // 5:3, 16:9
-            (1800, 1152), (1820, 1196), (2380, 1564), (1920, 1320), // 25:16, 35:23, 16:11
-            (1872, 1324), (2480, 1752),                             // near sqrt(2)
-            (1440, 1440), (1552, 1440), (1600, 1440), (1624, 1440), // folding inner panels
-            (1664, 1456), (1680, 1440), (1680, 1400), (1600, 1280),
-            (1440, 720), (1920, 960), (1776, 864), (1900, 900),     // 18:9, 18.5:9, 19:9
-            (1872, 864), (2496, 1152),                              // 19.5:9
-            (1848, 840), (2464, 1120),                             // 19.8:9
-            (1600, 720), (1920, 864), (2560, 1152),                 // 20:9
-            (1640, 720), (1904, 816), (1760, 720),                  // 20.5:9, 21:9, 22:9
-            (1840, 720), (1872, 688)                                // folding cover panels
-        })
-        {
-            if (resolutions.Elements("resolution").Any(r => (int?)r.Element("width") == width && (int?)r.Element("height") == height)) continue;
-            resolutions.Add(new XElement("resolution",
-                new XElement("width", width), new XElement("height", height), new XElement("refresh_rate", 30)));
-        }
-        return settings;
+        var settings = XDocument.Load(new MemoryStream(stock));
+        // MTT adds every global rate to every size. Specify rates per size instead of producing 392 modes.
+        var root = settings.Root!;
+        root.Element("global")!.Elements("g_refresh_rate").Remove();
+        var resolutions = root.Element("resolutions")!;
+        resolutions.RemoveNodes();
+        void Add(int width, int height, params int[] extraRates) =>
+            resolutions.Add(new XElement("resolution", new XElement("width", width), new XElement("height", height),
+                new XElement("refresh_rate", 60), extraRates.Select(hz => new XElement("refresh_rate", hz))));
+
+        // Keep all 56 landscape sizes. Rotation is negotiated by the display controller.
+        Add(800, 600); Add(1366, 768); Add(1920, 1080, 90); Add(2560, 1440); Add(3840, 2160); Add(3096, 2064);
+        Add(1200, 800, 90); Add(1248, 832, 30); Add(1728, 1152); Add(1920, 1280, 90); Add(2400, 1600, 90);
+        Add(1280, 800, 90); Add(1600, 1000, 90); Add(1920, 1200, 90); Add(2560, 1600, 90);
+        Add(1280, 960); Add(1600, 1200); Add(1920, 1440, 90); Add(2560, 1920);
+        Add(1680, 1200); Add(1904, 1360, 90); Add(2520, 1800);
+        Add(1280, 768, 90); Add(1920, 1152, 90); Add(1280, 720); Add(1600, 900);
+        Add(1800, 1152, 90); Add(1820, 1196, 90); Add(2380, 1564); Add(1920, 1320, 90);
+        Add(1872, 1324, 90); Add(2480, 1752);
+        Add(1440, 1440, 90); Add(1552, 1440, 90); Add(1600, 1440); Add(1624, 1440, 90);
+        Add(1664, 1456, 90); Add(1680, 1440, 90); Add(1680, 1400, 90); Add(1600, 1280, 90);
+        Add(1440, 720, 90); Add(1920, 960, 90); Add(1776, 864, 90); Add(1900, 900, 90);
+        Add(1872, 864, 90); Add(2496, 1152); Add(1848, 840, 90); Add(2464, 1120);
+        Add(1600, 720, 90, 30); Add(1920, 864, 90); Add(2560, 1152);
+        Add(1640, 720, 90); Add(1904, 816, 90); Add(1760, 720, 90); Add(1840, 720, 90); Add(1872, 688, 90);
+        using var output = new MemoryStream();
+        settings.Save(output);
+        return output.ToArray();
     }
 
     private static void Extract(Stream stream, string destination)

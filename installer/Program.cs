@@ -224,6 +224,7 @@ internal sealed class InstallWindow : Form
         try
         {
             var state = await Task.Run(deployment.CheckDriver);
+            if (state.Kind == DriverHealth.MissingOutput && OfferPanelModes(deployment, state)) return;
             if (state.Action is { } action)
             {
                 var decision = MessageBox.Show(this, state.Description + "\n\n要" + action +
@@ -236,10 +237,12 @@ internal sealed class InstallWindow : Form
                 }
                 var approved = state;
                 state = await Task.Run(() => deployment.RepairDriver(approved));
+                if (approved.Kind != DriverHealth.MissingOutput && state.Kind == DriverHealth.MissingOutput &&
+                    OfferPanelModes(deployment, state)) return;
             }
             if (state.Kind == DriverHealth.Ready)
             {
-                OfferPanelModes();
+                OfferPanelModes(deployment, state);
                 return;
             }
             var guidance = state.Kind == DriverHealth.RestartRequired ? "" :
@@ -262,22 +265,33 @@ internal sealed class InstallWindow : Form
         MessageBox.Show(this, "InPalm 已安装。\n" + message, "InPalm · 副屏状态", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
-    private void OfferPanelModes()
+    private bool OfferPanelModes(Deployment deployment, DriverState state)
     {
-        var shared = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory)!, "VirtualDisplayDriver");
-        try
+        bool asked = false;
+        var backup = deployment.OfferPanelModes(state, change =>
         {
-            var backup = Deployment.OfferPanelModes(shared, () => MessageBox.Show(this,
-                "检测到旧版默认配置。要补充适合平板和手机的副屏分辨率吗？\n\n将备份原配置，保留原有模式。其他使用此驱动的软件也会看到新增尺寸。重启电脑后生效。",
-                "InPalm · 补充副屏分辨率", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2) == DialogResult.Yes);
-            if (backup is not null)
-                _log.AppendText("已补充副屏分辨率，请重启电脑后使用。原配置备份：" + backup + Environment.NewLine);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            asked = true;
+            var question = change switch
+            {
+                Deployment.PanelChange.AddSizes => "要补充适合平板和手机的副屏分辨率吗？",
+                Deployment.PanelChange.ReduceRates => "Windows 未识别到虚拟屏。要保留全部尺寸，减少刷新率组合吗？",
+                Deployment.PanelChange.RestoreStock => "Windows 仍未识别到虚拟屏。要恢复驱动原始的 6 种分辨率吗？部分设备会有黑边。",
+                _ => throw new ArgumentOutOfRangeException(nameof(change))
+            };
+            var rates = change == Deployment.PanelChange.RestoreStock ? "" : "\n新配置为全部尺寸保留 60 Hz，部分尺寸保留 30 或 90 Hz，移除更高刷新率。";
+            return MessageBox.Show(this, question + rates +
+                "\n\n将备份原配置。此更改也影响共用该驱动的软件，重启电脑后生效。选择「否」保留现状。",
+                change == Deployment.PanelChange.AddSizes ? "InPalm · 补充副屏分辨率" : "InPalm · 修复副屏",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        });
+        if (backup is not null)
         {
-            _log.AppendText("InPalm 已安装，未能补充副屏分辨率：" + ex.Message + Environment.NewLine);
+            _log.AppendText("副屏配置已更新，原配置备份：" + backup + Environment.NewLine);
+            MessageBox.Show(this, "请保存工作并重启电脑，再连接副屏。\n若仍未识别到虚拟屏，请重新运行「更新 / 修复」。",
+                "InPalm · 副屏配置已更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
+        else if (asked) _log.AppendText("已保留原副屏配置。" + Environment.NewLine);
+        return asked;
     }
 }
 

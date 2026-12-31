@@ -70,7 +70,8 @@ internal static partial class DriverInstaller
         {
             14 => DriverState.Reboot,
             22 => new(DriverHealth.Disabled, monitor.Instance, 22, monitor.Id, monitor.Parent),
-            0 => new(monitor.Started ? DriverHealth.Ready : DriverHealth.Unknown),
+            0 when monitor.Started => new(DriverHealth.Ready, monitor.Instance, 0, monitor.Id, monitor.Parent),
+            0 => new(DriverHealth.Unknown),
             _ => new(DriverHealth.Problem, monitor.Instance, monitor.Problem)
         };
     }

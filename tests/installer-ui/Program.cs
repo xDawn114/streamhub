@@ -131,7 +131,9 @@ internal static class Program
         var adapter = Device(1, root);
         var monitor = Device(2, screen, parent: 1);
         Verify("Absent", [], []);
-        Verify("Ready", [adapter], [monitor, Device(3, @"DISPLAY\LCD\1", parent: 4)]);
+        var ready = Verify("Ready", [adapter], [monitor, Device(3, @"DISPLAY\LCD\1", parent: 4)]);
+        var changed = Verify("Ready", [adapter], [Device(5, screen, parent: 1)]);
+        Check(!ready.Equals(changed), "a replacement monitor invalidates pending display settings consent");
         Verify("MissingOutput", [adapter], [], root);
         Verify("Unknown", [], [monitor]);
         Verify("Unknown", [Device(1, root, started: false)], []);

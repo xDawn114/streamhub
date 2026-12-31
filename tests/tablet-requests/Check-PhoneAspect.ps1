@@ -18,9 +18,9 @@ $request = Block $contracts '^public sealed record TabletDisplayRequest\(.*?;'
 $mode = Block $contracts '^public sealed record TabletDisplayMode\(.*?;'
 $selection = Block $display '^internal static class TabletModeSelection.*?^}'
 $defaults = Block $deployment '^    private static void CopyDriverDefaults\(.*?^    }'
-$profile = Block $deployment '^    private static byte\[\]\? StockDisplayProfile\(.*?^    }'
-$upgrade = Block $deployment '^    internal static string\? OfferPanelModes\(.*?^    }'
-$extend = Block $deployment '^    private static XDocument AddPanelModes\(.*?^    }'
+$profile = Block $deployment '^    internal enum PanelChange .*?^    private static byte\[\]\? ReadDisplayProfile\(.*?^    }'
+$upgrade = Block $deployment '^    internal static string\? UpdatePanelProfile\(.*?^    }'
+$extend = Block $deployment '^    private static byte\[\] CreatePanelProfile\(.*?^    }'
 $copy = Block $deployment '^    private static void CopyTree\(.*?^    }'
 Add-Type -TypeDefinition @"
 #nullable enable annotations
@@ -40,17 +40,19 @@ $upgrade
 $extend
 $copy
     public static void Copy(string source, string shared) => CopyDriverDefaults(source, shared);
-    public static string Upgrade(string shared, bool accept, bool shouldAsk, string? change = null) {
+    public static string Upgrade(string shared, bool accept, bool shouldAsk, string? change = null,
+        bool missing = false, string expected = "AddSizes") {
         bool asked = false;
+        int checks = 0;
         string? backup;
         try {
-            backup = OfferPanelModes(shared, () => {
-                if (asked || !shouldAsk) throw new Exception("Unexpected confirmation");
+            backup = UpdatePanelProfile(Path.GetDirectoryName(shared)!, shared, missing, action => {
+                if (asked || !shouldAsk || action.ToString() != expected) throw new Exception("Unexpected confirmation: " + action);
                 asked = true;
-                if (change != null) File.AppendAllText(Path.Combine(shared, change), " ");
+                if (!string.IsNullOrEmpty(change) && change != "device") File.AppendAllText(Path.Combine(shared, change), " ");
                 return accept;
-            });
-        } catch (IOException) when (asked && change != null) { return "changed"; }
+            }, () => ++checks == 1 || change != "device");
+        } catch (IOException) when (asked && !string.IsNullOrEmpty(change)) { return "changed"; }
         if (asked != shouldAsk || (backup != null) != (shouldAsk && accept)) throw new Exception("Upgrade consent mismatch");
         return backup ?? "skipped";
     }
@@ -59,7 +61,7 @@ $copy
         var global = root.Element("global").Elements("g_refresh_rate").Select(r => (int)r);
         bool portrait = angle == 90 || angle == 270;
         var modes = from r in root.Element("resolutions").Elements("resolution")
-                    from hz in global.Append((int)r.Element("refresh_rate"))
+                    from hz in global.Concat(r.Elements("refresh_rate").Select(x => (int)x))
                     let x = (int)r.Element("width") let y = (int)r.Element("height")
                     select new TabletDisplayMode(portrait ? y : x, portrait ? x : y, hz, angle);
         return TabletModeSelection.Select(new TabletDisplayRequest(portrait ? h : w, portrait ? w : h, rate, angle), modes);
@@ -98,24 +100,43 @@ $source = (New-Item -ItemType Directory -Path "$dir\source").FullName
 $inputXml = "$source\vdd_settings.xml"
 $outputXml = "$dir\new\vdd_settings.xml"
 Copy-Item -LiteralPath $StockXml -Destination $inputXml
+Copy-Item -LiteralPath $StockXml -Destination "$dir\vdd_settings.xml"
 [PhoneAspectChecks]::Copy($source, "$dir\new")
 $hash = (Get-FileHash -LiteralPath $outputXml).Hash
 $expected = [Xml.Linq.XDocument]::Load($inputXml)
 $actual = [Xml.Linq.XDocument]::Load($outputXml)
 $sizes = @('1200x800','1248x832','1728x1152','1920x1280','2400x1600','1280x800','1600x1000','1920x1200','2560x1600',
-    '1280x960','1600x1200','1920x1440','2560x1920','1680x1200','1904x1360','2520x1800','1920x1152','1280x720','1600x900',
+    '1280x960','1600x1200','1920x1440','2560x1920','1680x1200','1904x1360','2520x1800','1280x768','1920x1152','1280x720','1600x900',
     '1800x1152','1820x1196','2380x1564','1920x1320','1872x1324','2480x1752','1440x1440','1552x1440','1600x1440',
-    '1624x1440','1664x1456','1680x1440','1680x1400','1600x1280','1920x960','1776x864','1900x900',
+    '1624x1440','1664x1456','1680x1440','1680x1400','1600x1280','1440x720','1920x960','1776x864','1900x900',
     '1872x864','2496x1152','1848x840','2464x1120','1600x720','1920x864','2560x1152','1640x720','1904x816','1760x720',
-    '1280x768','1440x720','1840x720','1872x688')
-foreach ($size in $sizes) {
+    '1840x720','1872x688')
+$oldSizes = @($expected.Root.Element('resolutions').Elements('resolution') | ForEach-Object {
+    $_.Element('width').Value + 'x' + $_.Element('height').Value
+})
+$allSizes = @($oldSizes + $sizes)
+$rates = @()
+if (@($actual.Root.Element('global').Elements('g_refresh_rate')).Count) { throw 'Global rates multiply every mode' }
+foreach ($size in $allSizes) {
     $modes = @($actual.Root.Element('resolutions').Elements('resolution') | Where-Object {
         ($_.Element('width').Value + 'x' + $_.Element('height').Value) -eq $size
     })
-    if ($modes.Count -ne 1 -or $modes[0].Element('refresh_rate').Value -ne '30') { throw "Missing or duplicate mode: $size" }
+    if ($modes.Count -ne 1) { throw "Missing or duplicate mode: $size" }
+    $hz = @($modes[0].Elements('refresh_rate') | ForEach-Object { [int]$_.Value })
+    if ($hz[0] -ne 60 -or @($hz | Sort-Object -Unique).Count -ne $hz.Count -or
+        @($hz | Where-Object { $_ -notin 30,60,90 }).Count) { throw "Invalid refresh rates: $size" }
+    $rates += $hz
     $modes[0].Remove()
 }
-if (![Xml.Linq.XNode]::DeepEquals($actual, $expected)) { throw 'Original modes or settings changed' }
+if ($rates.Count -ge 96 -or $allSizes.Count -ne 56 -or $actual.Root.Element('resolutions').HasElements) {
+    throw "Unexpected catalog: $($allSizes.Count) sizes, $($rates.Count) modes"
+}
+foreach ($name in 'global','resolutions') {
+    $actual.Root.Element($name).Remove()
+    $expected.Root.Element($name).Remove()
+}
+if (![Xml.Linq.XNode]::DeepEquals($actual, $expected)) { throw 'Unrelated driver settings changed' }
+$expected = [Xml.Linq.XDocument]::Load($inputXml)
 [PhoneAspectChecks]::Copy($source, "$dir\new")
 if ((Get-FileHash $outputXml).Hash -cne $hash -or (Get-FileHash $inputXml).Hash -cne $stock) { throw 'Idempotence or source changed' }
 $null = New-Item -ItemType Directory -Path "$dir\existing"
@@ -159,6 +180,55 @@ if ((Get-FileHash "$dir\dll-change\vdd_settings.xml").Hash -cne $stock -or
     @(Get-ChildItem $dir -Recurse -Filter '*.bak').Count -ne 2 -or @(Get-ChildItem $dir -Recurse -Filter '*.tmp').Count) {
     throw 'Unsafe upgrade or staging residue'
 }
+$oldProfiles = @(
+    @('base', 'EA5B5903AC524FACF62C78D4874474902B139CF1F8EDA5ADACF05B4B611D2605'),
+    @('legacy', '1EB21F950B4E2D7312C8C6EC74B8F82F3B18FA066AABCFF48270920CF66559D7')
+)
+foreach ($item in $oldProfiles) {
+    $kind,$oldHash = $item
+    $folder = (New-Item -ItemType Directory -Path "$dir\old-$kind").FullName
+    Copy-Item -LiteralPath $dll -Destination $folder
+    $path = "$folder\vdd_settings.xml"
+    # Recreate the original ordering, including the single-size legacy upgrade.
+    $v196 = [Xml.Linq.XDocument]::Load($StockXml)
+    $order = if ($kind -eq 'legacy') { @('1600x720') + @($sizes | Where-Object { $_ -ne '1600x720' }) } else { $sizes }
+    foreach ($size in $order) {
+        $w,$h = $size -split 'x'
+        $v196.Root.Element('resolutions').Add([Xml.Linq.XElement]::Parse(
+            "<resolution><width>$w</width><height>$h</height><refresh_rate>30</refresh_rate></resolution>"))
+    }
+    $v196.Save($path)
+    if ((Get-FileHash $path).Hash -ne $oldHash) { throw "Old template differs: $kind" }
+    $edited = (New-Item -ItemType Directory -Path "$dir\edited-$kind").FullName
+    Copy-Item -LiteralPath $dll -Destination $edited
+    $editedXml = Join-Path $edited 'vdd_settings.xml'
+    $v196.Root.Element('monitors').Element('count').Value = '2'
+    $v196.Save($editedXml)
+    $customHash = (Get-FileHash $editedXml).Hash
+    $null = [PhoneAspectChecks]::Upgrade($edited,$true,$false,$null,$true)
+    if ((Get-Item $editedXml).Length -ne (Get-Item $path).Length -or $customHash -eq $oldHash -or
+        (Get-FileHash $editedXml).Hash -ne $customHash) { throw 'Same-size custom template confused with stock' }
+    $null = [PhoneAspectChecks]::Upgrade($folder,$true,$false)
+    $null = [PhoneAspectChecks]::Upgrade($folder,$false,$true,$null,$true,'ReduceRates')
+    if ([PhoneAspectChecks]::Upgrade($folder,$true,$true,'device',$true,'ReduceRates') -ne 'changed' -or
+        (Get-FileHash $path).Hash -ne $oldHash -or @(Get-ChildItem $folder -Filter '*.bak').Count) {
+        throw 'Active, declined or replaced device configuration changed'
+    }
+    $saved = [PhoneAspectChecks]::Upgrade($folder,$true,$true,$null,$true,'ReduceRates')
+    if ((Get-FileHash $saved).Hash -ne $oldHash -or (Get-FileHash $path).Hash -ne $hash) { throw 'Repair did not preserve original' }
+    $null = [PhoneAspectChecks]::Upgrade($folder,$true,$false)
+    $null = [PhoneAspectChecks]::Upgrade($folder,$false,$true,$null,$true,'RestoreStock')
+    $compactBackup = [PhoneAspectChecks]::Upgrade($folder,$true,$true,$null,$true,'RestoreStock')
+    if ((Get-FileHash $compactBackup).Hash -ne $hash -or (Get-FileHash $path).Hash -ne $stock -or
+        (Get-FileHash $saved).Hash -ne $oldHash -or @(Get-ChildItem $folder -Filter '*.bak').Count -ne 2) {
+        throw 'Exact stock recovery or backup failed'
+    }
+    $null = [PhoneAspectChecks]::Upgrade($folder,$true,$false,$null,$true)
+}
+foreach ($name in 'custom','dll-change','xml-change','other-driver') {
+    $null = [PhoneAspectChecks]::Upgrade("$dir\$name",$true,$false,$null,$true)
+}
+if (@(Get-ChildItem $dir -Recurse -Filter '*.tmp').Count) { throw 'Repair staging residue' }
 $results = foreach ($angle in 0,90,180,270) {
     foreach ($case in @(@(2800,1260,60,2560,1152), @(1920,864,60,1920,864), @(1280,576,30,1600,720),
                         @(1920,886,60,1872,864),
@@ -220,11 +290,13 @@ $panels = foreach ($angle in 0,90,180,270) {
         }
     }
 }
-[ordered]@{stock=$stock; generated=$hash; originalSettingsPreserved=$true; existingPreserved=$true; customPreserved=$true;
+[ordered]@{stock=$stock; generated=$hash; unrelatedSettingsPreserved=$true; existingPreserved=$true; customPreserved=$true;
+    displayModes=$rates.Count; sizes=$allSizes.Count; at90=@($rates | Where-Object { $_ -eq 90 }).Count; previousTemplates=$oldProfiles.Count;
+    sameSizeCustomPreserved=$true; deviceReplacementBlocked=$true; stockRestored=$true;
     panels=$panels; upgradeConsentAndBackup=$true; concurrentChangesPreserved=$true;
     idempotent=$true; cases=$results; presets=$presets; sparse=[PhoneAspectChecks]::Sparse(); installed=$false
     controller=(Get-FileHash "$project\host\Display\DisplayController.cs").Hash; test=(Get-FileHash $PSCommandPath).Hash
 } | ConvertTo-Json -Depth 5 | Out-File -LiteralPath "$dir\aspect.json" -Encoding ascii -NoClobber
 $failed = @($presets | Where-Object { !$_.pass })
 if ($failed.Count) { throw "$($failed.Count) / $($presets.Count) tablet preset choices mismatched" }
-"PASS modes=$($results.Count) tabletPresets=$($presets.Count) panelFits=$($panels.Count) fresh, custom, existing, repeated, upgrade; no driver loaded"
+"PASS catalog=$($rates.Count) sizes=$($allSizes.Count) modes=$($results.Count) tabletPresets=$($presets.Count) panelFits=$($panels.Count) fresh, custom, existing, repeated, upgrade, 196 repair and restore; no driver loaded"
