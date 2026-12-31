@@ -2,13 +2,13 @@
 
 **让电脑随身而行。** 把 Android 平板变成 Windows 的无线副屏。电脑上写文档，把参考资料拖到平板上看。出门后，也能用手机远程操作电脑、收发文件和照片。
 
-| [下载 Windows 版（EXE）](https://github.com/xDawn114/streamhub/releases/download/v0.8.55-bin.197/InPalm-Windows-Setup.exe) | [下载 Android 版（APK）](https://github.com/xDawn114/streamhub/releases/download/v0.8.55-bin.197/InPalm-Android.apk) |
+| [下载 Windows 版（EXE）](https://github.com/xDawn114/streamhub/releases/download/v0.8.56-bin.198/InPalm-Windows-Setup.exe) | [下载 Android 版（APK）](https://github.com/xDawn114/streamhub/releases/download/v0.8.56-bin.198/InPalm-Android.apk) |
 | :---: | :---: |
 | Windows 10/11 电脑 · x64 · 252 MiB | 手机或平板 · ARM64 · 31.5 MiB |
 
-**0.8.55 / 197 试用版** · [下载页与 SHA-256 校验](https://xdawn114.github.io/streamhub/) · [更新说明与源码](https://github.com/xDawn114/streamhub/releases/tag/v0.8.55-bin.197)
+**0.8.56 / 198 试用版** · [下载页与 SHA-256 校验](https://xdawn114.github.io/streamhub/) · [更新说明与源码](https://github.com/xDawn114/streamhub/releases/tag/v0.8.56-bin.198)
 
-首次使用，在电脑和手机或平板上分别安装对应版本。修复 196 的副屏识别问题只需更新电脑端，Android 196 可继续使用。本次不自动推送更新，已有旧版可直接覆盖安装，无需先卸载。**不用下载 ZIP 源码包。**
+首次使用，在电脑和手机或平板上分别安装对应版本。遇到「副屏处于复制模式」时，先更新 Windows 端，再更新 Android 端获取新的排查提示。本次不自动推送更新，已有旧版可直接覆盖安装，无需先卸载。**不用下载 ZIP 源码包。**
 
 > Windows 安装包尚未签名。安装前请核对下载来源和 SHA-256。来源不明或校验不符就停止安装，不要关闭系统安全防护。
 
@@ -63,6 +63,7 @@ Windows 安装包已包含副屏驱动。**要用副屏，保留默认勾选的�
 - **旧版升级**：勾选「安装副屏驱动」后，遇到「补充副屏分辨率」可选「是」，备份原配置并添加尺寸，重启电脑后生效。共用该驱动的软件也会受到影响。若已手动恢复原始配置且使用正常，可选「否」保留。
 - **用数据线连接**：先在 Android 系统中开启 USB 网络共享，再在上图中选「USB 网络共享」。只插线不够。
 - **从电脑发起**：先在 Android「设置」→「副屏」开启「接收电脑副屏请求」，再在电脑点「连接副屏」，回到平板确认。
+- **副屏处于复制模式**：在平板点「用作副屏」或接受电脑邀请后，Windows 端会尝试把虚拟屏切换为扩展屏。若仍失败，右键电脑桌面 →「显示设置」→「标识」，确认实体屏是主屏，选中包含虚拟副屏的复制组，改为「扩展这些显示器」并保留更改。
 - **未检测到 MTT 虚拟副屏，或安装时跳过了驱动**：结束其他投屏或串流，重新运行 Windows 安装包，勾选「安装副屏驱动」，点「更新 / 修复」。如出现「修复副屏」，核对后选「是」。按提示重启电脑再试。仍失败时，请反馈副屏错误原文和设备管理器里 Virtual Display Driver 的设备状态，勿禁用实体显卡。
 - **驱动正常但没有虚拟监视器**：从 Windows 端 197 起，安装器识别到旧版默认扩展配置时，会询问是否减少刷新率组合。确认后会备份原文件，保留 56 种尺寸，每种都有 60 Hz，部分可选 90 Hz。重启后仍无虚拟监视器，再运行「更新 / 修复」可选择恢复原始 6 种尺寸。自定义配置会保留。
 
