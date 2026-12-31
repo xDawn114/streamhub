@@ -2,13 +2,13 @@
 
 **让电脑随身而行。** 把 Android 平板变成 Windows 的无线副屏。电脑上写文档，把参考资料拖到平板上看。出门后，也能用手机远程操作电脑、收发文件和照片。
 
-| [下载 Windows 版（EXE）](https://github.com/xDawn114/streamhub/releases/download/v0.8.54-bin.196/InPalm-Windows-Setup.exe) | [下载 Android 版（APK）](https://github.com/xDawn114/streamhub/releases/download/v0.8.54-bin.196/InPalm-Android.apk) |
+| [下载 Windows 版（EXE）](https://github.com/xDawn114/streamhub/releases/download/v0.8.55-bin.197/InPalm-Windows-Setup.exe) | [下载 Android 版（APK）](https://github.com/xDawn114/streamhub/releases/download/v0.8.55-bin.197/InPalm-Android.apk) |
 | :---: | :---: |
 | Windows 10/11 电脑 · x64 · 252 MiB | 手机或平板 · ARM64 · 31.5 MiB |
 
-**0.8.54 / 196 试用版** · [下载页与 SHA-256 校验](https://xdawn114.github.io/streamhub/) · [更新说明与源码](https://github.com/xDawn114/streamhub/releases/tag/v0.8.54-bin.196)
+**0.8.55 / 197 试用版** · [下载页与 SHA-256 校验](https://xdawn114.github.io/streamhub/) · [更新说明与源码](https://github.com/xDawn114/streamhub/releases/tag/v0.8.55-bin.197)
 
-首次使用，在电脑和手机或平板上分别安装对应版本。本次不自动推送更新，已有旧版可直接覆盖安装，无需先卸载。**不用下载 ZIP 源码包。**
+首次使用，在电脑和手机或平板上分别安装对应版本。修复 196 的副屏识别问题只需更新电脑端，Android 196 可继续使用。本次不自动推送更新，已有旧版可直接覆盖安装，无需先卸载。**不用下载 ZIP 源码包。**
 
 > Windows 安装包尚未签名。安装前请核对下载来源和 SHA-256。来源不明或校验不符就停止安装，不要关闭系统安全防护。
 
